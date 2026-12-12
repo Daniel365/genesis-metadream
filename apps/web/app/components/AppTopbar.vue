@@ -33,7 +33,7 @@
         type="button"
         class="flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-2.5 text-[12.5px] text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground md:w-56 lg:w-64"
         role="search"
-        @click="searchOpen = true"
+        @click="openSearch"
       >
         <Search class="h-3.5 w-3.5 shrink-0" />
         <span class="hidden truncate md:inline">搜索素材与稿件</span>
@@ -91,9 +91,16 @@ defineProps<{ title: string; collapsed?: boolean }>();
 const emit = defineEmits<{ toggle: []; collapse: [] }>();
 
 const workspace = useWorkspace();
+const route = useRoute();
 const keyword = ref('');
 const open = ref(false);
 const searchOpen = ref(false);
+
+/** 打开搜索时用 URL ?q= 回填，关闭后清空；搜索词在结果页由 sources.vue 回显 */
+const openSearch = () => {
+  keyword.value = String(route.query.q ?? '');
+  searchOpen.value = true;
+};
 
 const suggestions = ['口播开头', '低粉爆款', 'AI 选题', '公众号排版'];
 const groups = [
@@ -147,7 +154,7 @@ const doSearch = () => {
 const onKey = (e: KeyboardEvent) => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
-    searchOpen.value = true;
+    openSearch();
   }
 };
 

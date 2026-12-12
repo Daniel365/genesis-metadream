@@ -1,16 +1,29 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="选题" description="发现热点，每天早 7 点更新的推荐选题、跨平台榜单与素材库。">
+    <PageHeader title="选题" :description="searchQuery
+      ? `搜索“${searchQuery}”的结果 · 命中 ${filtered.length} 条素材`
+      : '发现热点，每天早 7 点更新的推荐选题、跨平台榜单与素材库。'">
       <template #actions>
+        <Button v-if="searchQuery" size="sm" variant="ghost" @click="clearSearch">清除搜索</Button>
         <Button variant="primary" @click="tab = 'import'"><Plus class="h-4 w-4" />导入素材</Button>
       </template>
     </PageHeader>
 
     <StatusStrip>
-      <Segmented v-model="tab" :options="tabs" />
-      <Segmented v-if="tab === 'radar'" v-model="view" :options="views" />
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="font-mono text-[10px] uppercase tracking-[0.12em] text-muted-foreground/70">来源</span>
+        <div class="inline-flex flex-wrap gap-0.5 rounded-full bg-secondary p-0.5">
+          <button
+            v-for="s in tabs"
+            :key="s.key"
+            type="button"
+            :aria-pressed="tab === s.key"
+            :class="cn('rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors', tab === s.key ? 'bg-card font-semibold text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')"
+            @click="tab = s.key"
+          >{{ s.label }}</button>
+        </div>
+      </div>
       <template #right>
-        <span v-if="tab === 'radar'" class="text-muted-foreground/80">{{ collectQuote?.credits ?? 0 }} 积分 / 次采集</span>
         <button type="button" class="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11.5px] hover:border-ring/50 hover:text-foreground" @click="filterOpen = true">
           <SlidersHorizontal class="h-3 w-3" />筛选
           <span v-if="activeFilterCount" class="rounded-full bg-primary px-1.5 font-mono text-[10px] text-primary-foreground">{{ activeFilterCount }}</span>
@@ -18,10 +31,24 @@
       </template>
     </StatusStrip>
 
-    <!-- 选题雷达 -->
-    <!-- 选题雷达 -->
+    <!-- 选题雷达：视图切换（轻） -->
+    <div v-if="tab === 'radar'" class="flex flex-wrap items-center justify-between gap-2">
+      <Segmented v-model="view" :options="views" />
+      <span v-if="view === 'board'" class="text-[11px] text-muted-foreground/80">{{ collectQuote?.credits ?? 0 }} 积分 / 次采集</span>
+    </div>
+
+    <!-- 选题雷达 · 热点与采集结果 -->
     <template v-if="tab === 'radar' && view === 'board'">
-      <Panel title="选题雷达" description="按关键词与规则采集后在这里排序、筛选并加入选题篮。">
+      <!-- ① 决策层：上升选题卡（唯一主视觉） -->
+      <RisingTopicCard
+        :data="rising"
+        :loading="risingLoading"
+        @refresh="loadRising"
+        @action="onRisingAction"
+      />
+
+      <!-- ② 数据层：选题看板 -->
+      <Panel title="选题看板" description="按关键词与规则采集后的素材在这里排序、筛选并加入选题篮。">
         <template #actions>
           <Button size="sm" :disabled="busy" @click="refresh">刷新</Button>
           <Button size="sm" variant="primary" :disabled="busy" @click="collect">按规则采集</Button>
@@ -78,7 +105,7 @@
     <template v-else-if="tab === 'radar' && view === 'topics'">
       <Panel title="今日选题推荐" description="每天早 7 点更新，按本工作台的赛道与运营档案推荐。">
         <template #actions>
-          <Button variant="primary" :disabled="topicBusy" @click="refreshTopics">{{ topicBusy ? '生成中…' : `生成今日选题 · ${topicQuote?.credits ?? 0} 积分` }}</Button>
+          <Button variant="primary" :disabled="topicBusy" @click="refreshTopics">{{ topicBusy ? '刷新中…' : '刷新今日选题' }}</Button>
         </template>
         <SkeletonRows v-if="showTopicsSkeleton" :count="5" />
         <template v-else>
@@ -95,7 +122,7 @@
               </div>
             </li>
           </ol>
-          <Empty v-else mark="荐" title="今天还没有推荐选题" description="点击右上角生成今日选题，或先补齐运营档案以获得更贴合的推荐。" />
+          <Empty v-else mark="荐" title="今天还没有推荐选题" description="点击右上角刷新今日选题，或先补齐运营档案以获得更贴合的推荐。" />
         </template>
       </Panel>
     </template>
@@ -132,6 +159,14 @@
             <Button type="button" @click="importText = ''">清空</Button>
           </div>
         </form>
+      </Panel>
+    </template>
+
+    <!-- 对标账号 -->
+    <template v-else-if="tab === 'accounts'">
+      <Panel title="对标账号" description="赛道地图与对标博主发现。以下能力正在接入，先能看到上升选题卡里的赛道判断与参考样本。">
+        <Empty mark="标" title="账号监测尚未接入本工作台" description="参照站的赛道地图是空壳（只有三步文案无入口）；我们不做空壳。要开通可先从上升选题卡里查看赛道判断与参考样本。" />
+        <div class="mt-3 flex justify-center"><Button size="sm" @click="tab = 'radar'; view = 'board'">返回上升选题</Button></div>
       </Panel>
     </template>
 
@@ -292,8 +327,56 @@ const importing = ref(false);
 const importText = ref('');
 const items = ref<any[]>([]);
 const topics = ref<any[]>([]);
+const topicsLoaded = ref(false);
 const collectQuote = ref<any>(null);
 const topicQuote = ref<any>(null);
+
+/** 全局搜索回显：来源为 URL ?q=，跳页与刷新都能还原 */
+const searchQuery = ref(String(route.query.q ?? ''));
+const clearSearch = () => {
+  searchQuery.value = '';
+  if (route.query.q) navigateTo({ path: route.path, query: { ...route.query, q: undefined } });
+  else load();
+};
+
+/** 决策层：双周期飙升选题信号 */
+const rising = ref<any>(null);
+const risingLoading = ref(false);
+const loadRising = async () => {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id) return;
+  risingLoading.value = true;
+  try {
+    rising.value = await api.get(`/workspaces/${id}/sources/rising`);
+  } catch {
+    rising.value = { topics: [] };
+  } finally {
+    risingLoading.value = false;
+  }
+};
+
+/** 三个出口：把当前选题的开场白/分镜/参考原作预填到下游步骤 */
+const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
+  const payload = encodeURIComponent(JSON.stringify({
+    title: topic.title,
+    hook: topic.hook,
+    storyboard: topic.storyboard,
+    samples: topic.samples,
+    heat: topic.heat,
+    growth: topic.growth,
+  }));
+  if (type === 'angles') {
+    // 选题拆解：带钩子/分镜/样本进成稿页的「角度拆解」模式
+    navigateTo(`/writing?mode=angle&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`);
+  } else if (type === 'rewrite') {
+    // 提取原作改写：带素材包进成稿页
+    navigateTo(`/writing?mode=rewrite&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`);
+  } else {
+    // 赛道地图：切到对标账号来源
+    tab.value = 'accounts';
+    notify('已切到对标账号，可查看赛道与监控账号');
+  }
+};
 
 const tabs = [
   { key: 'radar', label: '选题雷达' },
@@ -419,10 +502,11 @@ const load = async () => {
     try { collectQuote.value = await api.post(`/workspaces/${id}/sources/collect/quote`, {}); } catch { collectQuote.value = null; }
     if (collectQuote.value?.rules) applyRules(collectQuote.value.rules);
     try { topicQuote.value = await api.post(`/workspaces/${id}/sources/topics/quote`, {}); } catch { topicQuote.value = { credits: 0 }; }
-    const q = String(route.query.q ?? '');
+    const q = searchQuery.value;
     if (q) {
       try { items.value = await api.get(`/workspaces/${id}/sources?keyword=${encodeURIComponent(q)}`); } catch { /* noop */ }
     }
+    void loadRising();
   } finally {
     listLoading.value = false;
   }
@@ -467,31 +551,38 @@ const toggleSave = async (item: any) => {
 };
 
 const refreshTopics = async () => {
-  const id = workspace.value?.id;
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id) return;
   topicBusy.value = true;
   try {
     const res = await api.post(`/workspaces/${id}/sources/topics`, {});
     topics.value = res.topics ?? [];
+    topicsLoaded.value = true;
   } catch (e: any) {
-    notify(e.message ?? '生成失败');
+    notify(e.message ?? '刷新失败');
   } finally {
     topicBusy.value = false;
   }
 };
 
+/** 进入「今日选题推荐」视图时自动拉一次真实选题，不必先点按钮 */
+watch([() => tab.value, () => view.value, () => workspace.value?.id], ([t, v]) => {
+  if (t === 'radar' && v === 'topics' && !topicsLoaded.value) void refreshTopics();
+}, { immediate: true });
+
 const importSources = async () => {
-  const id = workspace.value?.id;
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   const urls = importText.value.split(/\n+/).map((s) => s.trim()).filter(Boolean);
-  if (!urls.length) return notify('先粘贴至少一条作品链接');
+  if (!id || !urls.length) return notify('先粘贴至少一条作品链接');
   importing.value = true;
   try {
-    for (const url of urls) {
-      await api.post(`/workspaces/${id}/sources`, { url, title: `导入作品 ${url.slice(-8)}`, author: '本人导入' });
-    }
+    const res = await api.post(`/workspaces/${id}/sources/import`, { urls });
+    const parsed = (res.results ?? []).filter((r: any) => !r.title?.startsWith('导入作品 ')).length;
     importText.value = '';
     await load();
     tab.value = 'library';
-    notify(`已导入 ${urls.length} 条素材`);
+    topicsLoaded.value = false;
+    notify(`已导入 ${res.ok ?? 0}/${res.total ?? urls.length} 条，其中 ${parsed} 条解析到真实元数据`);
   } catch (e: any) {
     notify(e.message ?? '导入失败');
   } finally {
@@ -559,6 +650,10 @@ const viToInspiration = async (v: any) => {
   } catch (e: any) { notify(e.message ?? '转换失败'); }
 };
 
+watch(() => route.query.q, (q) => {
+  searchQuery.value = String(q ?? '');
+  void load();
+});
 watch(() => workspace.value?.id, () => { load(); loadVideoIntel(); });
 onMounted(() => { load(); loadVideoIntel(); });
 </script>

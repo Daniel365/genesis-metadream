@@ -11,8 +11,16 @@ export class SourcesController {
   @Get('stats')
   stats(@Param('id') id: string) { return this.svc.stats(id); }
 
+  @Get('rising')
+  rising(@Param('id') id: string) { return this.svc.rising(id); }
+
   @Post()
   create(@Param('id') id: string, @Body() body: any) { return this.svc.create(id, body); }
+
+  @Post('import')
+  importUrls(@Param('id') id: string, @Body() body: { urls: string[] }) {
+    return this.svc.importUrls(id, Array.isArray(body?.urls) ? body.urls : []);
+  }
 
   @Get(':sid')
   detail(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.detail(sid, id); }

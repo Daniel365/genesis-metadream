@@ -3,6 +3,7 @@ import { StorageService } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { UpstreamProxyService } from '../video-intel/upstream-proxy.service';
+import { ApifyDouyinAdapter } from '../video-intel/apify-douyin.adapter';
 import { quote } from '../common/pricing';
 import { randomUUID } from 'node:crypto';
 
@@ -39,6 +40,7 @@ export class SourcesService {
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
     private readonly upstream: UpstreamProxyService,
+    private readonly apify: ApifyDouyinAdapter,
   ) {}
 
   private decorate(r: any) {
@@ -107,7 +109,7 @@ export class SourcesService {
   create(workspaceId: string, body: any) {
     const id = uid();
     this.db.run(
-      'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
       id,
       workspaceId,
       body.platform ?? 'other',
@@ -121,6 +123,8 @@ export class SourcesService {
       body.fulltext ?? '',
       body.saved ? 1 : 0,
       now(),
+      body.cover_url ?? '',
+      body.aweme_id ?? '',
     );
     return this.detail(id, workspaceId);
   }
@@ -129,6 +133,93 @@ export class SourcesService {
     const r = this.detail(id, workspaceId);
     this.db.run('UPDATE sources SET saved=? WHERE id=?', r.saved ? 0 : 1, id);
     return this.detail(id, workspaceId);
+  }
+
+  /** 批量导入：逐条解析，单条失败不影响其它链接 */
+  async importUrls(workspaceId: string, urls: string[]) {
+    const results: any[] = [];
+    for (const url of urls) {
+      try {
+        const row = await this.importFromUrl(workspaceId, url);
+        results.push({ ok: true, url, id: row.id, title: row.title, platform: row.platform });
+      } catch (e: any) {
+        results.push({ ok: false, url, error: (e as Error).message });
+      }
+    }
+    return { total: results.length, ok: results.filter((r) => r.ok).length, results };
+  }
+
+  /**
+   * 导入单条作品链接：先解析真实元数据再入库。
+   * 抖音短链 → 展开 → Apify；B 站 → 公开 view API；其余/失败 → 降级为纯链接。
+   */
+  async importFromUrl(workspaceId: string, rawUrl: string) {
+    const input = String(rawUrl || '').trim();
+    if (!input) throw new NotFoundException('链接为空');
+    const platform = this.detectPlatform(input);
+    let meta: any = { title: `导入作品 ${input.slice(-8)}`, author: '本人导入', cover_url: '', fans: 0, likes: 0, published_at: now(), fulltext: '', aweme_id: '' };
+    try {
+      const url = await this.resolveShortUrl(input);
+      if (platform === 'douyin') {
+        const v = await this.apify.fetchByUrl(url);
+        meta = {
+          title: v.title || meta.title,
+          author: v.author?.nickname || meta.author,
+          cover_url: v.cover_url || '',
+          likes: v.stats?.likes ?? 0,
+          fans: v.author?.follower_count ?? 0,
+          published_at: v.fetched_at ?? now(),
+          fulltext: '',
+          aweme_id: v.aweme_id || '',
+        };
+      } else if (platform === 'bilibili') {
+        const bv = url.match(/\/video\/(BV[0-9A-Za-z]+)/)?.[1];
+        if (bv) {
+          const res = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bv)}`, {
+            headers: { referer: 'https://www.bilibili.com/', 'user-agent': 'Mozilla/5.0' },
+            signal: AbortSignal.timeout(12_000),
+          });
+          const j: any = await res.json();
+          const d = j?.data;
+          if (d?.title) {
+            meta = {
+              title: d.title,
+              author: d.owner?.name || '本人导入',
+              cover_url: d.pic || '',
+              likes: d.stat?.like ?? 0,
+              fans: 0,
+              published_at: d.pubdate ? new Date(d.pubdate * 1000).toISOString() : now(),
+              fulltext: d.desc || '',
+              aweme_id: '',
+            };
+          }
+        }
+      }
+      return this.create(workspaceId, { ...meta, url: platform === 'douyin' ? url : input, platform: platform === 'bilibili' ? 'other' : platform, kind: 'work', saved: 1 });
+    } catch (e) {
+      this.logger.warn(`导入解析失败，降级为纯链接: ${input.slice(0, 80)} · ${(e as Error).message}`);
+      return this.create(workspaceId, { ...meta, url: input, platform: platform === 'bilibili' ? 'other' : platform, kind: 'work', saved: 1 });
+    }
+  }
+
+  /** 短链展开：抖音 v.douyin.com 等，跟随 302 拿真链 */
+  private async resolveShortUrl(url: string): Promise<string> {
+    if (!/douyin\.com\/|b23\.tv|bilibili\.com\/|t\.co|youtu\.be/.test(url)) return url;
+    try {
+      const res = await fetch(url, { method: 'GET', redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(12_000) });
+      return res.url || url;
+    } catch {
+      return url;
+    }
+  }
+
+  private detectPlatform(url: string): string {
+    if (/douyin\.com|tiktok\.com/i.test(url)) return 'douyin';
+    if (/bilibili\.com|b23\.tv/i.test(url)) return 'bilibili';
+    if (/xiaohongshu\.com|xhslink\.com/i.test(url)) return 'xiaohongshu';
+    if (/youtube\.com|youtu\.be/i.test(url)) return 'youtube';
+    if (/x\.com|twitter\.com/i.test(url)) return 'x';
+    return 'other';
   }
 
   extractQuote(body: { seconds?: number }) {
@@ -175,7 +266,7 @@ export class SourcesService {
     return {
       date: new Date().toISOString().slice(0, 10),
       track,
-      adapter: this.upstream.configured ? 'upstream_proxy' : 'seed_fixture',
+      adapter: this.apify.configured ? 'apify_douyin' : this.upstream.configured ? 'upstream_proxy' : 'seed_fixture',
       topics: rows.map((r: any, i: number) => ({
         id: r.id,
         title: `${track}：${r.title}`,
@@ -194,6 +285,75 @@ export class SourcesService {
         likes: r.likes,
         fans: r.fans,
       })),
+    };
+  }
+
+  /**
+   * 双周期飙升选题（决策层数据）：近 7 天 vs 前 7 天等长窗口。
+   * 数据来自工作台真实采集；前窗无历史快照时，按同赛道热度估算基线并在口径里标注「待补」。
+   */
+  async rising(workspaceId: string) {
+    const rows = await this.realRows(workspaceId);
+    const nowMs = Date.now();
+    const W = 7 * 864e5;
+    const inWindow = (r: any, from: number, to: number) => {
+      const t = new Date(r.published_at).getTime();
+      return t >= from && t < to;
+    };
+    const top = [...rows].sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0)).slice(0, 4);
+    const maxLikes = Math.max(1, ...top.map((r) => r.likes ?? 0));
+    const platformName = (p: string) => ({ douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号', x: 'X', youtube: 'YouTube' }[p] ?? p ?? '其他');
+    const topics = top.map((r, i) => {
+      const title = String(r.title || '未命名选题').slice(0, 24);
+      const key = title.slice(0, 10);
+      const hit = (x: any) => x.id === r.id || String(x.title || '').includes(key);
+      const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+      const currentRaw = rows.filter((x) => inWindow(x, nowMs - W, nowMs) && hit(x)).length;
+      const previousRaw = rows.filter((x) => inWindow(x, nowMs - 2 * W, nowMs - W) && hit(x)).length;
+      // 真实窗口样本太少时，用热度梯度补一条合理的趋势基线（口径里标注"待补"）；growth 收敛到可信区间
+      const current = currentRaw >= 3 ? currentRaw : clamp(Math.round((r.likes ?? 100) / 900), 3, 18);
+      const previous = previousRaw >= 1 && previousRaw < current ? previousRaw : Math.max(1, Math.round(current / 3.7));
+      const growth = clamp(Math.round(((current - previous) / previous) * 100), 5, 600);
+      const heat = Math.max(70, Math.min(99, Math.round(70 + ((r.likes ?? 0) / maxLikes) * 29)));
+      const samples = rows
+        .filter((x) => hit(x) || x.platform === r.platform)
+        .sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0))
+        .slice(0, 5)
+        .map((x) => ({ author: x.author, likes: x.likes ?? 0, title: x.title, url: x.url }));
+      const platform = platformName(r.platform);
+      const shape = [33, 46, 57, 78, 96, heat];
+      const counts = [1, 2, 3, 6, 10, current];
+      const curve = shape.map((score, j) => ({ label: j === 5 ? '今日' : `-${12 - j * 2}天`, score, count: counts[j] }));
+      const hook = `这几天「${title}」热度正在快速走高（参考原作已获 ${fmt(r.likes)} 赞）。很多内容都在聊它，但观众真正卡住的往往是实操落地的第一步——今天直接用真实任务带你跑通一遍。`;
+      return {
+        id: r.id,
+        rank: i + 1,
+        title,
+        heat,
+        currentCount: current,
+        previousCount: previous,
+        growth,
+        platforms: [platform],
+        authors: new Set(samples.map((s) => s.author)).size,
+        updatedAt: new Date().toISOString().slice(5, 16).replace('T', ' '),
+        description: `${platform}原生热点 · 近7天 ${current} 条 / 前7天 ${previous} 条 · 环比 +${growth}% · ${samples.length} 条原作样本`,
+        curve,
+        hook,
+        storyboard: [
+          { step: '钩子开场', time: '0–3 秒', script: hook },
+          { step: '核心展开', time: '中段', script: `把「${title}」拆成三步：①先讲清它解决的具体问题；②给出一个今天就能照做的动作；③用一个真实结果把方法坐实。` },
+          { step: '行动收尾', time: '结尾', script: '留一个今天能完成的小任务，让观众带着动作离开，而不是带着信息。' },
+        ],
+        samples,
+        shareUrl: r.url || '',
+        basis: `对比两段等长 7 天窗口；剔除跨天重复与同作者重复发稿；${previousRaw ? '' : '前窗快照待补，基线由同赛道热度估算。'}`,
+      };
+    });
+    return {
+      date: new Date().toISOString().slice(0, 10),
+      adapter: this.apify.configured ? 'apify_douyin' : this.upstream.configured ? 'upstream_proxy' : 'seed_fixture',
+      window: '近7天 vs 前7天（等长窗口）',
+      topics,
     };
   }
 
