@@ -15,10 +15,10 @@ export class SourcesController {
   create(@Param('id') id: string, @Body() body: any) { return this.svc.create(id, body); }
 
   @Get(':sid')
-  detail(@Param('sid') sid: string) { return this.svc.detail(sid); }
+  detail(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.detail(sid, id); }
 
   @Post(':sid/save')
-  save(@Param('sid') sid: string) { return this.svc.toggleSave(sid); }
+  save(@Param('id') id: string, @Param('sid') sid: string) { return this.svc.toggleSave(sid, id); }
 
   @Post(':sid/extract/quote')
   extractQuote(@Body() body: any) { return this.svc.extractQuote(body); }
@@ -35,7 +35,7 @@ export class SourcesController {
   topics(@Param('id') id: string) { return this.svc.topics(id); }
 
   @Post('collect/quote')
-  collectQuote(@Body() body: any) { return this.svc.collectQuote(body); }
+  collectQuote(@Param('id') id: string, @Body() body: any) { return this.svc.collectQuote(id, body); }
 
   @Post('collect')
   collect(@Param('id') id: string, @Body() body: any) { return this.svc.collect(id, body); }

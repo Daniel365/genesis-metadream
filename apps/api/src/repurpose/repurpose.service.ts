@@ -43,8 +43,10 @@ export class RepurposeService {
     }));
   }
 
-  detail(id: string) {
-    const r = this.db.get('SELECT * FROM repurpose_outputs WHERE id = ?', id);
+  detail(id: string, workspaceId?: string) {
+    const r = workspaceId
+      ? this.db.get('SELECT * FROM repurpose_outputs WHERE id = ? AND workspace_id = ?', id, workspaceId)
+      : this.db.get('SELECT * FROM repurpose_outputs WHERE id = ?', id);
     if (!r) throw new NotFoundException('产物不存在');
     return {
       id: r.id,
@@ -69,7 +71,7 @@ export class RepurposeService {
   }
 
   async start(workspaceId: string, body: any) {
-    const content = this.db.get('SELECT * FROM contents WHERE id = ?', body.content_id);
+    const content = this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', body.content_id, workspaceId);
     if (!content) throw new NotFoundException('母稿不存在');
     const q = this.quoteFor(body);
     this.billing.charge(
@@ -77,6 +79,7 @@ export class RepurposeService {
       body.format === 'xhs' ? '小红书图文' : '公众号长文',
       q.credits,
       body.content_id,
+      workspaceId,
     );
     const outId = uid();
     const job = this.jobs.enqueue({
@@ -130,15 +133,15 @@ export class RepurposeService {
     return { job_id: job.id, output_id: outId, credits: q.credits, breakdown: q.breakdown };
   }
 
-  saveTheme(id: string, theme: string) {
-    this.detail(id);
-    this.db.run('UPDATE repurpose_outputs SET theme=? WHERE id=?', theme, id);
-    return this.detail(id);
+  saveTheme(id: string, theme: string, workspaceId?: string) {
+    this.detail(id, workspaceId);
+    this.db.run('UPDATE repurpose_outputs SET theme=? WHERE id=? AND workspace_id=?', theme, id, workspaceId);
+    return this.detail(id, workspaceId);
   }
 
   /** 排版 HTML：5 套主题 */
-  renderHtml(id: string, theme?: string) {
-    const out = this.detail(id);
+  renderHtml(id: string, theme?: string, workspaceId?: string) {
+    const out = this.detail(id, workspaceId);
     const t = theme ?? out.theme ?? 'classic_blue';
     const palettes: Record<string, { accent: string; bg: string; font: string }> = {
       classic_blue: { accent: '#1f5f9e', bg: '#f7fafd', font: '"Noto Serif SC",serif' },

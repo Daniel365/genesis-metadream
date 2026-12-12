@@ -3,6 +3,8 @@
     <PageHeader title="视频封面" description="从口播文稿或 MP4 提炼标题，选人物和画幅，生成后可修改或下载。">
     </PageHeader>
 
+    <StageNotice v-if="!stageOn" index="04" label="视频封面" />
+
     <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,460px)]">
       <div class="grid content-start gap-4">
         <Panel title="内容参考">
@@ -58,7 +60,7 @@
             </div>
           </Panel>
           <Panel title="封面画幅">
-            <Segmented v-model="ratio" :options="[{ key: '3:4', label: '3:4 竖版' }, { key: '4:3', label: '4:3 横版' }]" />
+            <Segmented :model-value="ratio" @update:model-value="pickRatio" :options="[{ key: '3:4', label: '3:4 竖版' }, { key: '4:3', label: '4:3 横版' }]" />
             <p class="mt-2.5 text-[11px] text-muted">生成封面会先设计构图，再打开出图确认。</p>
           </Panel>
         </div>
@@ -67,21 +69,24 @@
       </div>
 
       <Panel title="封面结果" description="在左侧上传 MP4 或导入文稿、选好人物与画幅后，点击「生成封面」即可在此预览与下载。" class="content-start">
-        <div v-if="covers.length" class="grid gap-3">
-          <article v-for="c in covers" :key="c.id" class="grid gap-2 rounded-[12px] border border-border p-3">
-            <div class="mx-auto grid w-full max-w-[240px] place-items-center rounded-[10px] bg-gradient-to-br from-accent/15 to-selected" :class="c.ratio === '3:4' ? 'aspect-[3/4]' : 'aspect-[4/3]'">
-              <div class="grid gap-1 px-4 text-center">
-                <strong class="font-serif text-[15px] font-bold leading-snug">{{ c.title }}</strong>
-                <small class="text-[11px] text-muted">{{ c.focus || '封面构图已生成' }}</small>
+        <SkeletonCards v-if="showCoversSkeleton" :count="2" ratio="16:9" />
+        <template v-else>
+          <div v-if="covers.length" class="grid gap-3">
+            <article v-for="c in covers" :key="c.id" class="grid gap-2 rounded-[12px] border border-border p-3">
+              <div class="mx-auto grid w-full max-w-[240px] place-items-center rounded-[10px] bg-gradient-to-br from-accent/15 to-selected" :class="c.ratio === '3:4' ? 'aspect-[3/4]' : 'aspect-[4/3]'">
+                <div class="grid gap-1 px-4 text-center">
+                  <strong class="font-serif text-[15px] font-bold leading-snug">{{ c.title }}</strong>
+                  <small class="text-[11px] text-muted">{{ c.focus || '封面构图已生成' }}</small>
+                </div>
               </div>
-            </div>
-            <div class="flex flex-wrap gap-1.5">
-              <Badge tone="muted">{{ c.ratio }} · {{ c.ratio === '3:4' ? '1080×1440' : '1440×1080' }}</Badge>
-              <Button size="sm" @click="notify('演示环境封面为本地渲染，下载功能待接入生图服务')">下载</Button>
-            </div>
-          </article>
-        </div>
-        <Empty v-else mark="封" title="还没有生成封面" description="左侧选好内容参考、标题、人物与画幅后，点击「生成封面」。" />
+              <div class="flex flex-wrap gap-1.5">
+                <Badge tone="muted">{{ c.ratio }} · {{ c.ratio === '3:4' ? '1080×1440' : '1440×1080' }}</Badge>
+                <Button size="sm" @click="notify('演示环境封面为本地渲染，下载功能待接入生图服务')">下载</Button>
+              </div>
+            </article>
+          </div>
+          <Empty v-else mark="封" title="还没有生成封面" description="左侧选好内容参考、标题、人物与画幅后，点击「生成封面」。" />
+        </template>
       </Panel>
     </div>
   </div>
@@ -89,6 +94,7 @@
 
 <script setup lang="ts">
 const api = useApi();
+const stageOn = computed(() => stageEnabled('cover'));
 const workspace = useWorkspace();
 
 const videoInput = ref<HTMLInputElement>();
@@ -100,10 +106,25 @@ const titles = ref<string[]>([]);
 const coverTitle = ref('');
 const focus = ref('');
 const ratio = ref('3:4');
+const coverRules = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? '']?.cover ?? {});
+const ratioTouched = ref(false);
+const pickRatio = (v: string) => {
+  ratioTouched.value = true;
+  ratio.value = v;
+};
+/** 规则里配的画幅是 3:4/9:16/1:1/16:9，页面只出 3:4 与 4:3 两种，横向的都归到 4:3 */
+watch(coverRules, (r) => {
+  if (ratioTouched.value) return;
+  const first = r?.ratios?.[0];
+  if (!first) return;
+  ratio.value = first === '3:4' || first === '9:16' ? '3:4' : '4:3';
+}, { immediate: true, deep: true });
 const pickPortrait = ref('');
 const portraits = ref<any[]>([]);
 const covers = ref<any[]>([]);
 const contents = ref<any[]>([]);
+const coversLoading = ref(false);
+const showCoversSkeleton = useDeferredLoading(coversLoading);
 const quote = ref<any>(null);
 const busy = ref(false);
 const titleBusy = ref(false);
@@ -112,10 +133,15 @@ const load = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
-  try { contents.value = await api.get(`/workspaces/${id}/contents`); } catch { contents.value = []; }
-  try { covers.value = await api.get(`/workspaces/${id}/video-covers`); } catch { covers.value = []; }
-  try { portraits.value = await api.get(`/workspaces/${id}/visual-studio/cover-portraits`); } catch { portraits.value = []; }
-  try { quote.value = await api.post(`/workspaces/${id}/video-covers/quote`, {}); } catch { quote.value = { credits: 4 }; }
+  coversLoading.value = true;
+  try {
+    try { contents.value = await api.get(`/workspaces/${id}/contents`); } catch { contents.value = []; }
+    try { covers.value = await api.get(`/workspaces/${id}/video-covers`); } catch { covers.value = []; }
+    try { portraits.value = await api.get(`/workspaces/${id}/visual-studio/cover-portraits`); } catch { portraits.value = []; }
+    try { quote.value = await api.post(`/workspaces/${id}/video-covers/quote`, {}); } catch { quote.value = { credits: 4 }; }
+  } finally {
+    coversLoading.value = false;
+  }
 };
 
 const genTitles = async () => {

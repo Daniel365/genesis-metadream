@@ -47,14 +47,20 @@ export class ReviewService {
     return { id, platform: body.platform ?? 'douyin', handle: body.handle ?? '', followers: body.followers ?? 0 };
   }
 
-  removeAccount(id: string) {
+  removeAccount(id: string, workspaceId?: string) {
+    if (workspaceId) {
+      const acc = this.db.get('SELECT * FROM review_accounts WHERE id=? AND workspace_id=?', id, workspaceId);
+      if (!acc) throw new NotFoundException('账号不存在');
+    }
     this.db.run('DELETE FROM review_posts WHERE account_id=?', id);
     this.db.run('DELETE FROM review_accounts WHERE id=?', id);
     return { ok: true };
   }
 
-  importPosts(accountId: string, rows: any[]) {
-    const acc = this.db.get('SELECT * FROM review_accounts WHERE id=?', accountId);
+  importPosts(accountId: string, rows: any[], workspaceId?: string) {
+    const acc = workspaceId
+      ? this.db.get('SELECT * FROM review_accounts WHERE id=? AND workspace_id=?', accountId, workspaceId)
+      : this.db.get('SELECT * FROM review_accounts WHERE id=?', accountId);
     if (!acc) throw new NotFoundException('账号不存在');
     for (const r of rows) {
       this.db.run(
@@ -75,7 +81,11 @@ export class ReviewService {
     return this.posts(accountId);
   }
 
-  posts(accountId: string) {
+  posts(accountId: string, workspaceId?: string) {
+    if (workspaceId) {
+      const acc = this.db.get('SELECT * FROM review_accounts WHERE id=? AND workspace_id=?', accountId, workspaceId);
+      if (!acc) throw new NotFoundException('账号不存在');
+    }
     const rows = this.db.all('SELECT * FROM review_posts WHERE account_id=? ORDER BY published_at DESC', accountId);
     if (!rows.length) return [];
     const plays = normalize(rows.map((r) => r.plays));

@@ -15,22 +15,26 @@
     <Tabs v-model="tab" :tabs="tabs" />
 
     <Panel v-if="tab === 'jobs'">
-      <div v-if="jobs.length" class="grid gap-2">
-        <div v-for="j in jobs" :key="j.id" class="grid gap-1.5 rounded-[12px] border border-border p-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <strong class="text-[13px]">{{ j.label }}</strong>
-            <Badge :tone="j.status === 'success' ? 'success' : j.status === 'failed' ? 'danger' : 'muted'">{{ statusLabel(j.status) }}</Badge>
-          </div>
-          <small class="text-[11.5px] text-muted">{{ typeLabel(j.type) }} · {{ j.credits }} 积分 · {{ (j.created_at ?? '').slice(0, 16).replace('T', ' ') }}</small>
-          <p v-if="j.error" class="text-[11.5px] text-destructive">{{ j.error }}</p>
-          <div class="flex flex-wrap gap-1.5">
-            <Button v-if="j.status === 'running' || j.status === 'queued'" size="sm" @click="cancel(j)">取消任务</Button>
-            <Button v-if="j.status === 'success'" size="sm" @click="openResult(j)">查看结果</Button>
-            <span v-if="j.refunded" class="self-center text-[11px] text-muted-foreground">已退分</span>
+      <div v-if="listError" class="mb-3 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-[11.5px] text-destructive">加载失败：{{ listError }} · <button type="button" class="underline" @click="load">重试</button></div>
+      <SkeletonRows v-else-if="showJobsSkeleton" :count="4" />
+      <template v-else>
+        <div v-if="jobs.length" class="grid gap-2">
+          <div v-for="j in jobs" :key="j.id" class="grid gap-1.5 rounded-[12px] border border-border p-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <strong class="text-[13px]">{{ j.label }}</strong>
+              <Badge :tone="j.status === 'success' ? 'success' : j.status === 'failed' ? 'danger' : 'muted'">{{ statusLabel(j.status) }}</Badge>
+            </div>
+            <small class="text-[11.5px] text-muted">{{ typeLabel(j.type) }} · {{ j.credits }} 积分 · {{ (j.created_at ?? '').slice(0, 16).replace('T', ' ') }}</small>
+            <p v-if="j.error" class="text-[11.5px] text-destructive">{{ j.error }}</p>
+            <div class="flex flex-wrap gap-1.5">
+              <Button v-if="j.status === 'running' || j.status === 'queued'" size="sm" @click="cancel(j)">取消任务</Button>
+              <Button v-if="j.status === 'success'" size="sm" @click="openResult(j)">查看结果</Button>
+              <span v-if="j.refunded" class="self-center text-[11px] text-muted-foreground">已退分</span>
+            </div>
           </div>
         </div>
-      </div>
-      <Empty v-else mark="文" title="暂无文稿任务" description="在「02 成稿」发起改写或原创后，任务进度会显示在这里。" />
+        <Empty v-else mark="文" title="暂无文稿任务" description="在「02 成稿」发起改写或原创后，任务进度会显示在这里。" />
+      </template>
     </Panel>
 
     <Panel v-else-if="tab === 'ledger'">
@@ -40,14 +44,17 @@
             <tr class="border-b border-border"><th class="py-2">时间</th><th>类型</th><th>说明</th><th>变动</th><th>余额</th></tr>
           </thead>
           <tbody>
-            <tr v-for="row in billing?.ledger ?? []" :key="row.created_at" class="border-b border-border/60">
-              <td class="py-2">{{ (row.created_at ?? '').slice(0, 16).replace('T', ' ') }}</td>
-              <td>{{ kindLabel(row.kind) }}</td>
-              <td class="max-w-[260px] truncate">{{ row.label }}</td>
-              <td :class="row.delta > 0 ? 'font-semibold text-success' : 'font-semibold text-danger'">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}</td>
-              <td>{{ row.balance_after }}</td>
-            </tr>
-            <tr v-if="!(billing?.ledger ?? []).length"><td colspan="5" class="py-6 text-center text-muted">暂无积分变动记录。</td></tr>
+            <tr v-if="showLedgerSkeleton"><td colspan="5" class="py-2"><SkeletonTable :rows="5" :cols="5" /></td></tr>
+            <template v-else>
+              <tr v-for="row in billing?.ledger ?? []" :key="row.created_at" class="border-b border-border/60">
+                <td class="py-2">{{ (row.created_at ?? '').slice(0, 16).replace('T', ' ') }}</td>
+                <td>{{ kindLabel(row.kind) }}</td>
+                <td class="max-w-[260px] truncate">{{ row.label }}</td>
+                <td :class="row.delta > 0 ? 'font-semibold text-success' : 'font-semibold text-danger'">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}</td>
+                <td>{{ row.balance_after }}</td>
+              </tr>
+              <tr v-if="!(billing?.ledger ?? []).length"><td colspan="5" class="py-6 text-center text-muted">暂无积分变动记录。</td></tr>
+            </template>
           </tbody>
         </table>
       </div>
@@ -77,6 +84,10 @@ const billing = useBilling();
 const tab = ref('jobs');
 const jobs = ref<any[]>([]);
 const busy = ref(false);
+const listLoading = ref(false);
+const listError = ref('');
+const showJobsSkeleton = useDeferredLoading(listLoading);
+const showLedgerSkeleton = useDeferredLoading(listLoading);
 
 const tabs = computed(() => [
   { key: 'jobs', label: '文稿任务', hint: `（${jobs.value.length}）` },
@@ -131,9 +142,17 @@ const load = async () => {
   const id = ws?.id;
   if (!id) return;
   busy.value = true;
-  try { jobs.value = await api.get(`/workspaces/${id}/jobs`); } catch { jobs.value = []; }
-  try { billing.value = await api.get('/billing'); } catch { /* noop */ }
-  busy.value = false;
+  listLoading.value = true;
+  listError.value = '';
+  try {
+    try { jobs.value = await api.get(`/workspaces/${id}/jobs`); }
+    catch (e: any) { jobs.value = []; listError.value = e.message ?? '任务加载失败'; }
+    try { billing.value = await api.get(`/billing?workspace_id=${encodeURIComponent(id)}`); }
+    catch { /* noop */ }
+  } finally {
+    busy.value = false;
+    listLoading.value = false;
+  }
 };
 
 const cancel = async (j: any) => {

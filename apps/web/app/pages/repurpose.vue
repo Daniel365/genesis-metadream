@@ -7,13 +7,15 @@
       </template>
     </PageHeader>
 
+    <StageNotice v-if="!stageOn" index="05" label="一稿多吃" />
+
     <div class="flex flex-wrap gap-2">
       <button
         v-for="f in formats"
         :key="f.key"
         type="button"
         :class="cn('rounded-[12px] border px-3.5 py-2 text-[12.5px] font-semibold transition-colors', format === f.key ? 'border-accent bg-selected text-accent' : 'border-border bg-paper text-muted hover:text-ink')"
-        @click="format = f.key"
+        @click="pickFormat(f.key)"
       >{{ f.label }}</button>
       <span v-if="busy" class="self-center text-[11.5px] text-muted">正在处理…</span>
     </div>
@@ -85,7 +87,8 @@
     </div>
 
     <Panel title="公众号长文任务记录" description="最近 30 条 · 每 3 秒刷新">
-      <div v-if="records.length" class="grid gap-1.5">
+      <SkeletonRows v-if="showRecordsSkeleton" :count="4" />
+      <div v-else-if="records.length" class="grid gap-1.5">
         <div v-for="r in records" :key="r.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2 text-[12.5px]">
           <span class="min-w-0 flex-1 truncate">{{ r.title }}</span>
           <div class="flex items-center gap-1.5">
@@ -104,6 +107,7 @@
 import { cn } from '~/lib/utils';
 
 const api = useApi();
+const stageOn = computed(() => stageEnabled('repurpose'));
 const workspace = useWorkspace();
 
 const formats = [
@@ -125,12 +129,33 @@ const pickedContent = ref('');
 const theme = ref('book_purple');
 const contents = ref<any[]>([]);
 const records = ref<any[]>([]);
+const recordsLoading = ref(false);
+const showRecordsSkeleton = useDeferredLoading(recordsLoading);
 const result = ref<any>(null);
 const resultHtml = ref('');
 const quote = ref<any>(null);
 const busy = ref(false);
 
 const themeLabel = computed(() => themes.find((t) => t.key === theme.value)?.label ?? '书卷紫');
+
+/** 一稿多吃的默认产出 / 主题色来自工作台规则；用户手点后不再覆盖 */
+const repurposeRules = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? '']?.repurpose ?? {});
+const themeMap: Record<string, string> = { plum: 'book_purple', blue: 'classic_blue', green: 'fresh_green', amber: 'warm_magazine' };
+/** 规则里写 xhs，页面上的 key 是 xiaohongshu，两边对齐一次 */
+const formatMap: Record<string, string> = { xhs: 'xiaohongshu', wechat: 'wechat', xiaohongshu: 'xiaohongshu' };
+const ruleTouched = ref(false);
+const pickFormat = (k: string) => {
+  ruleTouched.value = true;
+  format.value = k;
+};
+watch(repurposeRules, (r) => {
+  if (ruleTouched.value || !r) return;
+  const firstFormat = formatMap[r.formats?.[0]];
+  if (firstFormat && formats.some((f) => f.key === firstFormat)) format.value = firstFormat;
+  const mapped = themeMap[r.theme];
+  if (mapped) theme.value = mapped;
+  if (r.article_type) articleType.value = r.article_type;
+}, { immediate: true, deep: true });
 
 const statusLabel = (s: string) => ({ success: '已完成', running: '生成中', failed: '失败', refunded: '已退分' } as Record<string, string>)[s] ?? s;
 
@@ -153,7 +178,9 @@ const loadRecords = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
+  recordsLoading.value = true;
   try { records.value = await api.get(`/workspaces/${id}/repurpose`); } catch { records.value = []; }
+  finally { recordsLoading.value = false; }
 };
 
 const load = async () => {
@@ -166,7 +193,7 @@ const renderPreview = async () => {
   const id = workspace.value?.id;
   if (!id || !result.value?.id) return;
   try {
-    const res = await fetch(`http://localhost:3001/api/workspaces/${id}/repurpose/${result.value.id}/preview?theme=${theme.value}`, { credentials: 'include' });
+    const res = await fetch(`http://localhost:3101/api/workspaces/${id}/repurpose/${result.value.id}/preview?theme=${theme.value}`, { credentials: 'include' });
     resultHtml.value = await res.text();
   } catch {
     resultHtml.value = `<pre>${result.value.body ?? ''}</pre>`;

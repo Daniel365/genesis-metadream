@@ -19,7 +19,7 @@ export class BillingService {
   }
 
   /** GET /api/billing */
-  snapshot() {
+  snapshot(workspaceId?: string) {
     const bal = this.balance();
     const member = bal.member_sku
       ? { sku: bal.member_sku, expires_at: bal.member_expires_at }
@@ -38,10 +38,13 @@ export class BillingService {
         badge: p.badge,
         highlight: !!p.highlight,
       }));
+    // 流水按工作台隔离：积分余额是全局的，但「这笔账记在哪个台」要分开看
+    const ws = workspaceId || DEMO_WORKSPACE_ID;
     const ledger = this.db
       .all(
-        'SELECT kind, reference, label, delta, balance_after, created_at FROM ledger WHERE user_id = ? ORDER BY created_at DESC LIMIT 50',
+        'SELECT kind, reference, label, delta, balance_after, created_at FROM ledger WHERE user_id = ? AND workspace_id = ? ORDER BY created_at DESC LIMIT 50',
         DEMO_USER_ID,
+        ws,
       )
       .map((l) => ({
         kind: l.kind,
@@ -148,8 +151,8 @@ export class BillingService {
     return { ok: true, credits: this.balance().credits };
   }
 
-  /** 扣分：返回新余额；不足抛 402 */
-  charge(kind: string, label: string, credits: number, reference = '') {
+  /** 扣分：返回新余额；不足抛 402。workspaceId 决定这笔账记在哪个工作台 */
+  charge(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID) {
     if (credits <= 0) return this.balance().credits;
     const bal = this.balance();
     if (bal.credits < credits) {
@@ -165,7 +168,7 @@ export class BillingService {
         'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
         uid(),
         DEMO_USER_ID,
-        DEMO_WORKSPACE_ID,
+        workspaceId,
         kind,
         reference,
         label,
@@ -177,7 +180,7 @@ export class BillingService {
     return next;
   }
 
-  refund(kind: string, label: string, credits: number, reference = '') {
+  refund(kind: string, label: string, credits: number, reference = '', workspaceId = DEMO_WORKSPACE_ID) {
     if (credits <= 0) return this.balance().credits;
     const bal = this.balance();
     const next = bal.credits + credits;
@@ -187,7 +190,7 @@ export class BillingService {
         'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
         uid(),
         DEMO_USER_ID,
-        DEMO_WORKSPACE_ID,
+        workspaceId,
         'refund',
         reference,
         label,
@@ -199,10 +202,20 @@ export class BillingService {
     return next;
   }
 
-  ledger(kind?: string) {
+  ledger(kind?: string, workspaceId?: string) {
+    const ws = workspaceId || DEMO_WORKSPACE_ID;
     const rows = kind
-      ? this.db.all('SELECT * FROM ledger WHERE user_id=? AND kind=? ORDER BY created_at DESC', DEMO_USER_ID, kind)
-      : this.db.all('SELECT * FROM ledger WHERE user_id=? ORDER BY created_at DESC LIMIT 100', DEMO_USER_ID);
+      ? this.db.all(
+          'SELECT * FROM ledger WHERE user_id=? AND workspace_id=? AND kind=? ORDER BY created_at DESC',
+          DEMO_USER_ID,
+          ws,
+          kind,
+        )
+      : this.db.all(
+          'SELECT * FROM ledger WHERE user_id=? AND workspace_id=? ORDER BY created_at DESC LIMIT 100',
+          DEMO_USER_ID,
+          ws,
+        );
     return rows.map((l) => ({
       kind: l.kind,
       reference: l.reference,

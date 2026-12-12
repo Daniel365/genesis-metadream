@@ -7,6 +7,8 @@
       </template>
     </PageHeader>
 
+    <StageNotice v-if="!stageOn" index="06" label="复盘" />
+
     <Panel title="复盘账号" description="添加账号后可导入作品快照并生成 AI 复盘报告。">
       <template #actions>
         <div class="flex flex-wrap gap-1.5">
@@ -15,24 +17,30 @@
         </div>
       </template>
       <div class="flex flex-wrap gap-1.5">
-        <button
-          v-for="a in accounts"
-          :key="a.id"
-          type="button"
-          :class="cn('rounded-full border px-3 py-1 text-[12.5px]', activeAccount === a.id ? 'border-accent bg-selected font-semibold text-accent' : 'border-border text-muted')"
-          @click="activeAccount = a.id"
-        >{{ a.handle }}</button>
-        <span v-if="!accounts.length" class="text-[12.5px] text-muted">还没有添加抖音/小红书/视频号账号。</span>
+        <template v-if="showReviewSkeleton"><Skeleton variant="line" class="h-7 w-28 rounded-full" /><Skeleton variant="line" class="h-7 w-24 rounded-full" /></template>
+        <template v-else>
+          <button
+            v-for="a in accounts"
+            :key="a.id"
+            type="button"
+            :class="cn('rounded-full border px-3 py-1 text-[12.5px]', activeAccount === a.id ? 'border-accent bg-selected font-semibold text-accent' : 'border-border text-muted')"
+            @click="activeAccount = a.id"
+          >{{ a.handle }}</button>
+          <span v-if="!accounts.length" class="text-[12.5px] text-muted">还没有添加抖音/小红书/视频号账号。</span>
+        </template>
       </div>
     </Panel>
 
     <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
       <Panel title="近 7 天经营简报">
         <template #actions>
-          <Segmented v-model="days" :options="[{ key: '7', label: '近 7 天' }, { key: '30', label: '近 30 天' }, { key: '90', label: '近 90 天' }]" />
+          <Segmented :model-value="days" @update:model-value="pickDays" :options="[{ key: '7', label: '近 7 天' }, { key: '30', label: '近 30 天' }, { key: '90', label: '近 90 天' }]" />
         </template>
         <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-          <Stat v-for="k in kpis" :key="k.label" :label="k.label" :value="k.value" :description="k.hint" />
+          <template v-if="showReviewSkeleton">
+            <div v-for="i in 4" :key="i" class="grid gap-1.5 rounded-[12px] border border-border p-3"><Skeleton variant="text" class="w-16" /><Skeleton variant="block" class="h-6 w-24" /></div>
+          </template>
+          <Stat v-else v-for="k in kpis" :key="k.label" :label="k.label" :value="k.value" :description="k.hint" />
         </div>
         <details class="mt-3 rounded-[10px] border border-border px-3 py-2">
           <summary class="cursor-pointer text-[12px] font-semibold text-muted">更多指标</summary>
@@ -44,7 +52,8 @@
       </Panel>
 
       <Panel title="用户画像" description="年龄、性别、地域与兴趣分布。">
-        <div v-if="metrics?.audience" class="grid gap-2 text-[12.5px]">
+        <div v-if="showReviewSkeleton" class="grid gap-2"><Skeleton variant="line" v-for="i in 4" :key="i" class="h-5" /></div>
+        <div v-else-if="metrics?.audience" class="grid gap-2 text-[12.5px]">
           <div v-for="(v, k) in metrics.audience" :key="k" class="flex items-center justify-between gap-2 border-b border-border pb-1.5 last:border-0">
             <span class="text-muted">{{ AUDIENCE_LABEL[k] ?? k }}</span><b>{{ v }}</b>
           </div>
@@ -56,12 +65,17 @@
     <Panel title="作品发布日历" description="按发布日查看作品数量与快照状态。">
       <div class="grid max-w-2xl grid-cols-7 gap-1 text-center">
         <span v-for="d in ['一', '二', '三', '四', '五', '六', '日']" :key="d" class="py-1 font-mono text-[10.5px] text-muted">{{ d }}</span>
-        <div
-          v-for="(cell, i) in calendarCells"
-          :key="i"
-          :class="cn('grid h-11 place-items-center rounded-[8px] border text-[11.5px]', cell.count ? 'border-accent/40 bg-selected font-semibold text-accent' : 'border-border/60 text-muted/70')"
-          :aria-label="cell.label"
-        >{{ cell.day }}</div>
+        <template v-if="showReviewSkeleton">
+          <Skeleton v-for="i in 35" :key="i" variant="block" class="h-11 rounded-[8px]" />
+        </template>
+        <template v-else>
+          <div
+            v-for="(cell, i) in calendarCells"
+            :key="i"
+            :class="cn('grid h-11 place-items-center rounded-[8px] border text-[11.5px]', cell.count ? 'border-accent/40 bg-selected font-semibold text-accent' : 'border-border/60 text-muted/70')"
+            :aria-label="cell.label"
+          >{{ cell.day }}</div>
+        </template>
       </div>
     </Panel>
 
@@ -72,13 +86,16 @@
             <tr class="border-b border-border"><th class="py-2">作品</th><th>播放/阅读</th><th>涨粉</th><th>点赞</th><th>收藏</th><th>评论</th><th>评分</th><th></th></tr>
           </thead>
           <tbody>
-            <tr v-for="p in metrics?.posts ?? []" :key="p.id" class="border-b border-border/60">
-              <td class="max-w-[240px] truncate py-2 font-medium">{{ p.title }}</td>
-              <td>{{ p.plays }}</td><td>{{ p.fans_delta }}</td><td>{{ p.likes }}</td><td>{{ p.saves }}</td><td>{{ p.comments }}</td>
-              <td><Badge :tone="bandTone(p.band)">{{ p.score ?? '—' }} {{ bandLabel(p.band) }}</Badge></td>
-              <td><Button size="sm" variant="link" @click="notify('数据拆解：演示环境仅展示可用指标')">数据拆解</Button></td>
-            </tr>
-            <tr v-if="!(metrics?.posts ?? []).length"><td colspan="8" class="py-6 text-center text-muted">导入作品数据后，逐条作品和指标会显示在这里。</td></tr>
+            <tr v-if="showReviewSkeleton"><td colspan="8" class="py-2"><SkeletonTable :rows="6" :cols="8" /></td></tr>
+            <template v-else>
+              <tr v-for="p in metrics?.posts ?? []" :key="p.id" class="border-b border-border/60">
+                <td class="max-w-[240px] truncate py-2 font-medium">{{ p.title }}</td>
+                <td>{{ p.plays }}</td><td>{{ p.fans_delta }}</td><td>{{ p.likes }}</td><td>{{ p.saves }}</td><td>{{ p.comments }}</td>
+                <td><Badge :tone="bandTone(p.band)">{{ p.score ?? '—' }} {{ bandLabel(p.band) }}</Badge></td>
+                <td><Button size="sm" variant="link" @click="notify('数据拆解：演示环境仅展示可用指标')">数据拆解</Button></td>
+              </tr>
+              <tr v-if="!(metrics?.posts ?? []).length"><td colspan="8" class="py-6 text-center text-muted">导入作品数据后，逐条作品和指标会显示在这里。</td></tr>
+            </template>
           </tbody>
         </table>
       </div>
@@ -90,7 +107,8 @@
 
     <div class="grid gap-4 lg:grid-cols-2">
       <Panel title="哪些作品值得复验" description="导入可比较的作品数据后，显示高于同期中位数的作品和排期入口。">
-        <p v-if="!topPosts.length" class="text-[12.5px] text-muted">暂无高于同期中位数的作品。</p>
+        <SkeletonRows v-if="showReviewSkeleton" :count="3" />
+        <p v-else-if="!topPosts.length" class="text-[12.5px] text-muted">暂无高于同期中位数的作品。</p>
         <ul v-else class="grid gap-1.5">
           <li v-for="p in topPosts" :key="p.id" class="flex items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2 text-[12.5px]">
             <span class="truncate">{{ p.title }}</span><Badge tone="success">{{ p.score }}</Badge>
@@ -155,6 +173,7 @@
 import { cn } from '~/lib/utils';
 
 const api = useApi();
+const stageOn = computed(() => stageEnabled('review'));
 const workspace = useWorkspace();
 
 const AUDIENCE_LABEL: Record<string, string> = { age: '年龄', gender: '性别', region: '地域', interest: '兴趣' };
@@ -163,7 +182,20 @@ const accounts = ref<any[]>([]);
 const activeAccount = ref('');
 const metrics = ref<any>(null);
 const calendar = ref<any>(null);
+const reviewLoading = ref(false);
+const showReviewSkeleton = useDeferredLoading(reviewLoading);
 const days = ref('7');
+/** 复盘窗口默认值取自工作台规则 */
+const reviewRules = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? '']?.review ?? {});
+const daysTouched = ref(false);
+const pickDays = (v: string) => {
+  daysTouched.value = true;
+  days.value = v;
+};
+watch(reviewRules, (r) => {
+  if (daysTouched.value || !r?.window_days) return;
+  days.value = String(r.window_days);
+}, { immediate: true, deep: true });
 const busy = ref(false);
 const addOpen = ref(false);
 const newHandle = ref('');
@@ -212,14 +244,19 @@ const load = async () => {
   const id = ws?.id;
   if (!id) return;
   busy.value = true;
+  reviewLoading.value = true;
   try {
-    const res = await api.get(`/workspaces/${id}/review-accounts`);
-    accounts.value = res.accounts ?? [];
-    if (!activeAccount.value && accounts.value.length) activeAccount.value = accounts.value[0].id;
-  } catch { accounts.value = []; }
-  try { metrics.value = await api.get(`/workspaces/${id}/review-metrics?days=${days.value}`); } catch { metrics.value = null; }
-  try { calendar.value = await api.get(`/workspaces/${id}/review-calendar`); } catch { calendar.value = null; }
-  busy.value = false;
+    try {
+      const res = await api.get(`/workspaces/${id}/review-accounts`);
+      accounts.value = res.accounts ?? [];
+      if (!activeAccount.value && accounts.value.length) activeAccount.value = accounts.value[0].id;
+    } catch { accounts.value = []; }
+    try { metrics.value = await api.get(`/workspaces/${id}/review-metrics?days=${days.value}`); } catch { metrics.value = null; }
+    try { calendar.value = await api.get(`/workspaces/${id}/review-calendar`); } catch { calendar.value = null; }
+  } finally {
+    busy.value = false;
+    reviewLoading.value = false;
+  }
 };
 
 const importOpen = ref(false);

@@ -2,7 +2,7 @@
   <div class="grid gap-5">
     <header class="rounded-[16px] border border-border bg-gradient-to-br from-paper to-selected/50 p-5 sm:p-7">
       <span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">PARTNER REWARDS · 邀请奖励</span>
-      <h1 class="mt-1.5 font-serif text-[24px] font-bold leading-tight sm:text-[30px]">邀请同行好友使用 MetaDream 元造梦媒，享首单 20% + 复购 10% 现金返佣。</h1>
+      <h1 class="mt-1.5 font-serif text-[24px] font-bold leading-tight sm:text-[30px]">邀请同行好友使用{{ brandName }}，享首单 20% + 复购 10% 现金返佣。</h1>
       <p class="mt-2 max-w-3xl text-[12.5px] leading-relaxed text-muted">单级直推透明分佣：好友通过你的专属链接或推广码注册下单，按实际支付金额计算现金佣金，满 15 天自动解冻进入可结算余额。</p>
       <div class="mt-4"><Button size="sm" :disabled="busy" @click="load">{{ busy ? '刷新中…' : '刷新返佣数据' }}</Button></div>
 
@@ -86,14 +86,17 @@
             <tr class="border-b border-border"><th class="py-2">下单日期</th><th>返佣金额与比例</th><th>已结算</th><th>当前状态</th><th>解冻时间</th></tr>
           </thead>
           <tbody>
-            <tr v-for="c in data?.commissions ?? []" :key="c.id" class="border-b border-border/60">
-              <td class="py-2">{{ (c.created_at ?? '').slice(0, 10) }}</td>
-              <td>{{ yuan(c.amount_fen) }} · {{ Math.round(c.rate * 100) }}%</td>
-              <td>{{ yuan(c.settled_fen ?? 0) }}</td>
-              <td><Badge :tone="c.status === 'frozen' ? 'muted' : 'success'">{{ c.status === 'frozen' ? '冻结中' : '可结算' }}</Badge></td>
-              <td>{{ (c.unfreeze_at ?? '').slice(0, 10) }}</td>
-            </tr>
-            <tr v-if="!(data?.commissions ?? []).length"><td colspan="5" class="py-6 text-center text-muted">暂无返佣记录，复制上方专属推广链接分享给好友即可开始赚取现金返佣。</td></tr>
+            <tr v-if="showLedgerSkeleton"><td colspan="5" class="py-2"><SkeletonTable :rows="5" :cols="5" /></td></tr>
+            <template v-else>
+              <tr v-for="c in data?.commissions ?? []" :key="c.id" class="border-b border-border/60">
+                <td class="py-2">{{ (c.created_at ?? '').slice(0, 10) }}</td>
+                <td>{{ yuan(c.amount_fen) }} · {{ Math.round(c.rate * 100) }}%</td>
+                <td>{{ yuan(c.settled_fen ?? 0) }}</td>
+                <td><Badge :tone="c.status === 'frozen' ? 'muted' : 'success'">{{ c.status === 'frozen' ? '冻结中' : '可结算' }}</Badge></td>
+                <td>{{ (c.unfreeze_at ?? '').slice(0, 10) }}</td>
+              </tr>
+              <tr v-if="!(data?.commissions ?? []).length"><td colspan="5" class="py-6 text-center text-muted">暂无返佣记录，复制上方专属推广链接分享给好友即可开始赚取现金返佣。</td></tr>
+            </template>
           </tbody>
         </table>
       </div>
@@ -111,9 +114,13 @@
 </template>
 
 <script setup lang="ts">
+const brandName = useAppConfig().brand.name;
 const api = useApi();
+const workspace = useWorkspace();
 const data = ref<any>(null);
 const busy = ref(false);
+const ledgerLoading = ref(false);
+const showLedgerSkeleton = useDeferredLoading(ledgerLoading);
 const binding = ref(false);
 const bindInput = ref('');
 
@@ -144,7 +151,8 @@ const copy = async (text: string, msg: string) => {
 
 const load = async () => {
   busy.value = true;
-  try { data.value = await api.get('/billing/referral'); } catch (e: any) { notify(e.message ?? '加载失败'); } finally { busy.value = false; }
+  ledgerLoading.value = true;
+  try { data.value = await api.get('/billing/referral'); } catch (e: any) { notify(e.message ?? '加载失败'); } finally { busy.value = false; ledgerLoading.value = false; }
 };
 
 const bindCode = async () => {
@@ -161,5 +169,6 @@ const bindCode = async () => {
   }
 };
 
+watch(() => workspace.value?.id, (id) => { if (id) load(); });
 onMounted(load);
 </script>

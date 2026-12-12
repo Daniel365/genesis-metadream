@@ -1,8 +1,10 @@
 import { Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import { StorageService } from '../storage/storage.service';
+import { StorageService, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { JobsService } from '../tasks/jobs.service';
 import { AiService } from '../common/ai.service';
+import { UpstreamProxyService } from './upstream-proxy.service';
+import { ApifyDouyinAdapter } from './apify-douyin.adapter';
 import {
   CollectorAdapter,
   SeedFixtureAdapter,
@@ -18,6 +20,8 @@ const now = () => new Date().toISOString();
 export class VideoIntelService implements OnModuleInit {
   private readonly logger = new Logger(VideoIntelService.name);
   private adapter: CollectorAdapter;
+  private apifyReady = false;
+  private upstreamReady = false;
 
   constructor(
     private readonly db: StorageService,
@@ -25,23 +29,53 @@ export class VideoIntelService implements OnModuleInit {
     private readonly ai: AiService,
     private readonly seed: SeedFixtureAdapter,
     private readonly upstream: UpstreamApiAdapter,
+    private readonly proxy: UpstreamProxyService,
+    private readonly apify: ApifyDouyinAdapter,
   ) {
-    // P0 默认离线种子；配置上游后走上游 API
-    this.adapter = this.upstream.configured ? this.upstream : this.seed;
-    this.logger.log(`采集适配器: ${this.adapter.name}`);
+    // 优先级：Apify 真实采集 > 上游 API > 本地种子
+    this.apifyReady = this.apify.configured;
+    this.adapter = this.apifyReady ? this.apify : this.upstream.configured ? this.upstream : this.seed;
+    this.upstreamReady = this.proxy.configured;
+    this.logger.log(`采集适配器: ${this.adapter.name} · Apify: ${this.apifyReady ? 'on' : 'off'} · 上游代理: ${this.upstreamReady ? 'on' : 'off'}`);
   }
 
-  onModuleInit() {
+  async onModuleInit() {
     // StorageService.onModuleInit 先于本模块执行，此时 db 已就绪
-    try {
-      this.ensureSeedMeta();
-    } catch (e) {
-      this.logger.warn(`种子初始化失败: ${(e as Error).message}`);
+    // 每个工作台各自一份情报库：新建的台子下次启动也会补上种子
+    const all = (this.db.all('SELECT id FROM workspaces') as any[]).map((w) => w.id);
+    for (const ws of all) {
+      try {
+        this.ensureSeedMeta(ws);
+      } catch (e) {
+        this.logger.warn(`种子初始化失败(${ws}): ${(e as Error).message}`);
+      }
+    }
+    if (this.apifyReady) {
+      try {
+        const items = await this.apify.fetchHotBoard(16);
+        if (items.length) {
+          const r = this.saveItems(DEMO_WORKSPACE_ID, items, 'apify');
+          this.logger.log(`Apify 真实采集初始化完成: ${r.added} 条新增 / ${r.total} 条总计`);
+        }
+      } catch (e) {
+        this.logger.warn(`Apify 初始化采集失败: ${(e as Error).message}`);
+      }
+    }
+    if (this.upstreamReady && !this.apifyReady) {
+      try {
+        const items = await this.proxy.toSourceItems();
+        if (items.length) {
+          this.saveUpstreamItems(items);
+          this.logger.log(`已从 ai.shunchi.vip 同步真实视频情报 ${items.length} 条`);
+        }
+      } catch (e) {
+        this.logger.warn(`同步上游视频情报失败: ${(e as Error).message}`);
+      }
     }
   }
 
-  private ensureSeedMeta() {
-    const ws = 'f4a0b135053e435cbc28156140a8c8a2';
+  /** 给某个工作台铺种子：关键词、对标账号、首批热门视频 */
+  ensureSeedMeta(ws: string) {
     if (!this.db.get('SELECT id FROM video_intel_keywords WHERE workspace_id=? LIMIT 1', ws)) {
       for (const k of this.seed.keywords()) {
         this.db.run(
@@ -81,6 +115,49 @@ export class VideoIntelService implements OnModuleInit {
     });
   }
 
+  private saveUpstreamItems(items: any[], ws: string = DEMO_WORKSPACE_ID) {
+    let added = 0;
+    for (const v of items) {
+      const aweme = String(v.aweme_id ?? '');
+      if (!aweme) continue;
+      const cover = String(v.cover_url ?? '');
+      const url = String(v.url ?? (aweme ? `https://www.douyin.com/video/${aweme}` : ''));
+      const videoUrl = String(v.video_url ?? '');
+      const duration = v.duration ?? null;
+      const hashtags = JSON.stringify(Array.isArray(v.hashtags) ? v.hashtags : []);
+      // 上游数据覆盖同 aweme_id 的 seed 快照；真实封面代理走 /video-intel/cover/:id
+      const exists = this.db.get('SELECT id,cover_url,source FROM video_intel WHERE workspace_id=? AND aweme_id=?', ws, aweme);
+      if (exists) {
+        if (exists.cover_url !== cover || exists.source !== v.source) {
+          this.db.run(`UPDATE video_intel SET cover_url=?,source=?,title=?,author_nickname=?,author_unique_id=?,author_sec_uid=?,
+            author_avatar_url=?,video_url=CASE WHEN ?<>'' THEN ? ELSE video_url END,likes=?,comments=?,plays=?,shares=?,collects=?,
+            duration=?,hashtags=?,author_followers=?,url=?,fetched_at=?,status=? WHERE id=?`,
+            cover, v.source ?? exists.source, v.title ?? '', v.author ?? '', v.author_unique_id ?? '', v.author_sec_uid ?? '',
+            v.author_avatar_url ?? '', videoUrl, videoUrl, Number(v.likes ?? 0), Number(v.comments ?? 0), Number(v.plays ?? 0),
+            Number(v.shares ?? 0), Number(v.collects ?? 0), duration, hashtags,
+            Number(v.fans ?? 0), url, v.fetched_at ?? now(), 'new', exists.id);
+          added++;
+        }
+        continue;
+      }
+      this.db.run(
+        `INSERT INTO video_intel (
+          id,workspace_id,aweme_id,source,account_id,account_name,keyword,category,url,
+          cover_url,video_url,title,author_nickname,author_unique_id,author_sec_uid,author_avatar_url,author_followers,
+          plays,likes,comments,shares,collects,duration,hashtags,status,summary,breakdown,fetched_at,created_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        uid(), ws, aweme, v.source ?? 'hot_board', null, v.author ?? null, null, null, url,
+        cover, videoUrl, v.title ?? '', v.author ?? '', v.author_unique_id ?? '', v.author_sec_uid ?? '',
+        v.author_avatar_url ?? '', Number(v.fans ?? 0),
+        Number(v.plays ?? 0), Number(v.likes ?? 0), Number(v.comments ?? 0), Number(v.shares ?? 0), Number(v.collects ?? 0),
+        duration, hashtags, 'new', null, null,
+        v.fetched_at ?? now(), now(),
+      );
+      added++;
+    }
+    return { added, total: this.db.get('SELECT COUNT(*) n FROM video_intel WHERE workspace_id=?', ws)?.n ?? 0 };
+  }
+
   private saveItems(ws: string, items: VideoItem[], source: string) {
     let added = 0;
     for (const v of items) {
@@ -103,6 +180,19 @@ export class VideoIntelService implements OnModuleInit {
       added++;
     }
     return { added, total: this.db.get('SELECT COUNT(*) n FROM video_intel WHERE workspace_id=?', ws)?.n ?? 0 };
+  }
+
+  /** 老工作台里由视频情报转来的雷达选题：按封面地址 /video-intel/cover/<id> 找回对应情报行 */
+  private sourceVideoRow(ws: string, source: any) {
+    const m = String(source?.cover_url ?? '').match(/\/video-intel\/cover\/(\d+)/);
+    if (!m) return null;
+    return (this.db.get(
+      `SELECT v.* FROM video_intel v WHERE v.workspace_id=? AND (
+         v.id=? OR v.aweme_id=? OR v.url LIKE ? OR v.cover_url LIKE ?
+       ) LIMIT 1`,
+      ws, m[1], String(source?.aweme_id ?? ''), `%/${m[1]}`,
+      `%/video-intel/cover/${m[1]}`,
+    ) as any) ?? null;
   }
 
   private rowToItem(r: any) {
@@ -139,6 +229,14 @@ export class VideoIntelService implements OnModuleInit {
   }
 
   feed(ws: string) {
+    // 新工作台第一次打开情报页时按需铺种子，避免「新建后一片空白」
+    try {
+      if (!this.db.get('SELECT id FROM video_intel_keywords WHERE workspace_id=? LIMIT 1', ws)) {
+        this.ensureSeedMeta(ws);
+      }
+    } catch (e) {
+      this.logger.warn(`按需铺种子失败(${ws}): ${(e as Error).message}`);
+    }
     const rows = this.db.all('SELECT * FROM video_intel WHERE workspace_id=? ORDER BY fetched_at DESC, created_at DESC', ws);
     const items = rows.map((r) => this.rowToItem(r));
     const bySource = (s: string) => items.filter((v) => v.source === s);
@@ -154,7 +252,7 @@ export class VideoIntelService implements OnModuleInit {
       keywords: this.db.all('SELECT * FROM video_intel_keywords WHERE workspace_id=? ORDER BY created_at', ws)
         .map((k: any) => ({ ...k, enabled: !!k.enabled })),
       accounts: this.db.all('SELECT * FROM video_intel_accounts WHERE workspace_id=? ORDER BY created_at', ws),
-      adapter: this.adapter.name,
+      adapter: this.apifyReady ? 'apify_douyin' : this.upstreamReady ? 'upstream_proxy' : this.adapter.name,
       updated_at: now(),
     };
   }
@@ -167,6 +265,21 @@ export class VideoIntelService implements OnModuleInit {
       credits: 0,
       payload: { video_intel_source: source },
       run: async () => {
+        if (this.apifyReady) {
+          const items = await run();
+          const arr = Array.isArray(items) ? items : [items];
+          return this.saveItems(ws, arr, source);
+        }
+        if (this.upstreamReady) {
+          try {
+            // 上游 fetch job 只返回 {total,added,words} 统计；视频条目需从 feed 再同步
+            await run();
+            const feed = await this.proxy.toSourceItems();
+            if (feed.length) return this.saveUpstreamItems(feed, ws);
+          } catch (e) {
+            this.logger.warn(`上游抓取失败，回退种子: ${(e as Error).message}`);
+          }
+        }
         const items = await run();
         return this.saveItems(ws, Array.isArray(items) ? items : [items], source);
       },
@@ -176,25 +289,33 @@ export class VideoIntelService implements OnModuleInit {
 
   fetchHotBoard(ws: string, body: any) {
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'hot_board', `视频情报 · 今日热门（${max}）`, () => this.adapter.fetchHotBoard(max));
+    return this.startFetch(ws, 'hot_board', `视频情报 · 今日热门（${max}）`,
+      () => this.apifyReady ? this.apify.fetchHotBoard(max)
+        : this.upstreamReady ? this.proxy.collect('hot-board', { max_items: max }) : this.adapter.fetchHotBoard(max));
   }
 
   fetchKeywords(ws: string, body: any) {
     const kws: string[] = Array.isArray(body?.keywords) ? body.keywords : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'keyword', `视频情报 · 关键词（${kws.join('/')}）`, () => this.adapter.fetchByKeywords(kws, max));
+    return this.startFetch(ws, 'keyword', `视频情报 · 关键词（${kws.join('/')}）`,
+      () => this.apifyReady ? this.apify.fetchByKeywords(kws, max)
+        : this.upstreamReady ? this.proxy.collect('keywords', { keywords: kws, max_items: max }) : this.adapter.fetchByKeywords(kws, max));
   }
 
   fetchAccounts(ws: string, body: any) {
     const ids: string[] = Array.isArray(body?.account_ids) ? body.account_ids.map(String) : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'account', `视频情报 · 跟踪账号（${ids.length}）`, () => this.adapter.fetchByAccounts(ids, max));
+    return this.startFetch(ws, 'account', `视频情报 · 跟踪账号（${ids.length}）`,
+      () => this.apifyReady ? this.apify.fetchByAccounts(ids, max)
+        : this.upstreamReady ? this.proxy.collect('accounts', { account_ids: ids, max_items: max }) : this.adapter.fetchByAccounts(ids, max));
   }
 
   fetchUrl(ws: string, body: any) {
     const url = String(body?.url ?? '').trim();
     if (!url) throw new Error('url 不能为空');
-    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`, () => this.adapter.fetchByUrl(url));
+    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`,
+      () => this.apifyReady ? this.apify.fetchByUrl(url)
+        : this.upstreamReady ? this.proxy.collect('url', { url }) : this.adapter.fetchByUrl(url));
   }
 
   jobDetail(ws: string, jid: string) {
@@ -284,8 +405,154 @@ export class VideoIntelService implements OnModuleInit {
     return { content_id: id };
   }
 
+  async coverRedirectUrl(ws: string, vid: string) {
+    const v = this.video(ws, vid);
+    const url = String(v.cover_url ?? '');
+    // 已存储上游代理 URL 的直接用；老快照把 id 转成上游封面代理地址
+    if (url.includes('/video-intel/cover/')) return url;
+    const m = url.match(/\/video-intel\/cover\/(\d+)/);
+    if (m) return this.proxy.coverUrl(m[1]);
+    if (/^https?:\/\//.test(url)) return url;
+    throw new NotFoundException('该视频暂无可用封面');
+  }
+
   cover(ws: string, vid: string) {
     const v = this.video(ws, vid);
     return { url: v.cover_url, title: v.title };
+  }
+
+  /** 从覆盖封面地址里解析上游视频 id（老种子/采集行都带 /video-intel/cover/:id） */
+  private upstreamIdOf(row: any): string {
+    const m = String(row?.cover_url ?? '').match(/\/video-intel\/cover\/(\d+)/);
+    return m?.[1] ?? '';
+  }
+
+  /**
+   * 视频流的服务端拉取目标：
+   * - 有上游 id → 上游 stream 代理（每次按 aweme 实时重签，支持 Range）
+   * - 无上游 id（Apify 行）→ 采集的 CDN 直链
+   *
+   * 关键点：浏览器绝不直连这些地址，而是由 controller 服务端 fetch 后流式透传。
+   * 因为抖音 CDN 校验 Referer——浏览器带 localhost Referer 会 403，服务端 fetch
+   * 不带该 Referer 就能 206。这是签名视频播放 403 的真正根因。
+   */
+  async streamTargetUrl(ws: string, vid: string): Promise<string> {
+    const v = this.video(ws, vid);
+    const upstreamId = this.upstreamIdOf(v);
+    if (upstreamId) return this.proxy.streamUrl(upstreamId);
+    const direct = String(v.video_url ?? '');
+    if (/^https?:\/\//.test(direct)) return direct;
+    throw new NotFoundException('该视频暂无可用播放地址');
+  }
+
+  /**
+   * 预览详情：只返回当前工作台的行。视频播放走本地 stream 代理（实时重签），
+   * 不再把会过期的签名直链交给浏览器。
+   */
+  async preview(ws: string, vid: string, source?: any) {
+    let row: any;
+    if (source) {
+      // 雷达卡片传来源记录：只接受同工作台且确实来自视频情报封面的行
+      row = this.sourceVideoRow(ws, source);
+      if (!row) throw new NotFoundException('该选题没有关联的原视频情报');
+    } else {
+      row = this.video(ws, vid);
+    }
+    const item = this.rowToItem(row);
+    const m = String(row.cover_url ?? '').match(/\/video-intel\/cover\/(\d+)/);
+    const remoteId = m?.[1] || '';
+
+    let comments: any[] = [];
+    let commentsSource = 'unavailable';
+    let commentsNote = '评论暂不可用';
+    let upstreamDetail: any = null;
+
+    if (this.proxy.configured) {
+      try {
+        let detail: any = remoteId ? await this.proxy.videoDetail(remoteId) : null;
+        if (!detail && item.aweme_id) {
+          // 老种子没有 upstream id：从 feed 里按 aweme_id 找对应上游行
+          const feed: any = await this.proxy.get('/video-intel/feed');
+          const groups = feed?.keyword_groups ?? {};
+          const match = [
+            ...(feed?.hot_board ?? []),
+            ...Object.values(groups).flat(),
+            ...(feed?.accounts_videos ?? []),
+            ...(feed?.url_videos ?? []),
+          ].find((v: any) => String(v.aweme_id) === String(item.aweme_id));
+          if (match?.id) detail = await this.proxy.videoDetail(String(match.id));
+        }
+        upstreamDetail = detail;
+        if (Array.isArray(detail?.comments) && detail.comments.length) {
+          comments = detail.comments.slice(0, 30).map((c: any, i: number) => ({
+            id: String(c.id ?? c.comment_id ?? c.aweme_id ?? '' + i),
+            author: String(c.author?.nickname ?? c.nickname ?? c.user_name ?? c.author ?? '网友'),
+            avatar_url: String(c.author?.avatar_url ?? c.avatar ?? ''),
+            content: String(c.text ?? c.content ?? c.desc ?? ''),
+            likes: Number(c.likes ?? c.digg_count ?? 0),
+            created_at: c.created_at ?? c.create_time ?? null,
+          })).filter((c: any) => c.content);
+          if (comments.length) commentsSource = 'upstream';
+        } else if (detail) {
+          commentsSource = 'upstream_empty';
+          commentsNote = '上游视频接口未返回评论，已展示空列表';
+          const videoUrls = [item.video_url, item.url].filter(Boolean).slice(0, 1);
+          if (this.apify.configured && videoUrls.length) {
+            try {
+              const rows = await this.apify.fetchComments(videoUrls);
+              const mapped = (Array.isArray(rows) ? rows : []).map((c: any, i: number) => ({
+                id: String(c.id ?? c.commentId ?? c.aweme_id ?? '' + i),
+                author: String(c.author?.nickname ?? c.nickname ?? c.userName ?? c.author ?? '网友'),
+                avatar_url: String(c.author?.avatar_url ?? c.avatar ?? ''),
+                content: String(c.text ?? c.content ?? c.comment ?? ''),
+                likes: Number(c.likes ?? c.diggCount ?? 0),
+                created_at: c.createdAt ?? c.created_at ?? null,
+              })).filter((c: any) => c.content);
+              if (mapped.length) {
+                comments = mapped.slice(0, 30);
+                commentsSource = 'apify';
+                commentsNote = '热评由 Apify 评论 actor 抓取';
+              }
+            } catch (e) {
+              this.logger.warn(`评论抓取降级: ${(e as Error).message}`);
+            }
+          }
+        }
+      } catch (e) {
+        this.logger.warn(`预览评论获取失败(${vid}): ${(e as Error).message}`);
+      }
+    }
+
+    return {
+      ...item,
+      desc: item.title,
+      cover_url: item.cover_url,
+      // 老库行可能缺直链/时长/作者头像：上游详情接口补齐，不落库也能预览
+      video_url: item.video_url || String(upstreamDetail?.video_url ?? ''),
+      duration: item.duration || Number(upstreamDetail?.duration ?? 0) || null,
+      author: {
+        ...item.author,
+        nickname: item.author?.nickname || upstreamDetail?.author?.nickname || item.author?.nickname,
+        unique_id: item.author?.unique_id || upstreamDetail?.author?.unique_id || '',
+        avatar_url: item.author?.avatar_url || upstreamDetail?.author?.avatar_url || '',
+        follower_count: item.author?.follower_count || Number(upstreamDetail?.author?.follower_count ?? 0),
+      },
+      stats: {
+        ...item.stats,
+        plays: item.stats.plays || Number(upstreamDetail?.stats?.plays ?? 0),
+        shares: item.stats.shares || Number(upstreamDetail?.stats?.shares ?? 0),
+        collects: item.stats.collects || Number(upstreamDetail?.stats?.collects ?? 0),
+      },
+      hashtags: item.hashtags?.length ? item.hashtags : (Array.isArray(upstreamDetail?.hashtags) ? upstreamDetail.hashtags : []),
+      preview_url: `/api/workspaces/${ws}/video-intel/cover/${encodeURIComponent(row.id)}`,
+      // 稳定播放地址：走本地 stream 代理 → 上游实时重签，根治签名过期。
+      // 必须用映射后的真实 video_intel 行 id：雷达卡片传来的 vid 是 sources 表 id，
+      // 直接拿它查 video_intel 会 404（选题雷达预览播放不了的 bug）。
+      stream_url: `/api/workspaces/${ws}/video-intel/stream/${encodeURIComponent(row.id)}`,
+      upstream_id: remoteId || String(upstreamDetail?.id ?? ''),
+      comments,
+      comments_source: commentsSource,
+      comments_note: commentsNote,
+    };
   }
 }

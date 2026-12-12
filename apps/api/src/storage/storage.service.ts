@@ -141,7 +141,9 @@ CREATE TABLE IF NOT EXISTS sources (
   published_at TEXT,
   fulltext TEXT,
   saved INTEGER DEFAULT 0,
-  created_at TEXT
+  created_at TEXT,
+  cover_url TEXT,
+  aweme_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS contents (
@@ -228,6 +230,7 @@ CREATE TABLE IF NOT EXISTS announcements (
 
 CREATE TABLE IF NOT EXISTS invites (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT,
   label TEXT,
   email TEXT,
   max_uses INTEGER,
@@ -235,6 +238,21 @@ CREATE TABLE IF NOT EXISTS invites (
   expires_days INTEGER,
   revoked INTEGER DEFAULT 0,
   created_at TEXT
+);
+
+-- 工作台级规则：一个工作台 = 一套工具台，所有步骤的规则存在这里
+CREATE TABLE IF NOT EXISTS workspace_settings (
+  workspace_id TEXT PRIMARY KEY,
+  template TEXT DEFAULT 'general',
+  stage_enabled TEXT DEFAULT '{}',
+  collect_rules TEXT DEFAULT '{}',
+  writing_rules TEXT DEFAULT '{}',
+  cover_rules TEXT DEFAULT '{}',
+  repurpose_rules TEXT DEFAULT '{}',
+  review_rules TEXT DEFAULT '{}',
+  display_rules TEXT DEFAULT '{}',
+  model_config TEXT DEFAULT '{}',
+  updated_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS ip_materials (
@@ -331,8 +349,37 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
     this.db.exec(SCHEMA);
+    this.migrate();
     this.seed();
     this.logger.log(`sqlite ready: ${file}`);
+  }
+
+  /** 轻量迁移：给老库补列，避免 CREATE TABLE IF NOT EXISTS 不生效 */
+  private migrate() {
+    const cols = (table: string) =>
+      this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    try {
+      const inviteCols = cols('invites').map((c) => c.name);
+      if (inviteCols.length && !inviteCols.includes('workspace_id')) {
+        this.db.exec('ALTER TABLE invites ADD COLUMN workspace_id TEXT');
+        this.logger.log('migrate: invites.workspace_id added');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate invites failed: ${(e as Error).message}`);
+    }
+    try {
+      const settingCols = cols('workspace_settings').map((c) => c.name);
+      if (settingCols.length && !settingCols.includes('model_config')) {
+        this.db.exec("ALTER TABLE workspace_settings ADD COLUMN model_config TEXT DEFAULT '{}'");
+        this.logger.log('migrate: workspace_settings.model_config added');
+      }
+      if (settingCols.length && !settingCols.includes('display_rules')) {
+        this.db.exec("ALTER TABLE workspace_settings ADD COLUMN display_rules TEXT DEFAULT '{}'");
+        this.logger.log('migrate: workspace_settings.display_rules added');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
+    }
   }
 
   onModuleDestroy() {
@@ -398,6 +445,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     );
     this.run(`INSERT INTO profiles (workspace_id) VALUES (?)`, DEMO_WORKSPACE_ID);
     this.run(`INSERT INTO editorial_profiles (workspace_id) VALUES (?)`, DEMO_WORKSPACE_ID);
+    this.run(
+      'INSERT INTO workspace_settings (workspace_id,template,updated_at) VALUES (?,?,?)',
+      DEMO_WORKSPACE_ID,
+      'ai_media',
+      now(),
+    );
 
     this.run(
       'INSERT INTO balances (user_id,credits,member_sku,member_expires_at) VALUES (?,?,?,?)',

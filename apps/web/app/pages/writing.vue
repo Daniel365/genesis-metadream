@@ -8,6 +8,8 @@
       </template>
     </PageHeader>
 
+    <StageNotice v-if="!stageOn" index="02" label="成稿" />
+
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border bg-selected/40 px-3.5 py-2.5">
       <span class="text-[12px] font-semibold">稿件保留 30 天</span>
       <span class="text-[11.5px] text-muted">稿件自创建起保留 30 天，到期后自动清理。请提前下载或复制。</span>
@@ -51,11 +53,11 @@
                 type="button"
                 :aria-pressed="goal === g"
                 :class="cn('rounded-full border px-3 py-1 text-[12.5px] transition-colors', goal === g ? 'border-accent bg-selected font-semibold text-accent' : 'border-border text-muted hover:text-ink')"
-                @click="goal = g"
+                @click="pickGoal(g)"
               >{{ g }}</button>
             </div>
             <Label label="篇幅">
-              <Select v-model="length">
+              <Select :model-value="length" @update:model-value="pickLength">
                 <option value="keep">维持原有篇幅</option>
                 <option value="shorter">更短</option>
                 <option value="longer">略长，补足解释</option>
@@ -129,7 +131,8 @@
     </div>
 
     <Dialog v-model="historyOpen" title="历史稿件" description="最近保存的稿件，点击载入到右侧结果区。">
-      <ul v-if="contents.length" class="grid gap-1.5">
+      <SkeletonRows v-if="showContentsSkeleton" :count="5" />
+      <ul v-else-if="contents.length" class="grid gap-1.5">
         <li v-for="c in contents" :key="c.id">
           <button type="button" class="w-full rounded-[10px] px-2.5 py-2 text-left text-[12.5px] hover:bg-selected" @click="openContent(c)">{{ c.title }} · {{ modeLabelOf(c.mode) }}</button>
         </li>
@@ -143,6 +146,7 @@
 import { cn } from '~/lib/utils';
 
 const api = useApi();
+const stageOn = computed(() => stageEnabled('writing'));
 const workspace = useWorkspace();
 const route = useRoute();
 
@@ -160,7 +164,25 @@ const pickedContent = ref('');
 const draftText = ref('');
 const topic = ref(String(route.query.topic ?? ''));
 const goal = ref('更适合口播');
+const writingRules = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? '']?.writing ?? {});
+/** 规则里配了默认目标就用它，用户手改后不再覆盖 */
+const goalTouched = ref(false);
+const pickGoal = (g: string) => {
+  goalTouched.value = true;
+  goal.value = g;
+};
+/** 篇幅倾向同理：规则给默认值，手选后不再覆盖 */
 const length = ref('keep');
+const lengthTouched = ref(false);
+const pickLength = (v: string) => {
+  lengthTouched.value = true;
+  length.value = v;
+};
+watch(writingRules, (r) => {
+  if (goalTouched.value) return;
+  if (r?.default_goal && goals.includes(r.default_goal)) goal.value = r.default_goal;
+  if (!lengthTouched.value && r?.length) length.value = r.length;
+}, { immediate: true, deep: true });
 const useIp = ref(false);
 const swapCase = ref('');
 const avoid = ref('');
@@ -171,6 +193,8 @@ const resultView = ref('diff');
 const quote = ref<any>(null);
 const variantQuote = ref<any>(null);
 const contents = ref<any[]>([]);
+const contentsLoading = ref(false);
+const showContentsSkeleton = useDeferredLoading(contentsLoading);
 const historyOpen = ref(false);
 
 const displayTitle = computed(() => {
@@ -209,7 +233,9 @@ const loadContents = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
+  contentsLoading.value = true;
   try { contents.value = await api.get(`/workspaces/${id}/contents`); } catch { contents.value = []; }
+  finally { contentsLoading.value = false; }
 };
 
 const waitJob = async (id: string, jobId: string) => {

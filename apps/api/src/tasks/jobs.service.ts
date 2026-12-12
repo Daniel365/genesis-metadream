@@ -82,17 +82,19 @@ export class JobsService {
           now(),
           id,
         );
-        this.billing.refund('refund', `${label} 失败自动退分`, job.credits, id);
+        this.billing.refund('refund', `${label} 失败自动退分`, job.credits, id, job.workspace_id);
       });
     } finally {
       this.registry.delete(id);
     }
   }
 
-  cancel(id: string) {
-    const job = this.db.get('SELECT * FROM jobs WHERE id = ?', id);
+  cancel(id: string, workspaceId?: string) {
+    const job = workspaceId
+      ? this.db.get('SELECT * FROM jobs WHERE id = ? AND workspace_id = ?', id, workspaceId)
+      : this.db.get('SELECT * FROM jobs WHERE id = ?', id);
     if (!job) throw new NotFoundException('任务不存在');
-    if (job.status === 'success' || job.status === 'failed') return this.detail(id);
+    if (job.status === 'success' || job.status === 'failed') return this.detail(id, workspaceId);
     const label = (JSON.parse(job.payload || '{}').__label as string) || '任务';
     this.db.tx(() => {
       this.db.run(
@@ -102,13 +104,15 @@ export class JobsService {
         now(),
         id,
       );
-      this.billing.refund('refund', `${label} 用户中断退分`, job.credits, id);
+      this.billing.refund('refund', `${label} 用户中断退分`, job.credits, id, job.workspace_id);
     });
-    return this.detail(id);
+    return this.detail(id, workspaceId);
   }
 
-  detail(id: string) {
-    const job = this.db.get('SELECT * FROM jobs WHERE id = ?', id);
+  detail(id: string, workspaceId?: string) {
+    const job = workspaceId
+      ? this.db.get('SELECT * FROM jobs WHERE id = ? AND workspace_id = ?', id, workspaceId)
+      : this.db.get('SELECT * FROM jobs WHERE id = ?', id);
     if (!job) throw new NotFoundException('任务不存在');
     return {
       id: job.id,

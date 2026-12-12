@@ -12,14 +12,14 @@ export class ReviewController {
   add(@Param('id') id: string, @Body() body: any) { return this.svc.addAccount(id, body); }
 
   @Delete('review-accounts/:aid')
-  remove(@Param('aid') aid: string) { return this.svc.removeAccount(aid); }
+  remove(@Param('id') id: string, @Param('aid') aid: string) { return this.svc.removeAccount(aid, id); }
 
   @Get('review-accounts/:aid/posts')
-  posts(@Param('aid') aid: string) { return this.svc.posts(aid); }
+  posts(@Param('id') id: string, @Param('aid') aid: string) { return this.svc.posts(aid, id); }
 
   @Post('review-accounts/:aid/import')
-  import(@Param('aid') aid: string, @Body() body: { rows: any[] }) {
-    return this.svc.importPosts(aid, body.rows ?? []);
+  import(@Param('id') id: string, @Param('aid') aid: string, @Body() body: { rows: any[] }) {
+    return this.svc.importPosts(aid, body.rows ?? [], id);
   }
 
   @Get('review-metrics')

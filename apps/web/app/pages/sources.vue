@@ -6,103 +6,71 @@
       </template>
     </PageHeader>
 
-    <p class="font-mono text-[10.5px] uppercase tracking-wider text-muted"><span class="text-accent">SOURCE</span> · 选题来源</p>
-    <div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-      <button
-        v-for="t in tabs"
-        :key="t.key"
-        type="button"
-        :aria-pressed="tab === t.key"
-        :class="cn('grid gap-0.5 rounded-[13px] border px-3.5 py-3 text-left transition-colors', tab === t.key ? 'border-accent bg-selected' : 'border-border bg-paper hover:border-accent/50')"
-        @click="tab = t.key"
-      >
-        <strong class="text-[13.5px] font-semibold">{{ t.label }}</strong>
-        <small class="text-[11px] leading-snug text-muted">{{ t.hint }}</small>
-      </button>
-    </div>
-
-    <div v-if="tab === 'radar'" class="flex flex-wrap gap-1.5 border-b border-border pb-2">
-      <button v-for="v in views" :key="v.key" type="button" :class="cn('rounded-full px-3 py-1 text-[12.5px] transition-colors', view === v.key ? 'bg-accent text-on' : 'text-muted hover:bg-selected')" @click="view = v.key">{{ v.label }}</button>
-    </div>
+    <StatusStrip>
+      <Segmented v-model="tab" :options="tabs" />
+      <Segmented v-if="tab === 'radar'" v-model="view" :options="views" />
+      <template #right>
+        <span v-if="tab === 'radar'" class="text-muted-foreground/80">{{ collectQuote?.credits ?? 0 }} 积分 / 次采集</span>
+        <button type="button" class="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11.5px] hover:border-ring/50 hover:text-foreground" @click="filterOpen = true">
+          <SlidersHorizontal class="h-3 w-3" />筛选
+          <span v-if="activeFilterCount" class="rounded-full bg-primary px-1.5 font-mono text-[10px] text-primary-foreground">{{ activeFilterCount }}</span>
+        </button>
+      </template>
+    </StatusStrip>
 
     <!-- 选题雷达 -->
+    <!-- 选题雷达 -->
     <template v-if="tab === 'radar' && view === 'board'">
-      <Panel title="选题雷达" description="跨平台选题雷达：按关键词与规则采集后，在这里排序、筛选并加入选题篮。">
+      <Panel title="选题雷达" description="按关键词与规则采集后在这里排序、筛选并加入选题篮。">
         <template #actions>
           <Button size="sm" :disabled="busy" @click="refresh">刷新</Button>
           <Button size="sm" variant="primary" :disabled="busy" @click="collect">按规则采集</Button>
         </template>
 
-        <div class="scrollbar-none -mx-1 mb-3 flex gap-1.5 overflow-x-auto px-1 pb-1">
-          <button
-            v-for="p in platforms"
-            :key="p.key"
-            type="button"
-            :aria-pressed="platform === p.key"
-            :class="cn('shrink-0 rounded-full border px-3 py-1 text-[12px] transition-colors', platform === p.key ? 'border-accent bg-accent text-on' : 'border-border text-muted hover:text-ink')"
-            @click="platform = p.key"
-          >
-            {{ p.label }}<span v-if="p.key !== 'all' && p.key !== 'saved'" class="ml-1 opacity-70">{{ countByPlatform(p.key) }}</span>
-          </button>
+        <div class="mb-3 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11.5px] text-muted-foreground">
+          <span>共 <b class="font-mono text-foreground">{{ filtered.length }}</b> 条</span>
+          <span class="text-muted-foreground/50">·</span>
+          <span>{{ platformLabel(platform) }}</span>
+          <span v-for="f in activeFilters" :key="f" class="rounded-full bg-secondary px-2 py-0.5">{{ f }}</span>
+          <button v-if="activeFilterCount" type="button" class="text-primary hover:underline" @click="resetFilters">清空筛选</button>
+          <label class="ml-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+            排序
+            <Select v-model="sort" class="h-7 w-28 text-[12px]">
+              <option value="heat">互动热度</option>
+              <option value="ratio">赞粉比</option>
+              <option value="new">最新发布</option>
+            </Select>
+          </label>
         </div>
 
-        <div class="mb-3 grid gap-2 rounded-[12px] bg-selected/50 px-3.5 py-3 sm:flex sm:items-center sm:justify-between">
-          <span class="text-[12px] text-muted">平台采集自动同步 · <b class="text-ink">{{ collectQuote?.credits ?? 0 }} 积分</b></span>
-          <div class="flex flex-wrap gap-2">
-            <Button size="sm" @click="ruleOpen = !ruleOpen">关键词与规则</Button>
-            <Button size="sm" @click="notify('选题角度：AI 工具、个人成长、职场效率')">选题角度</Button>
-            <Button size="sm" variant="primary" :disabled="busy" @click="collect">按规则采集</Button>
+        <p class="mb-3 rounded-lg bg-secondary/50 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground">
+          低粉爆款：粉丝 ≤ 1 万、点赞 ≥ 1000，且点赞数不低于粉丝数的作品。
+        </p>
+
+        <div v-if="listError" class="mb-3 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-[11.5px] text-destructive">加载失败：{{ listError }} · <button type="button" class="underline" @click="refresh">重试</button></div>
+        <SkeletonCards v-else-if="showListSkeleton" :count="8" :cols-class="gridColsClass()" />
+        <template v-else>
+          <div v-if="filtered.length" :class="cn('grid grid-cols-2 gap-2.5 md:grid-cols-3', gridColsClass())">
+            <MediaCard
+              v-for="(item, i) in filtered"
+              :key="item.id"
+              :cover="item.cover_url"
+              :title="item.title"
+              @open="openPreview('radar', i)"
+            >
+              <template #badge>
+                <Badge v-if="item.kind === 'hot'" tone="danger">热点</Badge>
+                <Badge v-else-if="item.low_fans" tone="success">低粉爆款</Badge>
+              </template>
+              <template #meta>{{ item.author }} · 粉丝 {{ fmtNum(item.fans) }} · 点赞 {{ fmtNum(item.likes) }} · {{ item.hours }} 小时前</template>
+              <template #actions>
+                <Button size="sm" variant="primary" @click="navigateTo(`/writing?source=${item.id}`)">用它写稿</Button>
+                <Button size="sm" @click="toggleSave(item)">{{ item.saved ? '已收藏' : '收藏' }}</Button>
+              </template>
+            </MediaCard>
           </div>
-        </div>
-
-        <div v-if="ruleOpen" class="mb-3 grid gap-3 rounded-[12px] border border-border p-3.5 sm:grid-cols-[2fr_1fr]">
-          <Label label="关键词"><Input v-model="keywords" placeholder="用逗号分隔，例如：AI 写作, 自媒体" /></Label>
-          <Label label="每平台条数"><Input v-model.number="limit" type="number" min="1" max="50" /></Label>
-        </div>
-
-        <p class="mb-3 text-[11.5px] text-muted">低粉爆款：粉丝 ≤ 1 万、点赞 ≥ 1000，且点赞数不低于粉丝数的作品。</p>
-
-        <div class="grid gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
-          <aside class="grid content-start gap-3">
-            <div v-for="group in filterGroups" :key="group.title" class="grid gap-1">
-              <h3 class="font-mono text-[10.5px] uppercase tracking-wider text-muted">{{ group.title }}</h3>
-              <label v-for="opt in group.options" :key="opt" class="flex cursor-pointer items-center gap-1.5 text-[12.5px] text-ink/85">
-                <input v-model="group.model.value" type="radio" :value="opt" class="accent-[var(--accent)]" />{{ opt }}
-              </label>
-            </div>
-            <Button size="sm" @click="resetFilters">重置筛选</Button>
-          </aside>
-
-          <div class="min-w-0">
-            <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span class="text-[12px] text-muted">共 {{ filtered.length }} 条</span>
-              <label class="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] text-muted">排序
-                <Select v-model="sort" class="h-8 w-28 text-[12px]">
-                  <option value="heat">互动热度</option>
-                  <option value="ratio">赞粉比</option>
-                  <option value="new">最新发布</option>
-                </Select>
-              </label>
-            </div>
-
-            <div v-if="filtered.length" class="grid gap-2.5 sm:grid-cols-2">
-              <article v-for="item in filtered" :key="item.id" class="grid gap-2 rounded-[12px] border border-border bg-paper p-3.5">
-                <div class="flex items-center justify-between gap-2 text-[11px] text-muted">
-                  <span>{{ platformLabel(item.platform) }}</span>
-                  <Badge v-if="item.kind === 'hot'" tone="danger">热点</Badge>
-                  <Badge v-else-if="item.low_fans" tone="success">低粉爆款</Badge>
-                </div>
-                <h3 class="text-[13.5px] font-semibold leading-snug">{{ item.title }}</h3>
-                <p class="text-[11px] text-muted">{{ item.author }} · 粉丝 {{ item.fans }} · 点赞 {{ item.likes }} · {{ item.hours }} 小时前</p>
-                <div class="mt-auto flex gap-1.5">
-                  <Button size="sm" variant="primary" @click="navigateTo(`/writing?source=${item.id}`)">用它写稿</Button>
-                  <Button size="sm" @click="toggleSave(item)">{{ item.saved ? '已收藏' : '收藏' }}</Button>
-                </div>
-              </article>
-            </div>
-            <Empty v-else mark="题" title="暂时没有符合筛选的选题" description="调整筛选条件，或按规则采集一批新的选题。" />
-          </div>
-        </div>
+          <Empty v-else mark="题" title="暂时没有符合筛选的选题" description="调整筛选条件，或按规则采集一批新的选题。" />
+        </template>
       </Panel>
     </template>
 
@@ -112,33 +80,45 @@
         <template #actions>
           <Button variant="primary" :disabled="topicBusy" @click="refreshTopics">{{ topicBusy ? '生成中…' : `生成今日选题 · ${topicQuote?.credits ?? 0} 积分` }}</Button>
         </template>
-        <ol v-if="topics.length" class="grid gap-2.5">
-          <li v-for="(t, i) in topics" :key="t.id" class="grid gap-1.5 rounded-[12px] border border-border p-3.5">
-            <strong class="text-[13.5px] font-semibold">{{ i + 1 }}. {{ t.title }}</strong>
-            <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
-            <Button size="sm" class="w-fit" @click="navigateTo(`/writing?topic=${encodeURIComponent(t.title)}`)">按此选题写稿</Button>
-          </li>
-        </ol>
-        <Empty v-else mark="荐" title="今天还没有推荐选题" description="点击右上角生成今日选题，或先补齐运营档案以获得更贴合的推荐。" />
+        <SkeletonRows v-if="showTopicsSkeleton" :count="5" />
+        <template v-else>
+          <ol v-if="topics.length" class="grid gap-2.5">
+            <li v-for="(t, i) in topics" :key="t.id" class="grid gap-2 rounded-[12px] border border-border p-3.5 sm:grid-cols-[110px_minmax(0,1fr)]">
+              <a v-if="t.cover_url" :href="t.url || '#'" target="_blank" class="aspect-video w-full overflow-hidden rounded-[8px] bg-selected"><img :src="t.cover_url" :alt="t.title" class="h-full w-full object-cover" loading="lazy" /></a>
+              <div class="grid content-start gap-1.5">
+                <strong class="text-[13.5px] font-semibold">{{ i + 1 }}. {{ t.title }}</strong>
+                <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <Button size="sm" @click="navigateTo(`/writing?topic=${encodeURIComponent(t.title)}`)">按此选题写稿</Button>
+                  <a v-if="t.url" :href="t.url" target="_blank" class="inline-flex items-center rounded-[8px] border border-border px-2 py-1 text-[11.5px] hover:border-accent">看原视频</a>
+                </div>
+              </div>
+            </li>
+          </ol>
+          <Empty v-else mark="荐" title="今天还没有推荐选题" description="点击右上角生成今日选题，或先补齐运营档案以获得更贴合的推荐。" />
+        </template>
       </Panel>
     </template>
 
     <!-- 素材库 -->
     <template v-else-if="tab === 'library'">
       <Panel title="素材库" :description="`已入库 ${items.length} 份素材，收藏 ${items.filter((i) => i.saved).length} 份。`">
-        <div v-if="items.length" class="grid gap-1.5">
-          <div v-for="item in items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2">
-            <div class="min-w-0">
-              <strong class="block truncate text-[13px]">{{ item.title }}</strong>
-              <small class="text-[11px] text-muted">{{ platformLabel(item.platform) }} · {{ item.author }} · 点赞 {{ item.likes }}</small>
-            </div>
-            <div class="flex gap-1.5">
-              <Button size="sm" @click="navigateTo(`/writing?source=${item.id}`)">写稿</Button>
-              <Button size="sm" @click="toggleSave(item)">{{ item.saved ? '取消收藏' : '收藏' }}</Button>
+        <SkeletonRows v-if="showListSkeleton" :count="5" />
+        <template v-else>
+          <div v-if="items.length" class="grid gap-1.5">
+            <div v-for="item in items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2">
+              <div class="min-w-0">
+                <strong class="block truncate text-[13px]">{{ item.title }}</strong>
+                <small class="text-[11px] text-muted">{{ platformLabel(item.platform) }} · {{ item.author }} · 点赞 {{ item.likes }}</small>
+              </div>
+              <div class="flex gap-1.5">
+                <Button size="sm" @click="navigateTo(`/writing?source=${item.id}`)">写稿</Button>
+                <Button size="sm" @click="toggleSave(item)">{{ item.saved ? '取消收藏' : '收藏' }}</Button>
+              </div>
             </div>
           </div>
-        </div>
-        <Empty v-else mark="材" title="素材库还是空的" description="去选题雷达按规则采集，或粘贴作品链接导入。" />
+          <Empty v-else mark="材" title="素材库还是空的" description="去选题雷达按规则采集，或粘贴作品链接导入。" />
+        </template>
       </Panel>
     </template>
 
@@ -176,22 +156,28 @@
         <p v-if="viJob" class="mb-3 text-[11.5px] text-muted">采集任务 {{ viJob }}：<b :class="viJobDone ? 'text-accent' : 'text-muted'">{{ viJobDone ? '已完成' : '进行中…' }}</b></p>
 
         <!-- 视频卡片列表 -->
-        <div v-if="viList.length" class="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
-          <article v-for="v in viList" :key="v.aweme_id ?? v.id" class="grid gap-2 overflow-hidden rounded-[12px] border border-border bg-paper">
-            <div v-if="v.cover_url" class="aspect-video w-full overflow-hidden bg-selected"><img :src="v.cover_url" :alt="v.title" class="h-full w-full object-cover" loading="lazy" /></div>
-            <div class="grid gap-1.5 p-3.5">
-              <div class="flex items-center justify-between gap-2 text-[11px] text-muted"><span>{{ viSourceLabel(v.source) }} · @{{ v.author?.nickname || '未知' }}</span><Badge v-if="v.status === 'new'" tone="danger">新</Badge></div>
-              <h3 class="line-clamp-2 text-[13px] font-semibold leading-snug">{{ v.title }}</h3>
-              <p class="text-[11px] text-muted">点赞 {{ fmtNum(v.stats?.likes) }} · 评论 {{ fmtNum(v.stats?.comments) }} · 粉丝 {{ fmtNum(v.author?.follower_count) }}</p>
-              <div class="mt-auto flex flex-wrap gap-1.5 pt-1">
+        <SkeletonCards v-if="showViSkeleton" :count="8" :cols-class="gridColsClass()" />
+        <template v-else>
+          <div v-if="viList.length" :class="cn('grid grid-cols-2 gap-2.5 md:grid-cols-3', gridColsClass())">
+            <MediaCard
+              v-for="(v, i) in viList"
+              :key="v.aweme_id ?? v.id"
+              :cover="v.cover_url"
+              :title="v.title"
+              @open="openPreview('videoIntel', i)"
+            >
+              <template #badge><Badge v-if="v.status === 'new'" tone="danger">新</Badge></template>
+              <template #overlay><span class="text-[11px]">{{ viSourceLabel(v.source) }} · @{{ v.author?.nickname || v.author_nickname || '未知' }}</span></template>
+              <p class="text-[11px] text-muted">点赞 {{ fmtNum(v.likes ?? v.stats?.likes) }} · 评论 {{ fmtNum(v.comments ?? v.stats?.comments) }} · 粉丝 {{ fmtNum(v.author_followers ?? v.author?.follower_count) }}</p>
+              <template #actions>
                 <Button size="sm" @click="viOpenDetail(v)">摘要/拆解</Button>
                 <Button size="sm" variant="primary" @click="viToInspiration(v)">转选题</Button>
                 <a v-if="v.url" :href="v.url" target="_blank" class="inline-flex items-center rounded-[8px] border border-border px-2 py-1 text-[11.5px] hover:border-accent">原视频</a>
-              </div>
-            </div>
-          </article>
-        </div>
-        <Empty v-else mark="情" title="这个分组还没有视频" description="点上方任一采集入口抓一批视频情报。" />
+              </template>
+            </MediaCard>
+          </div>
+          <Empty v-else mark="情" title="这个分组还没有视频" description="点上方任一采集入口抓一批视频情报。" />
+        </template>
 
         <!-- 详情抽屉 -->
         <div v-if="viDetail" class="mt-4 grid gap-2 rounded-[12px] border border-accent bg-selected/40 p-3.5">
@@ -211,11 +197,74 @@
         <Empty mark="账" title="还没有对标的账号" description="添加 3~5 个同赛道账号，系统会每天同步新作品并标出低粉爆款。" />
       </Panel>
     </template>
+
+    <!-- 筛选与规则：从主区移出的配置，用抽屉承载 -->
+    <Sheet v-model="filterOpen" title="筛选与采集规则" description="筛选只影响当前视图；采集规则存进这套工作台，下次进来还是它。">
+      <div class="grid gap-4">
+        <section class="grid gap-2">
+          <h3 class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">平台</h3>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="p in platforms"
+              :key="p.key"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                  platform === p.key ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="platform = p.key"
+            >
+              {{ p.label }}<span v-if="p.key !== 'all' && p.key !== 'saved'" class="ml-1 opacity-60">{{ countByPlatform(p.key) }}</span>
+            </button>
+          </div>
+        </section>
+
+        <section v-for="group in filterGroups" :key="group.title" class="grid gap-1.5">
+          <h3 class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{{ group.title }}</h3>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="opt in group.options"
+              :key="opt"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                  group.model.value === opt ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="group.model.value = opt"
+            >{{ opt }}</button>
+          </div>
+        </section>
+
+        <section class="grid gap-2 border-t border-border pt-3">
+          <h3 class="font-mono text-[10.5px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">采集规则</h3>
+          <Label label="关键词（逗号分隔）"><Input v-model="keywords" placeholder="AI 写作, 自媒体" /></Label>
+          <Label label="每平台条数"><Input v-model.number="limit" type="number" min="1" max="50" /></Label>
+          <p class="text-[11px] leading-relaxed text-muted-foreground">
+            这套规则属于「{{ workspace?.name }}」，可在工作台设置的「阶段与规则」里统一改。
+          </p>
+        </section>
+      </div>
+
+      <template #footer>
+        <Button variant="ghost" @click="resetFilters">重置筛选</Button>
+        <Button variant="primary" @click="filterOpen = false">完成</Button>
+      </template>
+    </Sheet>
+    <VideoPreview
+      v-model:open="previewOpen"
+      v-model:index="previewIndex"
+      :items="previewItems"
+      :workspace-id="workspace?.id"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { Plus } from 'lucide-vue-next';
+import { Plus, SlidersHorizontal } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 const api = useApi();
@@ -232,9 +281,13 @@ const daysFilter = ref('全部');
 const sort = ref('heat');
 const keywords = ref('AI 写作, 自媒体');
 const limit = ref(10);
-const ruleOpen = ref(false);
+const filterOpen = ref(false);
 const busy = ref(false);
+const listLoading = ref(false);
+const listError = ref('');
+const showListSkeleton = useDeferredLoading(listLoading);
 const topicBusy = ref(false);
+const showTopicsSkeleton = useDeferredLoading(topicBusy);
 const importing = ref(false);
 const importText = ref('');
 const items = ref<any[]>([]);
@@ -243,11 +296,11 @@ const collectQuote = ref<any>(null);
 const topicQuote = ref<any>(null);
 
 const tabs = [
-  { key: 'radar', label: '选题雷达', hint: '跨平台热点、低粉爆款与上升趋势' },
-  { key: 'videoIntel', label: '视频情报', hint: '抖音热榜、关键词、对标账号与链接解析' },
-  { key: 'accounts', label: '对标账号', hint: '按账号追踪新作品与爆款' },
-  { key: 'import', label: '导入素材', hint: '粘贴链接，入库为可引用素材' },
-  { key: 'library', label: '素材库', hint: '已入库素材、收藏与提取记录' },
+  { key: 'radar', label: '选题雷达' },
+  { key: 'videoIntel', label: '视频情报' },
+  { key: 'accounts', label: '对标账号' },
+  { key: 'import', label: '导入素材' },
+  { key: 'library', label: '素材库' },
 ];
 const viViews = [
   { key: 'hot', label: '今日热榜' },
@@ -258,6 +311,8 @@ const viViews = [
 const vi = ref<any>({});
 const viView = ref('hot');
 const viBusy = ref(false);
+const viLoading = ref(false);
+const showViSkeleton = useDeferredLoading(viLoading);
 const viMax = ref(10);
 const viKeywords = ref('AI 自动化, 企业工作台');
 const viAccountId = ref('');
@@ -265,6 +320,14 @@ const viUrl = ref('');
 const viJob = ref('');
 const viJobDone = ref(false);
 const viDetail = ref<any>(null);
+const previewOpen = ref(false);
+const previewIndex = ref(0);
+const previewItems = ref<any[]>([]);
+const openPreview = (kind: 'radar' | 'videoIntel', index: number) => {
+  previewItems.value = kind === 'radar' ? [...filtered.value] : [...viList.value];
+  previewIndex.value = index;
+  previewOpen.value = true;
+};
 const viSummary = ref('');
 const viBreakdown = ref('');
 const viCount = computed(() => {
@@ -323,6 +386,19 @@ const filtered = computed(() => {
   return list;
 });
 
+/** 主区只留一行摘要，具体条件都在抽屉里 */
+const activeFilters = computed(() => {
+  const out: string[] = [];
+  if (typeFilter.value !== '全部') out.push(typeFilter.value);
+  if (sourceFilter.value !== '全部') out.push(sourceFilter.value);
+  if (kindFilter.value !== '全部') out.push(kindFilter.value);
+  if (daysFilter.value !== '全部') out.push(daysFilter.value);
+  return out;
+});
+const activeFilterCount = computed(
+  () => activeFilters.value.length + (platform.value !== 'all' ? 1 : 0),
+);
+
 const resetFilters = () => {
   platform.value = 'all';
   typeFilter.value = '全部';
@@ -335,14 +411,31 @@ const load = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
-  try { items.value = await api.get(`/workspaces/${id}/sources`); } catch { items.value = []; }
-  try { collectQuote.value = await api.post(`/workspaces/${id}/sources/collect/quote`, { keywords: 2, platforms: 3 }); } catch { collectQuote.value = null; }
-  try { topicQuote.value = await api.post(`/workspaces/${id}/sources/topics/quote`, {}); } catch { topicQuote.value = { credits: 0 }; }
-  const q = String(route.query.q ?? '');
-  if (q) {
-    try { items.value = await api.get(`/workspaces/${id}/sources?keyword=${encodeURIComponent(q)}`); } catch { /* noop */ }
+  listLoading.value = true;
+  listError.value = '';
+  try {
+    try { items.value = await api.get(`/workspaces/${id}/sources`); }
+    catch (e: any) { items.value = []; listError.value = e.message ?? '加载失败'; }
+    try { collectQuote.value = await api.post(`/workspaces/${id}/sources/collect/quote`, {}); } catch { collectQuote.value = null; }
+    if (collectQuote.value?.rules) applyRules(collectQuote.value.rules);
+    try { topicQuote.value = await api.post(`/workspaces/${id}/sources/topics/quote`, {}); } catch { topicQuote.value = { credits: 0 }; }
+    const q = String(route.query.q ?? '');
+    if (q) {
+      try { items.value = await api.get(`/workspaces/${id}/sources?keyword=${encodeURIComponent(q)}`); } catch { /* noop */ }
+    }
+  } finally {
+    listLoading.value = false;
   }
 };
+
+/** 采集规则由工作台设置统一定义，这里只回填展示，改它就去设置页 */
+const applyRules = (r: any) => {
+  if (!r) return;
+  if (Array.isArray(r.keywords) && r.keywords.length) keywords.value = r.keywords.join(', ');
+  if (r.per_platform) limit.value = r.per_platform;
+  rulesPlatforms.value = Array.isArray(r.platforms) ? r.platforms : [];
+};
+const rulesPlatforms = ref<string[]>([]);
 
 const refresh = async () => { busy.value = true; await load(); busy.value = false; notify('已刷新选题雷达'); };
 
@@ -352,7 +445,9 @@ const collect = async () => {
   if (!id) return;
   busy.value = true;
   try {
-    await api.post(`/workspaces/${id}/sources/collect`, { keywords: keywords.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean), platforms: ['douyin', 'xiaohongshu', 'wechat'], limit: limit.value });
+    await api.post(`/workspaces/${id}/sources/collect`, {
+      words: keywords.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+    });
     await load();
     notify('采集完成，已同步到选题雷达');
   } catch (e: any) {
@@ -407,7 +502,9 @@ const importSources = async () => {
 const loadVideoIntel = async () => {
   const id = workspace.value?.id;
   if (!id) return;
+  viLoading.value = true;
   try { vi.value = await api.get(`/workspaces/${id}/video-intel/feed`); } catch { vi.value = {}; }
+  finally { viLoading.value = false; }
 };
 
 const viFetch = async (kind: string, body: any) => {

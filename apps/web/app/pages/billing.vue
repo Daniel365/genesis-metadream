@@ -1,7 +1,7 @@
 <template>
   <div class="grid gap-5">
     <header class="rounded-[16px] border border-border bg-gradient-to-br from-paper to-selected/50 p-5 sm:p-7">
-      <span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">ACCOUNT &amp; CREDITS · 会员与积分</span>
+      <span class="flex items-center gap-2"><span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">ACCOUNT &amp; CREDITS · 会员与积分</span><ScopeBadge scope="account" /></span>
       <h1 class="mt-1.5 font-serif text-[24px] font-bold leading-tight sm:text-[30px]">把会员特权、积分充值与透明计费，收在同一处。</h1>
       <p class="mt-2 max-w-3xl text-[12.5px] leading-relaxed text-muted">
         基础兑换 <b class="text-ink">¥1 = 10 积分</b> · 会员写稿统一 <b class="text-ink">2 积分 / 篇</b> · 公众号深度长文按
@@ -106,19 +106,22 @@
     <Panel v-else title="积分变动明细" description="每一次扣分与退分都会留痕，可核对来源与余额。">
       <div class="overflow-x-auto">
         <table class="w-full min-w-[600px] text-[12.5px]">
-          <caption class="pb-2 text-left text-[11px] text-muted">最近 {{ ledger.length }} 条积分变动</caption>
+          <caption class="flex items-center gap-2 pb-2 text-left text-[11px] text-muted">最近 {{ ledger.length }} 条积分变动 <ScopeBadge /></caption>
           <thead class="text-left text-[11px] uppercase tracking-wider text-muted">
             <tr class="border-b border-border"><th class="py-2">时间</th><th>类型</th><th>说明</th><th>变动</th><th>余额</th></tr>
           </thead>
           <tbody>
-            <tr v-for="row in ledger" :key="row.created_at" class="border-b border-border/60">
-              <td class="py-2 whitespace-nowrap">{{ (row.created_at ?? '').slice(0, 16).replace('T', ' ') }}</td>
-              <td>{{ kindLabel(row.kind) }}</td>
-              <td class="max-w-[280px] truncate">{{ row.label }}</td>
-              <td class="font-semibold" :class="row.delta > 0 ? 'text-success' : 'text-danger'">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}</td>
-              <td>{{ row.balance_after }}</td>
-            </tr>
-            <tr v-if="!ledger.length"><td colspan="5" class="py-6 text-center text-muted">暂无积分变动记录。</td></tr>
+            <tr v-if="showLedgerSkeleton"><td colspan="5" class="py-2"><SkeletonTable :rows="6" :cols="5" /></td></tr>
+            <template v-else>
+              <tr v-for="row in ledger" :key="row.created_at" class="border-b border-border/60">
+                <td class="py-2 whitespace-nowrap">{{ (row.created_at ?? '').slice(0, 16).replace('T', ' ') }}</td>
+                <td>{{ kindLabel(row.kind) }}</td>
+                <td class="max-w-[280px] truncate">{{ row.label }}</td>
+                <td class="font-semibold" :class="row.delta > 0 ? 'text-success' : 'text-danger'">{{ row.delta > 0 ? '+' : '' }}{{ row.delta }}</td>
+                <td>{{ row.balance_after }}</td>
+              </tr>
+              <tr v-if="!ledger.length"><td colspan="5" class="py-6 text-center text-muted">暂无积分变动记录。</td></tr>
+            </template>
           </tbody>
         </table>
       </div>
@@ -143,10 +146,14 @@
 
 <script setup lang="ts">
 const api = useApi();
+const workspace = useWorkspace();
 const data = ref<any>(null);
 const ledger = ref<any[]>([]);
 const tab = ref('products');
 const busy = ref(false);
+const ledgerLoading = ref(false);
+const ledgerError = ref('');
+const showLedgerSkeleton = useDeferredLoading(ledgerLoading);
 const buying = ref('');
 
 const tabs = [
@@ -241,13 +248,19 @@ const kindLabel = (k: string) =>
 
 const load = async () => {
   busy.value = true;
+  ledgerLoading.value = true;
+  ledgerError.value = '';
   try {
-    data.value = await api.get('/billing');
+    // 积分余额全局共享，但流水按当前工作台隔离
+    const wid = workspace.value?.id ? `?workspace_id=${encodeURIComponent(workspace.value.id)}` : '';
+    data.value = await api.get(`/billing${wid}`);
     ledger.value = data.value?.ledger ?? [];
   } catch (e: any) {
-    notify(e.message ?? '加载失败');
+    ledgerError.value = e.message ?? '加载失败';
+    notify(ledgerError.value);
   } finally {
     busy.value = false;
+    ledgerLoading.value = false;
   }
 };
 
@@ -272,5 +285,6 @@ const buy = async () => {
   }
 };
 
+watch(() => workspace.value?.id, (id) => { if (id) load(); });
 onMounted(load);
 </script>

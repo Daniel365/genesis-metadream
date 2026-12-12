@@ -1,4 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
+import { BRAND_NAME, BRAND_TAGLINE } from './app/constants/brand';
 
 export default defineNuxtConfig({
   ssr: false,
@@ -10,7 +11,7 @@ export default defineNuxtConfig({
   },
   app: {
     head: {
-      title: 'MetaDream Media · 元造梦媒',
+      title: BRAND_NAME,
       htmlAttrs: { lang: 'zh-CN' },
       script: [
         {
@@ -21,7 +22,7 @@ export default defineNuxtConfig({
       meta: [
         { charset: 'utf-8' },
         { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
-        { name: 'description', content: 'MetaDream Media · 元造梦媒内容工作室：从选题到成稿、封面、一稿多吃与复盘的一体化创作工作台。' },
+        { name: 'description', content: `${BRAND_NAME} ${BRAND_TAGLINE}` },
       ],
     },
   },
@@ -30,11 +31,11 @@ export default defineNuxtConfig({
   },
   nitro: {
     devProxy: {
-      '/api': { target: 'http://localhost:3001/api', changeOrigin: true },
+      '/api': { target: 'http://localhost:3101/api', changeOrigin: true },
     },
   },
   routeRules: {
-    '/api/**': { proxy: 'http://localhost:3001/api/**' },
+    '/api/**': { proxy: 'http://localhost:3101/api/**' },
   },
   compatibilityDate: '2025-01-01',
 })

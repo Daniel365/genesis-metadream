@@ -12,8 +12,8 @@
     <!-- 品牌 -->
     <div :class="cn('flex h-14 shrink-0 items-center border-b border-border', collapsed ? 'justify-center px-0' : 'gap-2 px-3')">
       <NuxtLink to="/today" class="flex min-w-0 items-center gap-2.5" @click="close">
-        <span class="grid h-8 w-8 shrink-0 place-items-center rounded-[9px] bg-primary font-serif text-[15px] font-bold text-primary-foreground">稿</span>
-        <span v-if="!collapsed" class="truncate font-serif text-[15px] font-bold tracking-tight">MetaDream 元造梦媒</span>
+        <span class="grid h-8 w-8 shrink-0 place-items-center rounded-[9px] bg-primary font-serif text-[15px] font-bold text-primary-foreground">{{ brandName.charAt(0) }}</span>
+        <span v-if="!collapsed" class="truncate font-serif text-[15px] font-bold tracking-tight">{{ brandName }}</span>
       </NuxtLink>
       <button
         v-if="!collapsed"
@@ -24,29 +24,9 @@
       >✕</button>
     </div>
 
-    <!-- 工作台切换 -->
+    <!-- 工作台切换：一套工作台 = 一套工具台 -->
     <div :class="cn('shrink-0 border-b border-border', collapsed ? 'px-1.5 py-2' : 'px-3 py-2.5')">
-      <div v-if="!collapsed" class="relative">
-        <select
-          :value="currentId"
-          aria-label="切换工作台"
-          class="h-9 w-full cursor-pointer appearance-none rounded-lg border border-input bg-background pl-2.5 pr-7 text-[12.5px] font-medium focus:border-ring focus:outline-none"
-          @change="onSwitch"
-        >
-          <option v-for="w in workspaces" :key="w.id" :value="w.id">{{ w.name }} · {{ roleLabel(w.role) }}</option>
-          <option value="__new__">＋ 新建工作台</option>
-        </select>
-        <ChevronsUpDown class="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-      </div>
-      <button
-        v-else
-        type="button"
-        class="grid h-9 w-full place-items-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground"
-        :title="workspace?.name ?? '切换工作台'"
-        @click="navigateTo('/settings')"
-      >
-        <Boxes class="h-4 w-4" />
-      </button>
+      <AppWorkspaceSwitcher :collapsed="collapsed" />
     </div>
 
     <nav class="flex-1 overflow-y-auto overflow-x-hidden px-1.5 py-2.5 scrollbar-none" aria-label="创作流程">
@@ -137,29 +117,41 @@
 </template>
 
 <script setup lang="ts">
-import { BookOpen, Boxes, ChevronsUpDown, Gem, Package, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
+import { BookOpen, ChevronsUpDown, Gem, Package, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 defineProps<{ open?: boolean; collapsed?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
+const brandName = useAppConfig().brand.name;
 const route = useRoute();
 const me = useMe();
 const workspace = useWorkspace();
 const api = useApi();
 const menuOpen = ref(false);
-const workspaces = ref<any[]>([]);
+const workspaces = useWorkspaces();
+const settingsCache = useWorkspaceSettings();
 
 const close = () => emit('close');
 
-const flow = [
-  { index: '01', label: '选题', path: '/sources' },
-  { index: '02', label: '成稿', path: '/writing' },
-  { index: '03', label: '成片', path: '/production', disabled: true },
-  { index: '04', label: '视频封面', path: '/cover' },
-  { index: '05', label: '一稿多吃', path: '/repurpose' },
-  { index: '06', label: '复盘', path: '/publish' },
+const allFlow = [
+  { index: '01', label: '选题', path: '/sources', stage: 'sources' },
+  { index: '02', label: '成稿', path: '/writing', stage: 'writing' },
+  { index: '03', label: '成片', path: '/production', stage: 'production' },
+  { index: '04', label: '视频封面', path: '/cover', stage: 'cover' },
+  { index: '05', label: '一稿多吃', path: '/repurpose', stage: 'repurpose' },
+  { index: '06', label: '复盘', path: '/publish', stage: 'review' },
 ];
+/** 当前工作台的阶段开关：关掉的阶段直接不出现，而不是灰着占位 */
+const stageOn = (key: string) => {
+  const s = settingsCache.value[workspace.value?.id ?? ''];
+  if (!s) return true;
+  const v = s.stages?.[key];
+  return v === undefined ? true : Boolean(v);
+};
+const flow = computed(() =>
+  allFlow.filter((f) => stageOn(f.stage)).map((f) => ({ ...f, disabled: false })),
+);
 const studio = [
   { label: '任务与成果', path: '/tasks', icon: Package },
   { label: '会员与积分', path: '/billing', icon: Gem },
@@ -183,8 +175,6 @@ const navClass = (path: string, disabled: boolean) =>
     disabled && 'cursor-not-allowed opacity-45 hover:bg-transparent',
   );
 
-const currentId = computed(() => workspace.value?.id ?? workspaces.value[0]?.id ?? '');
-const roleLabel = (role?: string) => (role === 'owner' ? '管理员' : role === 'editor' ? '可编辑' : role === 'viewer' ? '仅查看' : '成员');
 
 const go = (item: any) => {
   if (item.disabled) return;
@@ -192,19 +182,9 @@ const go = (item: any) => {
   navigateTo(item.path);
 };
 
-const onSwitch = (e: Event) => {
-  const value = (e.target as HTMLSelectElement).value;
-  if (value === '__new__') return navigateTo('/settings');
-  const found = workspaces.value.find((w) => w.id === value);
-  if (found) {
-    workspace.value = found;
-    notify(`已切换到「${found.name}」`);
-  }
-};
-
 onMounted(async () => {
   try {
-    workspaces.value = await api.get('/workspaces');
+    if (!workspaces.value.length) workspaces.value = await api.get('/workspaces');
     if (!workspace.value && workspaces.value.length) workspace.value = workspaces.value[0];
   } catch {
     workspaces.value = [];

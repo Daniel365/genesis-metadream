@@ -20,8 +20,11 @@
     </button>
 
     <nav class="flex min-w-0 items-center gap-1.5 text-[12.5px]" aria-label="面包屑">
-      <span class="hidden truncate text-muted-foreground sm:inline">{{ workspace?.name ?? 'AI自媒体工作台' }}</span>
-      <ChevronRight class="hidden h-3 w-3 shrink-0 text-muted-foreground/60 sm:block" />
+      <span class="flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-secondary/60 px-2 py-0.5">
+        <span class="h-1.5 w-1.5 rounded-full" :style="{ background: 'var(--accent)' }" />
+        <span class="max-w-[14ch] truncate text-[11.5px] text-muted-foreground">{{ workspace?.name ?? 'AI自媒体工作台' }}</span>
+      </span>
+      <ChevronRight class="h-3 w-3 shrink-0 text-muted-foreground/60" />
       <b class="truncate font-semibold">{{ title }}</b>
     </nav>
 

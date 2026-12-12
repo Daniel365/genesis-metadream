@@ -4,12 +4,12 @@
     <div :class="cn('flex min-h-screen flex-col transition-[padding] duration-200', collapsed ? 'lg:pl-[60px]' : 'lg:pl-[248px]')">
       <AppTopbar :title="title" :collapsed="collapsed" @toggle="navOpen = true" @collapse="toggleCollapse" />
 
-      <main class="mx-auto w-full max-w-[1120px] flex-1 px-4 pb-20 pt-5 sm:px-6 sm:pt-7 lg:px-8">
+      <main class="mx-auto w-full max-w-[1360px] flex-1 px-4 pb-20 pt-5 sm:px-6 sm:pt-7 lg:px-8">
         <slot />
       </main>
 
-      <footer class="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-4 text-[11px] text-muted-foreground sm:px-6 lg:px-8">
-        <span>MetaDream Media · 元造梦媒内容工作室</span>
+      <footer class="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-4 text-[11px] text-muted-foreground sm:px-6 lg:px-8">
+        <span>{{ brandName }} 内容工作室</span>
         <span>本机存储 · 手工创作随时可用</span>
       </footer>
     </div>
@@ -91,6 +91,7 @@
 import { ArrowUp, Compass, FileText, Images, Megaphone, PlusCircle, Sparkles } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
+const brandName = useAppConfig().brand.name;
 const route = useRoute();
 const api = useApi();
 const workspace = useWorkspace();
@@ -156,15 +157,31 @@ onMounted(async () => {
   window.addEventListener('scroll', onScroll, { passive: true });
 
   try {
-    const session = await api.get<any>('/auth/me');
-    me.value = session.user;
-    workspace.value = session.workspace;
+    // 用本地记住的工作台恢复，刷新后不会被踢回默认台
+    await loadSession();
   } catch { /* noop */ }
   try {
     announcements.value = await api.get(`/workspaces/${workspace.value?.id ?? 'any'}/announcements`);
   } catch { announcements.value = []; }
   try {
-    useBilling().value = await api.get('/billing');
+    useBilling().value = await api.get(`/billing?workspace_id=${encodeURIComponent(workspace.value?.id ?? '')}`);
+  } catch { /* noop */ }
+  try {
+    await loadWorkspaceSettings();
+  } catch { /* noop */ }
+});
+
+// 切换工作台后：公告、积分、规则全部换一套，页面自己 watch workspace.id 重载数据
+watch(() => workspace.value?.id, async (id, prev) => {
+  if (!id || id === prev) return;
+  try {
+    announcements.value = await api.get(`/workspaces/${id}/announcements`);
+  } catch { announcements.value = []; }
+  try {
+    useBilling().value = await api.get(`/billing?workspace_id=${encodeURIComponent(id)}`);
+  } catch { /* noop */ }
+  try {
+    await loadWorkspaceSettings(id);
   } catch { /* noop */ }
 });
 

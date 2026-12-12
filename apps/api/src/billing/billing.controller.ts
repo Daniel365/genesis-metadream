@@ -6,7 +6,7 @@ export class BillingController {
   constructor(private readonly svc: BillingService) {}
 
   @Get()
-  snapshot() { return this.svc.snapshot(); }
+  snapshot(@Query('workspace_id') ws?: string) { return this.svc.snapshot(ws); }
 
   @Post('quote')
   quote(@Body() body: { kind: string; params?: any }) { return this.svc.quote(body); }
@@ -21,5 +21,7 @@ export class BillingController {
   pay(@Param('id') id: string) { return this.svc.payOrder(id); }
 
   @Get('ledger')
-  ledger(@Query('kind') kind?: string) { return this.svc.ledger(kind); }
+  ledger(@Query('kind') kind?: string, @Query('workspace_id') ws?: string) {
+    return this.svc.ledger(kind, ws);
+  }
 }

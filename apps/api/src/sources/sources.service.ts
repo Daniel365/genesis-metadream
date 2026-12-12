@@ -1,12 +1,14 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
+import { UpstreamProxyService } from '../video-intel/upstream-proxy.service';
 import { quote } from '../common/pricing';
 import { randomUUID } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
+const fmt = (n?: number) => (n ?? 0) >= 10000 ? `${((n ?? 0) / 10000).toFixed(1)}万` : String(n ?? 0);
 
 const PLATFORMS = ['douyin', 'xiaohongshu', 'wechat', 'x', 'youtube', 'other', 'saved'];
 
@@ -30,10 +32,13 @@ const SEED_TITLES: Record<string, string[]> = {
 
 @Injectable()
 export class SourcesService {
+  private readonly logger = new Logger(SourcesService.name);
+
   constructor(
     private readonly db: StorageService,
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
+    private readonly upstream: UpstreamProxyService,
   ) {}
 
   private decorate(r: any) {
@@ -48,8 +53,8 @@ export class SourcesService {
     };
   }
 
-  list(workspaceId: string, q: { platform?: string; type?: string; days?: number; keyword?: string }) {
-    const rows = this.ensureSeed(workspaceId).map((r) => this.decorate(r));
+  async list(workspaceId: string, q: { platform?: string; type?: string; days?: number; keyword?: string }) {
+    const rows = await this.realRows(workspaceId);
     let out = rows;
     if (q.platform && q.platform !== 'all') {
       out = out.filter((r) => (q.platform === 'saved' ? r.saved : r.platform === q.platform));
@@ -70,8 +75,8 @@ export class SourcesService {
     return out;
   }
 
-  stats(workspaceId: string) {
-    const rows = this.ensureSeed(workspaceId);
+  async stats(workspaceId: string) {
+    const rows = await this.realRows(workspaceId);
     const by = (f: (r: any) => boolean) => rows.filter(f).length;
     return {
       total: rows.length,
@@ -91,8 +96,10 @@ export class SourcesService {
     return r.fans > 0 && r.fans <= 10000 && r.likes >= 1000 && r.likes / r.fans >= 1;
   }
 
-  detail(id: string) {
-    const r = this.db.get('SELECT * FROM sources WHERE id = ?', id);
+  detail(id: string, workspaceId?: string) {
+    const r = workspaceId
+      ? this.db.get('SELECT * FROM sources WHERE id = ? AND workspace_id = ?', id, workspaceId)
+      : this.db.get('SELECT * FROM sources WHERE id = ?', id);
     if (!r) throw new NotFoundException('素材不存在');
     return r;
   }
@@ -115,13 +122,13 @@ export class SourcesService {
       body.saved ? 1 : 0,
       now(),
     );
-    return this.detail(id);
+    return this.detail(id, workspaceId);
   }
 
-  toggleSave(id: string) {
-    const r = this.detail(id);
+  toggleSave(id: string, workspaceId?: string) {
+    const r = this.detail(id, workspaceId);
     this.db.run('UPDATE sources SET saved=? WHERE id=?', r.saved ? 0 : 1, id);
-    return this.detail(id);
+    return this.detail(id, workspaceId);
   }
 
   extractQuote(body: { seconds?: number }) {
@@ -129,9 +136,9 @@ export class SourcesService {
   }
 
   extract(workspaceId: string, id: string, seconds = 300) {
-    const src = this.detail(id);
+    const src = this.detail(id, workspaceId);
     const q = this.extractQuote({ seconds });
-    this.billing.charge('transcription', `链接提取转写 ${src.title.slice(0, 12)}`, q.credits, id);
+    this.billing.charge('transcription', `链接提取转写 ${src.title.slice(0, 12)}`, q.credits, id, workspaceId);
     const job = this.jobs.enqueue({
       workspaceId,
       type: 'transcription',
@@ -158,49 +165,119 @@ export class SourcesService {
     return quote('topic_daily', {});
   }
 
-  topics(workspaceId: string) {
+  async topics(workspaceId: string) {
     const profile: any = this.db.get('SELECT * FROM profiles WHERE workspace_id = ?', workspaceId);
     const track = profile?.track || 'AI自媒体';
-    const rows = this.ensureSeed(workspaceId);
-    const picks = rows.slice(0, 4);
+    const rows = (await this.realRows(workspaceId))
+      .filter((r) => r.platform === 'douyin' && r.cover_url)
+      .sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0))
+      .slice(0, 4);
     return {
       date: new Date().toISOString().slice(0, 10),
       track,
-      topics: picks.map((r: any, i: number) => ({
+      adapter: this.upstream.configured ? 'upstream_proxy' : 'seed_fixture',
+      topics: rows.map((r: any, i: number) => ({
         id: r.id,
         title: `${track}：${r.title}`,
         reason:
           i === 0
-            ? '同类选题近 7 天互动中位数最高，且与你的口播风格接近。'
+            ? `真实热榜 · 点赞 ${fmt(r.likes)}，互动居今日采集前列，可与你的口播风格结合。`
             : i === 1
-              ? '低粉爆款，赞粉比高，说明选题本身能拉动新观众。'
+              ? `真实榜单低粉线索 · 粉丝 ${fmt(r.fans)} / 点赞 ${fmt(r.likes)}，选题本身能拉动新观众。`
               : i === 2
-                ? '评论区反复出现同一疑问，可直接做成答疑式口播。'
-                : '与本周定稿形成系列，适合做续集承接。',
+                ? `来自抖音 @${r.author} 的新作品，适合做同类答疑式口播。`
+                : '同赛道近期高热作品，适合做续集承接。',
         source_id: r.id,
+        cover_url: r.cover_url,
+        url: r.url,
+        author: r.author,
+        likes: r.likes,
+        fans: r.fans,
       })),
     };
   }
 
-  collectQuote(body: { keywords?: number; platforms?: number }) {
-    return quote('collection', { keywords: body.keywords ?? 1, platforms: body.platforms ?? 1 });
+  /** 当前工作台的采集规则：没配过就回落到中性默认值 */
+  private rules(workspaceId: string) {
+    const row = this.db.get('SELECT collect_rules FROM workspace_settings WHERE workspace_id = ?', workspaceId) as any;
+    let parsed: any = {};
+    if (row?.collect_rules) {
+      try { parsed = JSON.parse(row.collect_rules); } catch { parsed = {}; }
+    }
+    return {
+      keywords: Array.isArray(parsed.keywords) ? parsed.keywords.filter(Boolean) : [],
+      platforms: Array.isArray(parsed.platforms) && parsed.platforms.length ? parsed.platforms : ['douyin', 'xiaohongshu', 'wechat'],
+      per_platform: Number(parsed.per_platform ?? 10),
+      low_fans_max: Number(parsed.low_fans_max ?? 10000),
+      low_fans_min_likes: Number(parsed.low_fans_min_likes ?? 1000),
+      days: Number(parsed.days ?? 7),
+      exclude: Array.isArray(parsed.exclude) ? parsed.exclude.filter(Boolean) : [],
+    };
+  }
+
+  /** 报价按规则算：词数 × 平台数，和真正采集时用的规则一致 */
+  collectQuote(workspaceId: string, body: { keywords?: number; platforms?: number } = {}) {
+    const r = this.rules(workspaceId);
+    const kw = body.keywords ?? Math.max(1, r.keywords.length);
+    const pf = body.platforms ?? Math.max(1, r.platforms.length);
+    return { ...quote('collection', { keywords: kw, platforms: pf }), rules: r };
   }
 
   collect(workspaceId: string, body: { keywords?: number; platforms?: number; words?: string[] }) {
-    const q = this.collectQuote(body);
-    this.billing.charge('collection', `关键词采集 ${body.keywords ?? 1} 词`, q.credits);
+    const r = this.rules(workspaceId);
+    const words = (body.words?.length ? body.words : r.keywords).slice(0, 8);
+    const q = this.collectQuote(workspaceId, body);
+    this.billing.charge('collection', `关键词采集 ${words.length || 1} 词`, q.credits, '', workspaceId);
     const job = this.jobs.enqueue({
       workspaceId,
       type: 'collection',
       label: '按规则采集',
       credits: q.credits,
-      payload: body,
-      run: () => {
+      payload: { ...body, rules: r, words },
+      run: async () => {
+        if (this.upstream.configured) {
+          try {
+            await this.upstream.collect('hot-board', { max_items: Math.min(10, r.per_platform) });
+            const live = await this.upsertRealSources(workspaceId);
+            if (live > 0) return { added: live, total: this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0, adapter: 'upstream_proxy' };
+          } catch (e) {
+            this.logger.warn(`选题雷达上游采集失败，回退种子: ${(e as Error).message}`);
+          }
+        }
         const added = this.ensureSeed(workspaceId, true);
-        return { added: added.length, total: this.ensureSeed(workspaceId).length };
+        return { added: added.length, total: this.ensureSeed(workspaceId).length, rules: r, words };
       },
     });
-    return { job_id: job.id, credits: q.credits, breakdown: q.breakdown };
+    return { job_id: job.id, credits: q.credits, breakdown: q.breakdown, rules: r, words };
+  }
+
+  /** 把上游真实抖音视频同步到选题雷达素材表；按 url 去重，seed 素材不会被覆盖 */
+  private async upsertRealSources(workspaceId: string) {
+    const items = await this.upstream.toSourceItems();
+    let added = 0;
+    for (const v of items) {
+      const url = v.url || (v.aweme_id ? `https://www.douyin.com/video/${v.aweme_id}` : '');
+      if (!url) continue;
+      const exists = this.db.get('SELECT id FROM sources WHERE workspace_id=? AND url=?', workspaceId, url);
+      if (exists) continue;
+      this.db.run(
+        'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author, url,
+        v.likes / Math.max(v.fans, 1) >= 1 && v.fans <= 10000 ? 'hot' : 'work',
+        v.fans, v.likes, v.fetched_at ?? now(), '', 0, now(), v.cover_url, v.aweme_id,
+      );
+      added++;
+    }
+    return added;
+  }
+
+  private async realRows(workspaceId: string) {
+    if (this.upstream.configured) {
+      try {
+        await this.upsertRealSources(workspaceId);
+      } catch { /* 上游不可用时回退已有本地数据 */ }
+    }
+    return this.ensureSeed(workspaceId).map((r) => this.decorate(r));
   }
 
   private ensureSeed(workspaceId: string, force = false) {

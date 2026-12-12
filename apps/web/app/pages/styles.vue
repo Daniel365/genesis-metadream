@@ -17,7 +17,10 @@
     </Panel>
 
     <Panel title="风格档案" description="分析完成后，这些字段会作为写稿时的默认语气与结构约束。">
-      <div v-if="!style" class="text-[12.5px] text-muted">还没有分析过的风格。先在上面粘贴参考作品。</div>
+      <div v-if="showStyleSkeleton" class="grid gap-2">
+        <Skeleton v-for="i in 5" :key="i" variant="line" class="h-6" />
+      </div>
+      <div v-else-if="!style" class="text-[12.5px] text-muted">还没有分析过的风格。先在上面粘贴参考作品。</div>
       <div v-else class="grid gap-2 text-[12.5px]">
         <div v-for="(v, k) in style" :key="k" class="flex gap-3 border-b border-border pb-1.5 last:border-0">
           <span class="w-24 shrink-0 text-muted">{{ k }}</span><span>{{ v }}</span>
@@ -31,6 +34,7 @@
 const api = useApi();
 const reference = ref('');
 const busy = ref(false);
+const showStyleSkeleton = useDeferredLoading(busy);
 const style = ref<any>(null);
 
 

@@ -15,8 +15,10 @@ export class WritingController {
   list(@Param('id') id: string) { return this.svc.list(id); }
 
   @Get('contents/:cid')
-  detail(@Param('cid') cid: string) { return this.svc.detail(cid); }
+  detail(@Param('id') id: string, @Param('cid') cid: string) { return this.svc.detail(cid, id); }
 
   @Post('contents/:cid/revisions')
-  revision(@Param('cid') cid: string, @Body() body: any) { return this.svc.saveRevision(cid, body); }
+  revision(@Param('id') id: string, @Param('cid') cid: string, @Body() body: any) {
+    return this.svc.saveRevision(cid, body, id);
+  }
 }

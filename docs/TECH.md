@@ -1,6 +1,6 @@
 # 元造梦媒复刻 —— 技术设计文档（Tech Spec）
 
-> 目标：用 **NestJS + Nuxt** 实现「元造梦媒 / MetaDream Media」工作台；最初参照 `https://gxai.sscps.cn/workbench` 的功能与布局。
+> 目标：用 **NestJS + Nuxt** 实现「元造梦媒 MetaDream」工作台；最初参照 `https://gxai.sscps.cn/workbench` 的功能与布局。
 > 线上实现为 Vite + React SPA（hash 路由），本复刻改为 **NestJS REST + Nuxt 3 应用**，路由改为 Nuxt 文件路由 + `#` 兼容层。
 > 需求源：`docs/PRD.md`。
 

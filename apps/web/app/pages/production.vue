@@ -6,6 +6,8 @@
       </template>
     </PageHeader>
 
+    <StageNotice v-if="!stageOn" index="03" label="成片" />
+
     <Panel title="这一阶段会做什么" description="把定稿的口播稿交给系统，自动完成配音、字幕、画面与封面，直接产出可发布的成片。">
       <ul class="grid gap-2 text-[12.5px] leading-relaxed text-muted-foreground">
         <li>· 定稿口播 → 语音合成，可选音色与语速，按分钟计费。</li>
@@ -24,5 +26,6 @@
 </template>
 
 <script setup lang="ts">
-useHead({ title: '成片（待开发）· MetaDream 元造梦媒' });
+useHead({ title: `成片（待开发）· ${useAppConfig().brand.name}` });
+const stageOn = computed(() => stageEnabled('production'));
 </script>

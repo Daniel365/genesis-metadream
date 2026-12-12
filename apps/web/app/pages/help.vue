@@ -13,7 +13,10 @@
       </div>
     </header>
 
-    <div v-if="!help" class="text-[12.5px] text-muted">加载中…</div>
+    <div v-if="showHelpSkeleton" class="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
+      <SkeletonRows :count="6" />
+    </div>
+    <div v-else-if="!help" class="text-[12.5px] text-muted">手册暂时不可用。</div>
     <div v-else class="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
       <nav class="grid content-start gap-1 lg:sticky lg:top-20 lg:self-start">
         <a v-for="t in help.toc" :key="t.id" :href="`#${t.id}`" class="rounded-[10px] px-2.5 py-1.5 text-[12.5px] text-muted hover:bg-selected hover:text-ink">{{ t.title }}</a>
@@ -48,6 +51,8 @@ import { Search } from 'lucide-vue-next';
 
 const api = useApi();
 const help = ref<any>(null);
+const helpLoading = ref(false);
+const showHelpSkeleton = useDeferredLoading(helpLoading);
 const q = ref('');
 const chips = ['积分怎么算', '改稿会改原稿吗', '一稿多吃', '返佣到账', '数据存哪里'];
 
@@ -68,6 +73,8 @@ onMounted(async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
+  helpLoading.value = true;
   try { help.value = await api.get(`/workspaces/${id}/help`); } catch { help.value = { toc: [], faq: [], articles: {} }; }
+  finally { helpLoading.value = false; }
 });
 </script>

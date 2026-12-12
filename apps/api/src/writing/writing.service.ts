@@ -57,8 +57,10 @@ export class WritingService {
       }));
   }
 
-  detail(id: string) {
-    const c = this.db.get('SELECT * FROM contents WHERE id = ?', id);
+  detail(id: string, workspaceId?: string) {
+    const c = workspaceId
+      ? this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', id, workspaceId)
+      : this.db.get('SELECT * FROM contents WHERE id = ?', id);
     if (!c) throw new NotFoundException('稿件不存在');
     return {
       id: c.id,
@@ -73,8 +75,10 @@ export class WritingService {
     };
   }
 
-  saveRevision(id: string, body: { title?: string; body?: string; status?: string }) {
-    const c = this.db.get('SELECT * FROM contents WHERE id = ?', id);
+  saveRevision(id: string, body: { title?: string; body?: string; status?: string }, workspaceId?: string) {
+    const c = workspaceId
+      ? this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', id, workspaceId)
+      : this.db.get('SELECT * FROM contents WHERE id = ?', id);
     if (!c) throw new NotFoundException('稿件不存在');
     this.db.run(
       'UPDATE contents SET title=?, body=?, status=?, revision=?, updated_at=? WHERE id=?',
@@ -85,7 +89,7 @@ export class WritingService {
       now(),
       id,
     );
-    return this.detail(id);
+    return this.detail(id, workspaceId);
   }
 
   async start(workspaceId: string, dto: WritingDto) {
@@ -98,7 +102,7 @@ export class WritingService {
     let sourceText = dto.text ?? '';
     let sourceTitle = '';
     if (dto.source_id) {
-      const c = this.db.get('SELECT * FROM contents WHERE id = ?', dto.source_id);
+      const c = this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', dto.source_id, workspaceId);
       if (!c) throw new NotFoundException('原稿不存在');
       sourceText = sourceText || c.body;
       sourceTitle = c.title;
@@ -108,6 +112,8 @@ export class WritingService {
       dto.variants ? 'writing_variants' : 'writing',
       this.member() ? '会员写稿' : '单篇改写',
       q.credits,
+      '',
+      workspaceId,
     );
 
     const label = dto.variants ? '三版口播' : dto.mode === 'original' ? '按主题原创' : dto.mode === 'continuation' ? '按原稿续写' : '单篇改写';

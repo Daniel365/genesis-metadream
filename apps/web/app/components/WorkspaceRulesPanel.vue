@@ -1,0 +1,428 @@
+<template>
+  <div class="grid gap-4">
+    <Panel
+      title="这套工具台从哪来"
+      :description="`当前工作台基于「${settings?.template_label ?? '空白工作台'}」模板：${settings?.template_summary ?? '所有阶段都打开，规则用中性默认值。'}`"
+    >
+      <div class="grid gap-3">
+        <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          <button
+            v-for="t in templates"
+            :key="t.key"
+            type="button"
+            :class="
+              cn(
+                'grid gap-1 rounded-lg border p-2.5 text-left transition-colors',
+                settings?.template === t.key ? 'border-primary bg-primary/8' : 'border-border hover:bg-secondary/60',
+              )
+            "
+            @click="applyTemplate(t.key)"
+          >
+            <span class="flex items-center justify-between gap-2">
+              <strong class="text-[12.5px] font-semibold">{{ t.label }}</strong>
+              <span class="font-mono text-[10px] text-muted-foreground">{{ t.stages_count }} 步</span>
+            </span>
+            <small class="text-[11px] leading-snug text-muted-foreground">{{ t.summary }}</small>
+          </button>
+        </div>
+        <p class="text-[11px] leading-relaxed text-muted-foreground">
+          换模板只会把下面六组规则重置成该模板的默认值，不会动已经采到的素材和稿件。
+        </p>
+      </div>
+    </Panel>
+
+    <Panel title="阶段开关" description="关掉的阶段会从侧栏消失，对应页面也会提示未启用。每个工作台各管各的。">
+      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        <button
+          v-for="s in stageList"
+          :key="s.key"
+          type="button"
+          :class="
+            cn(
+              'flex items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors',
+              isOn(s.key) ? 'border-primary/40 bg-primary/6' : 'border-border bg-secondary/40',
+            )
+          "
+          @click="toggleStage(s.key)"
+        >
+          <span
+            :class="
+              cn(
+                'grid h-6 w-6 shrink-0 place-items-center rounded-md font-mono text-[10.5px] font-semibold',
+                isOn(s.key) ? 'bg-primary text-primary-foreground' : 'bg-border text-muted-foreground',
+              )
+            "
+          >{{ s.index }}</span>
+          <span class="min-w-0 flex-1">
+            <strong class="block truncate text-[12.5px] font-semibold">{{ s.label }}</strong>
+            <small class="block truncate text-[10.5px] text-muted-foreground">{{ isOn(s.key) ? '已启用' : '已关闭' }}</small>
+          </span>
+          <span :class="cn('h-4 w-7 shrink-0 rounded-full p-0.5 transition-colors', isOn(s.key) ? 'bg-primary' : 'bg-border')">
+            <span :class="cn('block h-3 w-3 rounded-full bg-white transition-transform', isOn(s.key) && 'translate-x-3')" />
+          </span>
+        </button>
+      </div>
+    </Panel>
+
+    <Panel title="列表展示" description="选题雷达与视频情报的卡片每行放几张。手机上固定 2 列、平板固定 3 列，这里只调桌面列数。">
+      <div class="grid gap-3 sm:grid-cols-2">
+        <Label label="桌面每行卡片数（2~8）">
+          <Input v-model.number="display.grid_columns" type="number" min="2" max="8" />
+        </Label>
+        <p class="self-end text-[11px] leading-relaxed text-muted-foreground">
+          默认 6 列。调大更紧凑、调小每张更大；改动只影响当前这套工具台。
+        </p>
+      </div>
+    </Panel>
+
+    <!-- 01 选题 -->
+    <Panel title="01 选题 · 采集规则" description="决定选题雷达抓什么、按什么门槛筛低粉爆款。">
+      <div class="grid gap-3">
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">采集平台</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="p in platformOptions"
+              :key="p.key"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                  collect.platforms?.includes(p.key)
+                    ? 'border-primary bg-primary/10 font-semibold text-primary'
+                    : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="togglePlatform(p.key)"
+            >{{ p.label }}</button>
+          </div>
+        </div>
+
+        <Label label="关键词（逗号分隔）">
+          <Input v-model="keywordsText" placeholder="AI 写作, 自媒体, 口播" />
+        </Label>
+
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Label label="每平台条数"><Input v-model.number="collect.per_platform" type="number" min="1" max="50" /></Label>
+          <Label label="粉丝上限"><Input v-model.number="collect.low_fans_max" type="number" min="0" /></Label>
+          <Label label="点赞下限"><Input v-model.number="collect.low_fans_min_likes" type="number" min="0" /></Label>
+          <Label label="回看天数"><Input v-model.number="collect.days" type="number" min="1" max="90" /></Label>
+        </div>
+
+        <Label label="排除词（逗号分隔）">
+          <Input v-model="excludeText" placeholder="直播, 带货" />
+        </Label>
+      </div>
+    </Panel>
+
+    <!-- 02 成稿 -->
+    <Panel title="02 成稿 · 写作规则" description="写稿时默认按这套偏好走，改这里比每次手填省事。">
+      <div class="grid gap-3">
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Label label="默认目标">
+            <Select v-model="writing.default_goal">
+              <option v-for="g in goalOptions" :key="g" :value="g">{{ g }}</option>
+            </Select>
+          </Label>
+          <Label label="篇幅倾向">
+            <Select v-model="writing.length">
+              <option value="keep">保持原长</option>
+              <option value="shorter">更短更利落</option>
+              <option value="longer">更长更完整</option>
+            </Select>
+          </Label>
+          <Label label="默认版本数"><Input v-model.number="writing.variants" type="number" min="1" max="3" /></Label>
+          <Label label="稿件保留天数"><Input v-model.number="writing.retention_days" type="number" min="1" max="365" /></Label>
+          <Label label="引用运营档案">
+            <Select :model-value="writing.use_ip ? '1' : '0'" @update:model-value="writing.use_ip = $event === '1'">
+              <option value="1">使用定位与风格</option>
+              <option value="0">不使用</option>
+            </Select>
+          </Label>
+          <Label label="默认 Skill"><Input v-model="skillsText" placeholder="口播钩子, 长文结构" /></Label>
+        </div>
+        <Label label="禁用词（逗号分隔）">
+          <Input v-model="avoidText" placeholder="最, 第一, 绝对" />
+        </Label>
+      </div>
+    </Panel>
+
+    <!-- 03 成片 -->
+    <Panel v-if="isOn('production')" title="03 成片 · 剪辑规则" description="成片阶段沿用写作规则的语气偏好，这里只配输出形态。">
+      <p class="text-[12px] leading-relaxed text-muted-foreground">
+        成片阶段当前与「成稿」共用写作规则；如需独立的剪辑参数（时长、字幕样式、BGM），在后续版本单独拆出。
+      </p>
+    </Panel>
+
+    <!-- 04 封面 -->
+    <Panel title="04 视频封面 · 出图规则" description="决定默认画幅、主体和标题数量。">
+      <div class="grid gap-3">
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">画幅</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="r in ratioOptions"
+              :key="r"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition-colors',
+                  cover.ratios?.includes(r)
+                    ? 'border-primary bg-primary/10 font-semibold text-primary'
+                    : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="toggleRatio(r)"
+            >{{ r }}</button>
+          </div>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <Label label="画面主体">
+            <Select v-model="cover.focus">
+              <option value="person">人物</option>
+              <option value="title">标题字</option>
+              <option value="scene">场景</option>
+            </Select>
+          </Label>
+          <Label label="标题条数"><Input v-model.number="cover.title_count" type="number" min="1" max="10" /></Label>
+          <Label label="风格描述"><Input v-model="cover.style" placeholder="大字标题 + 人物抠图" /></Label>
+        </div>
+      </div>
+    </Panel>
+
+    <!-- 05 一稿多吃 -->
+    <Panel title="05 一稿多吃 · 产出规则" description="定稿后默认转成哪些形态、几张图、什么主题色。">
+      <div class="grid gap-3">
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">默认产出</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="f in formatOptions"
+              :key="f.key"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                  repurpose.formats?.includes(f.key)
+                    ? 'border-primary bg-primary/10 font-semibold text-primary'
+                    : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="toggleFormat(f.key)"
+            >{{ f.label }}</button>
+          </div>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <Label label="图卡数量"><Input v-model.number="repurpose.image_count" type="number" min="0" max="12" /></Label>
+          <Label label="文章类型"><Input v-model="repurpose.article_type" placeholder="观点长文 / 清单体" /></Label>
+          <Label label="主题色">
+            <Select v-model="repurpose.theme">
+              <option value="plum">书卷紫</option>
+              <option value="blue">沉稳蓝</option>
+              <option value="green">清爽绿</option>
+              <option value="amber">暖琥珀</option>
+            </Select>
+          </Label>
+        </div>
+      </div>
+    </Panel>
+
+    <!-- 06 复盘 -->
+    <Panel title="06 复盘 · 指标规则" description="复盘看哪几个指标、统计多长窗口。">
+      <div class="grid gap-3">
+        <div class="grid gap-3 sm:grid-cols-2">
+          <Label label="统计窗口（天）"><Input v-model.number="review.window_days" type="number" min="1" max="90" /></Label>
+          <Label label="自动同步">
+            <Select :model-value="review.auto_sync ? '1' : '0'" @update:model-value="review.auto_sync = $event === '1'">
+              <option value="1">开启</option>
+              <option value="0">关闭</option>
+            </Select>
+          </Label>
+        </div>
+        <Label label="指标（逗号分隔）">
+          <Input v-model="metricsText" placeholder="播放, 完播, 点赞, 涨粉" />
+        </Label>
+      </div>
+    </Panel>
+
+    <div class="sticky bottom-0 -mx-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/95 px-3 py-2.5 backdrop-blur">
+      <span class="text-[11.5px] text-muted-foreground" role="status">
+        {{ dirty ? '有未保存的改动' : `规则已同步${settings?.updated_at ? ` · ${settings.updated_at.slice(0, 16).replace('T', ' ')}` : ''}` }}
+      </span>
+      <div class="flex gap-2">
+        <Button variant="ghost" :disabled="!dirty || saving" @click="reset">还原</Button>
+        <Button variant="primary" :disabled="!dirty || saving" @click="save">{{ saving ? '保存中…' : '保存规则' }}</Button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { cn } from '~/lib/utils';
+
+const api = useApi();
+const workspace = useWorkspace();
+const cache = useWorkspaceSettings();
+
+const settings = ref<any>(null);
+const templates = ref<any[]>([]);
+const saving = ref(false);
+const dirty = ref(false);
+let hydrating = false;
+
+const stageList = [
+  { key: 'sources', index: '01', label: '选题' },
+  { key: 'writing', index: '02', label: '成稿' },
+  { key: 'production', index: '03', label: '成片' },
+  { key: 'cover', index: '04', label: '视频封面' },
+  { key: 'repurpose', index: '05', label: '一稿多吃' },
+  { key: 'review', index: '06', label: '复盘' },
+];
+const platformOptions = [
+  { key: 'douyin', label: '抖音' },
+  { key: 'xiaohongshu', label: '小红书' },
+  { key: 'wechat', label: '视频号' },
+  { key: 'x', label: 'X' },
+  { key: 'youtube', label: 'YouTube' },
+];
+const goalOptions = ['更适合口播', '理顺逻辑', '重构表达', '保留原味'];
+const ratioOptions = ['3:4', '9:16', '1:1', '16:9'];
+const formatOptions = [
+  { key: 'wechat', label: '公众号长文' },
+  { key: 'xhs', label: '小红书图文' },
+];
+
+const collect = ref<any>({ platforms: [], keywords: [], per_platform: 10, low_fans_max: 10000, low_fans_min_likes: 1000, days: 7, exclude: [] });
+const writing = ref<any>({ default_goal: '理顺逻辑', length: 'keep', variants: 1, use_ip: true, avoid_words: [], retention_days: 30, skills: [] });
+const cover = ref<any>({ ratios: ['3:4'], focus: 'title', style: '', title_count: 3 });
+const repurpose = ref<any>({ formats: ['wechat'], image_count: 3, theme: 'plum', article_type: '' });
+const review = ref<any>({ window_days: 7, metrics: [], auto_sync: false });
+const display = ref<any>({ grid_columns: 6 });
+const stages = ref<Record<string, boolean>>({});
+
+const keywordsText = ref('');
+const excludeText = ref('');
+const avoidText = ref('');
+const skillsText = ref('');
+const metricsText = ref('');
+
+const isOn = (key: string) => stages.value[key] !== false;
+
+const hydrate = (s: any) => {
+  hydrating = true;
+  settings.value = s;
+  stages.value = { ...(s?.stages ?? {}) };
+  collect.value = { ...collect.value, ...(s?.collect ?? {}) };
+  writing.value = { ...writing.value, ...(s?.writing ?? {}) };
+  cover.value = { ...cover.value, ...(s?.cover ?? {}) };
+  repurpose.value = { ...repurpose.value, ...(s?.repurpose ?? {}) };
+  review.value = { ...review.value, ...(s?.review ?? {}) };
+  display.value = { ...display.value, ...(s?.display ?? {}) };
+  keywordsText.value = (collect.value.keywords ?? []).join(', ');
+  excludeText.value = (collect.value.exclude ?? []).join(', ');
+  avoidText.value = (writing.value.avoid_words ?? []).join(', ');
+  skillsText.value = (writing.value.skills ?? []).join(', ');
+  metricsText.value = (review.value.metrics ?? []).join(', ');
+  dirty.value = false;
+  nextTick(() => { hydrating = false; });
+};
+
+const load = async () => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  try {
+    if (!templates.value.length) templates.value = await api.get('/workspaces/templates');
+  } catch { /* noop */ }
+  try {
+    const s = await loadWorkspaceSettings(id, true);
+    hydrate(s);
+  } catch (e: any) {
+    notify(e?.message ?? '规则加载失败');
+  }
+};
+
+const touch = () => {
+  dirty.value = true;
+};
+
+const toggleStage = (key: string) => {
+  stages.value = { ...stages.value, [key]: !isOn(key) };
+  touch();
+};
+
+const togglePlatform = (key: string) => {
+  const list: string[] = collect.value.platforms ?? [];
+  collect.value.platforms = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+  touch();
+};
+
+const toggleRatio = (r: string) => {
+  const list: string[] = cover.value.ratios ?? [];
+  const next = list.includes(r) ? list.filter((x) => x !== r) : [...list, r];
+  cover.value.ratios = next.length ? next : [r];
+  touch();
+};
+
+const toggleFormat = (key: string) => {
+  const list: string[] = repurpose.value.formats ?? [];
+  const next = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+  repurpose.value.formats = next.length ? next : [key];
+  touch();
+};
+
+const split = (v: string) => v.split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);
+
+const save = async () => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  saving.value = true;
+  try {
+    const s = await saveWorkspaceSettings(
+      {
+        stages: stages.value,
+        collect: { ...collect.value, keywords: split(keywordsText.value), exclude: split(excludeText.value) },
+        writing: { ...writing.value, avoid_words: split(avoidText.value), skills: split(skillsText.value) },
+        cover: cover.value,
+        repurpose: repurpose.value,
+        review: { ...review.value, metrics: split(metricsText.value) },
+        display: display.value,
+      },
+      id,
+    );
+    hydrate(s);
+    notify('这套工作台的规则已保存');
+  } catch (e: any) {
+    notify(e?.message ?? '保存失败');
+  } finally {
+    saving.value = false;
+  }
+};
+
+const reset = () => {
+  hydrate(settings.value);
+};
+
+const applyTemplate = async (key: string) => {
+  const id = workspace.value?.id;
+  if (!id || settings.value?.template === key) return;
+  try {
+    const s = await api.post<any>(`/workspaces/${id}/apply-template`, { template: key });
+    cache.value = { ...cache.value, [id]: s };
+    hydrate(s);
+    notify('已按模板重置规则');
+  } catch (e: any) {
+    notify(e?.message ?? '重置失败');
+  }
+};
+
+watch(
+  [collect, writing, cover, repurpose, review, display],
+  () => {
+    if (settings.value && !hydrating) dirty.value = true;
+  },
+  { deep: true },
+);
+
+watch(() => workspace.value?.id, load);
+onMounted(load);
+</script>

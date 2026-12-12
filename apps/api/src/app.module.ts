@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { WorkspaceGuard } from './common/workspace.guard';
 import { StorageModule } from './storage/storage.module';
 import { AiModule } from './common/ai.module';
 import { AuthModule } from './auth/auth.module';
@@ -30,6 +32,12 @@ import { VideoIntelModule } from './video-intel/video-intel.module';
     TasksModule,
     SettingsModule,
     VideoIntelModule,
+  ],
+  providers: [
+    {
+      provide: APP_GUARD,
+      useClass: WorkspaceGuard,
+    },
   ],
 })
 export class AppModule {}

@@ -15,13 +15,13 @@ export class RepurposeController {
   start(@Param('id') id: string, @Body() body: any) { return this.svc.start(id, body); }
 
   @Get(':rid')
-  detail(@Param('rid') rid: string) { return this.svc.detail(rid); }
+  detail(@Param('id') id: string, @Param('rid') rid: string) { return this.svc.detail(rid, id); }
 
   @Post(':rid/theme')
-  theme(@Param('rid') rid: string, @Body() body: { theme: string }) { return this.svc.saveTheme(rid, body.theme); }
+  theme(@Param('id') id: string, @Param('rid') rid: string, @Body() body: { theme: string }) { return this.svc.saveTheme(rid, body.theme, id); }
 
   @Get(':rid/preview')
-  preview(@Param('rid') rid: string, @Query('theme') theme: string, @Res() res: any) {
-    res.type('text/html').send(this.svc.renderHtml(rid, theme));
+  preview(@Param('id') id: string, @Param('rid') rid: string, @Query('theme') theme: string, @Res() res: any) {
+    res.type('text/html').send(this.svc.renderHtml(rid, theme, id));
   }
 }

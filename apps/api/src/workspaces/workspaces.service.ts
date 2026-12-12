@@ -1,43 +1,326 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
+import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
+
+const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
+const now = () => new Date().toISOString();
 
 @Injectable()
 export class WorkspacesService {
   constructor(private readonly db: StorageService) {}
 
+  /** 工作台列表：带统计与模板，供切换器与建台向导使用 */
   list() {
     return this.db
       .all(
-        'SELECT w.id, w.name, m.role FROM workspaces w JOIN members m ON m.workspace_id = w.id WHERE m.user_id = ? ORDER BY w.created_at',
+        `SELECT w.id, w.name, w.track, w.theme, w.created_at, m.role,
+                s.template, s.stage_enabled
+           FROM workspaces w
+           JOIN members m ON m.workspace_id = w.id
+           LEFT JOIN workspace_settings s ON s.workspace_id = w.id
+          WHERE m.user_id = ?
+          ORDER BY w.created_at`,
         DEMO_USER_ID,
       )
-      .map((w) => ({ id: w.id, name: w.name, role: w.role }));
+      .map((w) => ({
+        id: w.id,
+        name: w.name,
+        role: w.role,
+        track: w.track ?? '',
+        theme: w.theme ?? 'plum',
+        template: w.template ?? 'general',
+        template_label: getTemplate(w.template).label,
+        created_at: w.created_at,
+        stages: this.parseJson(w.stage_enabled, {}),
+        counts: this.counts(w.id),
+      }));
   }
 
-  create(name: string) {
-    const id = Math.random().toString(16).slice(2) + Date.now().toString(16);
-    const now = new Date().toISOString();
+  templates() {
+    return TEMPLATES.map((t) => ({
+      key: t.key,
+      label: t.label,
+      summary: t.summary,
+      hint: t.hint,
+      stages: t.stages,
+      stages_count: Object.values(t.stages).filter(Boolean).length,
+    }));
+  }
+
+  private parseJson(raw: string | null | undefined, fallback: any) {
+    if (!raw) return fallback;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** 工作台内数据量：切换器、设置页、概览都要用 */
+  counts(id: string) {
+    const n = (sql: string) => {
+      try {
+        return (this.db.get(sql, id) as any)?.n ?? 0;
+      } catch {
+        return 0;
+      }
+    };
+    return {
+      sources: n('SELECT COUNT(*) n FROM sources WHERE workspace_id = ?'),
+      contents: n('SELECT COUNT(*) n FROM contents WHERE workspace_id = ?'),
+      jobs: n('SELECT COUNT(*) n FROM jobs WHERE workspace_id = ?'),
+      covers: n('SELECT COUNT(*) n FROM cover_projects WHERE workspace_id = ?'),
+      repurpose: n('SELECT COUNT(*) n FROM repurpose_outputs WHERE workspace_id = ?'),
+      videos: n('SELECT COUNT(*) n FROM video_intel WHERE workspace_id = ?'),
+    };
+  }
+
+  /** 新建工作台：按模板一次性铺好规则，这就是「一份新的工具台」 */
+  create(name: string, templateKey?: string, options: { theme?: string; track?: string } = {}) {
+    const clean = String(name ?? '').trim();
+    if (!clean) throw new BadRequestException('请填写工作台名称');
+    const tpl: WorkspaceTemplate = getTemplate(templateKey);
+    const track = String(options.track ?? '').trim() || tpl.label;
+    const id = uid();
+    const ts = now();
+    const rules = rulesFromTemplate(tpl);
     this.db.tx(() => {
       this.db.run(
         'INSERT INTO workspaces (id,name,track,theme,owner_id,created_at) VALUES (?,?,?,?,?,?)',
         id,
-        name,
-        name,
-        'plum',
+        clean,
+        track,
+        options.theme ?? tpl.repurpose.theme ?? 'plum',
         DEMO_USER_ID,
-        now,
+        ts,
       );
       this.db.run(
         'INSERT INTO members (id,workspace_id,user_id,role) VALUES (?,?,?,?)',
-        Math.random().toString(16).slice(2),
+        uid(),
         id,
         DEMO_USER_ID,
         'owner',
       );
-      this.db.run('INSERT INTO profiles (workspace_id, track) VALUES (?,?)', id, name);
+      this.db.run(
+        'INSERT INTO profiles (workspace_id, track, theme, keywords, minimum, days) VALUES (?,?,?,?,?,?)',
+        id,
+        track,
+        options.theme ?? tpl.repurpose.theme ?? 'plum',
+        JSON.stringify(tpl.collect.keywords),
+        tpl.collect.low_fans_min_likes,
+        tpl.collect.days,
+      );
       this.db.run('INSERT INTO editorial_profiles (workspace_id) VALUES (?)', id);
+      this.db.run(
+        `INSERT INTO workspace_settings
+           (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        id,
+        tpl.key,
+        JSON.stringify(rules.stage_enabled),
+        JSON.stringify(rules.collect_rules),
+        JSON.stringify(rules.writing_rules),
+        JSON.stringify(rules.cover_rules),
+        JSON.stringify(rules.repurpose_rules),
+        JSON.stringify(rules.review_rules),
+        JSON.stringify(rules.display_rules),
+        ts,
+      );
     });
-    return { id, name, role: 'owner' };
+    return { id, name: clean, role: 'owner', template: tpl.key, template_label: tpl.label, counts: this.counts(id) };
+  }
+
+  /** 完整规则快照：前端拿它渲染每个阶段的规则条与设置面板 */
+  settings(id: string) {
+    const ws = this.assert(id);
+    const row = this.db.get('SELECT * FROM workspace_settings WHERE workspace_id = ?', id);
+    const tpl = getTemplate(row?.template);
+    const defaults = rulesFromTemplate(tpl);
+    return {
+      workspace_id: id,
+      name: ws.name,
+      template: row?.template ?? tpl.key,
+      template_label: tpl.label,
+      template_summary: tpl.summary,
+      stages: this.parseJson(row?.stage_enabled, defaults.stage_enabled),
+      collect: this.parseJson(row?.collect_rules, defaults.collect_rules),
+      writing: this.parseJson(row?.writing_rules, defaults.writing_rules),
+      cover: this.parseJson(row?.cover_rules, defaults.cover_rules),
+      repurpose: this.parseJson(row?.repurpose_rules, defaults.repurpose_rules),
+      review: this.parseJson(row?.review_rules, defaults.review_rules),
+      display: { ...defaults.display_rules, ...this.parseJson(row?.display_rules, {}) },
+      updated_at: row?.updated_at ?? null,
+      counts: this.counts(id),
+    };
+  }
+
+  /** 局部保存：只覆盖传进来的分组，未传的保持原样 */
+  saveSettings(id: string, body: any) {
+    this.assert(id);
+    const row = this.db.get('SELECT * FROM workspace_settings WHERE workspace_id = ?', id);
+    const tpl = getTemplate(row?.template ?? body.template);
+    const defaults = rulesFromTemplate(tpl);
+    const current = {
+      template: row?.template ?? tpl.key,
+      stage_enabled: this.parseJson(row?.stage_enabled, defaults.stage_enabled),
+      collect_rules: this.parseJson(row?.collect_rules, defaults.collect_rules),
+      writing_rules: this.parseJson(row?.writing_rules, defaults.writing_rules),
+      cover_rules: this.parseJson(row?.cover_rules, defaults.cover_rules),
+      repurpose_rules: this.parseJson(row?.repurpose_rules, defaults.repurpose_rules),
+      review_rules: this.parseJson(row?.review_rules, defaults.review_rules),
+      display_rules: { ...defaults.display_rules, ...this.parseJson(row?.display_rules, {}) },
+    };
+    const next = {
+      template: body.template ?? current.template,
+      stage_enabled: body.stages ? { ...current.stage_enabled, ...body.stages } : current.stage_enabled,
+      collect_rules: body.collect ? { ...current.collect_rules, ...body.collect } : current.collect_rules,
+      writing_rules: body.writing ? { ...current.writing_rules, ...body.writing } : current.writing_rules,
+      cover_rules: body.cover ? { ...current.cover_rules, ...body.cover } : current.cover_rules,
+      repurpose_rules: body.repurpose ? { ...current.repurpose_rules, ...body.repurpose } : current.repurpose_rules,
+      review_rules: body.review ? { ...current.review_rules, ...body.review } : current.review_rules,
+      display_rules: body.display ? { ...current.display_rules, ...body.display } : current.display_rules,
+    };
+    this.db.run(
+      `INSERT INTO workspace_settings
+         (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(workspace_id) DO UPDATE SET
+         template=excluded.template, stage_enabled=excluded.stage_enabled, collect_rules=excluded.collect_rules,
+         writing_rules=excluded.writing_rules, cover_rules=excluded.cover_rules,
+         repurpose_rules=excluded.repurpose_rules, review_rules=excluded.review_rules,
+         display_rules=excluded.display_rules, updated_at=excluded.updated_at`,
+      id,
+      next.template,
+      JSON.stringify(next.stage_enabled),
+      JSON.stringify(next.collect_rules),
+      JSON.stringify(next.writing_rules),
+      JSON.stringify(next.cover_rules),
+      JSON.stringify(next.repurpose_rules),
+      JSON.stringify(next.review_rules),
+      JSON.stringify(next.display_rules),
+      now(),
+    );
+    return this.settings(id);
+  }
+
+  /** 用另一套模板重置规则（不动数据） */
+  applyTemplate(id: string, templateKey: string) {
+    this.assert(id);
+    const tpl = getTemplate(templateKey);
+    const rules = rulesFromTemplate(tpl);
+    this.db.run(
+      `UPDATE workspace_settings SET template=?, stage_enabled=?, collect_rules=?, writing_rules=?,
+         cover_rules=?, repurpose_rules=?, review_rules=?, display_rules=?, updated_at=? WHERE workspace_id=?`,
+      tpl.key,
+      JSON.stringify(rules.stage_enabled),
+      JSON.stringify(rules.collect_rules),
+      JSON.stringify(rules.writing_rules),
+      JSON.stringify(rules.cover_rules),
+      JSON.stringify(rules.repurpose_rules),
+      JSON.stringify(rules.review_rules),
+      JSON.stringify(rules.display_rules),
+      now(),
+      id,
+    );
+    this.db.run('UPDATE profiles SET track=?, theme=? WHERE workspace_id=?', tpl.label, tpl.repurpose.theme, id);
+    return this.settings(id);
+  }
+
+  /** 复制工作台：规则 + 素材/稿件可选，方便「同赛道再来一个」 */
+  duplicate(id: string, name?: string, withData = false, options: { track?: string } = {}) {
+    const src = this.assert(id);
+    const s = this.settings(id);
+    const newName = String(name ?? `${src.name} 副本`).trim();
+    const newTrack = String(options.track ?? '').trim() || src.track || s.template_label;
+    const nid = uid();
+    const ts = now();
+    this.db.tx(() => {
+      this.db.run(
+        'INSERT INTO workspaces (id,name,track,theme,owner_id,created_at) VALUES (?,?,?,?,?,?)',
+        nid,
+        newName,
+        newTrack,
+        src.theme ?? 'plum',
+        DEMO_USER_ID,
+        ts,
+      );
+      this.db.run('INSERT INTO members (id,workspace_id,user_id,role) VALUES (?,?,?,?)', uid(), nid, DEMO_USER_ID, 'owner');
+      this.db.run(
+        'INSERT INTO profiles (workspace_id,track,theme,keywords,minimum,days) VALUES (?,?,?,?,?,?)',
+        nid,
+        newTrack,
+        src.theme ?? 'plum',
+        JSON.stringify(s.collect.keywords ?? []),
+        s.collect.low_fans_min_likes ?? 1000,
+        s.collect.days ?? 7,
+      );
+      this.db.run('INSERT INTO editorial_profiles (workspace_id) VALUES (?)', nid);
+      const ep = this.db.get('SELECT * FROM editorial_profiles WHERE workspace_id = ?', id);
+      if (ep) {
+        this.db.run(
+          `UPDATE editorial_profiles SET account_id=?, positioning=?, conversion=?, audience=?, goals=?, voice=?, cta=?, limits=?
+             WHERE workspace_id=?`,
+          ep.account_id ?? '',
+          ep.positioning ?? '',
+          ep.conversion ?? '',
+          ep.audience ?? '',
+          ep.goals ?? '',
+          ep.voice ?? '',
+          ep.cta ?? '',
+          ep.limits ?? '',
+          nid,
+        );
+      }
+      this.db.run(
+        `INSERT INTO workspace_settings
+           (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        nid,
+        s.template,
+        JSON.stringify(s.stages),
+        JSON.stringify(s.collect),
+        JSON.stringify(s.writing),
+        JSON.stringify(s.cover),
+        JSON.stringify(s.repurpose),
+        JSON.stringify(s.review),
+        JSON.stringify(s.display),
+        ts,
+      );
+      if (withData) {
+        const srcs = this.db.all('SELECT * FROM sources WHERE workspace_id = ?', id);
+        for (const r of srcs as any[]) {
+          this.db.run(
+            'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            uid(), nid, r.platform, r.title, r.author, r.url, r.kind, r.fans, r.likes, r.published_at, r.fulltext, r.saved, r.created_at,
+          );
+        }
+      }
+    });
+    return { id: nid, name: newName, role: 'owner', template: s.template, template_label: s.template_label, counts: this.counts(nid) };
+  }
+
+  /** 删除工作台：连同该工作台的全部数据，至少保留一个 */
+  remove(id: string) {
+    const ws = this.assert(id);
+    const total = this.db.all('SELECT id FROM workspaces WHERE owner_id = ?', DEMO_USER_ID).length;
+    if (total <= 1) throw new BadRequestException('至少保留一个工作台');
+    const tables = [
+      'sources', 'contents', 'jobs', 'review_accounts', 'review_posts', 'cover_projects',
+      'repurpose_outputs', 'ip_materials', 'video_intel', 'video_intel_keywords',
+      'video_intel_accounts', 'video_intel_jobs', 'workspace_settings', 'profiles',
+      'editorial_profiles', 'members', 'ledger',
+    ];
+    this.db.tx(() => {
+      for (const t of tables) {
+        try {
+          this.db.run(`DELETE FROM ${t} WHERE workspace_id = ?`, id);
+        } catch {
+          /* 表可能不存在，忽略 */
+        }
+      }
+      this.db.run('DELETE FROM workspaces WHERE id = ?', id);
+    });
+    return { ok: true, removed: ws.name };
   }
 
   private assert(id: string) {
@@ -172,14 +455,39 @@ export class WorkspacesService {
     return this.members(id);
   }
 
+  private parseModel(row: any) {
+    let saved: any = {};
+    try { saved = JSON.parse(row?.model_config || '{}'); } catch { /* 坏数据兜底 */ }
+    return {
+      configured: !!saved.base_url,
+      managed: !saved.base_url,
+      base_url: saved.base_url ?? '',
+      api_key_set: !!saved.api_key,
+      model: saved.model ?? 'doubao-seed-2-1-pro-260915',
+    };
+  }
+
   model(id: string) {
     this.assert(id);
-    return { configured: true, managed: true, base_url: '', model: 'doubao-seed-2-1-pro-260915' };
+    const row = this.db.get('SELECT model_config FROM workspace_settings WHERE workspace_id=?', id);
+    return this.parseModel(row);
   }
 
   saveModel(id: string, body: any) {
     this.assert(id);
-    return { configured: !!body.base_url, managed: !body.base_url, base_url: body.base_url ?? '', model: body.model ?? 'doubao-seed-2-1-pro-260915' };
+    const clean = {
+      base_url: String(body?.base_url ?? '').trim(),
+      api_key: String(body?.api_key ?? ''),
+      model: String(body?.model ?? 'doubao-seed-2-1-pro-260915').trim(),
+    };
+    this.db.run(
+      `INSERT INTO workspace_settings (workspace_id, model_config, updated_at) VALUES (?,?,?)
+       ON CONFLICT(workspace_id) DO UPDATE SET model_config=excluded.model_config, updated_at=excluded.updated_at`,
+      id,
+      JSON.stringify(clean),
+      now(),
+    );
+    return this.parseModel({ model_config: JSON.stringify(clean) });
   }
 
   receipts(id: string) {

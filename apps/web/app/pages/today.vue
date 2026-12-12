@@ -60,7 +60,8 @@
       <template #actions>
         <Button size="sm" @click="navigateTo('/writing?panel=history')">查看稿件 →</Button>
       </template>
-      <ul v-if="contents.length" class="grid gap-1.5">
+      <SkeletonRows v-if="showContentsSkeleton" :count="5" />
+      <ul v-else-if="contents.length" class="grid gap-1.5">
         <li v-for="c in contents" :key="c.id">
           <button type="button" class="flex w-full items-center justify-between gap-3 rounded-[10px] px-2 py-2 text-left hover:bg-selected" @click="navigateTo(`/writing?content=${c.id}`)">
             <strong class="truncate text-[13px] font-semibold">{{ c.title }}</strong>
@@ -92,6 +93,8 @@ const workspace = useWorkspace();
 const keyword = ref('');
 const sources = ref<any[]>([]);
 const contents = ref<any[]>([]);
+const listLoading = ref(false);
+const showContentsSkeleton = useDeferredLoading(listLoading);
 const pickIndex = ref(0);
 
 const todayLabel = computed(() => {
@@ -104,14 +107,16 @@ const sourceCount = computed(() => sources.value.length);
 const contentCount = computed(() => contents.value.length);
 const pick = computed(() => (sources.value.length ? sources.value[pickIndex.value % sources.value.length] : null));
 
-const steps = [
-  { index: '01', label: '选题', hint: '发现热点，查看每天早 7 点的推荐选题', to: '/sources' },
-  { index: '02', label: '成稿', hint: '选择风格，生成并打磨口播稿', to: '/writing' },
-  { index: '03', label: '成片（待开发）', hint: '视频包装与语音合成开发中', to: '/production', disabled: true },
-  { index: '04', label: '视频封面', hint: '用文稿、视频和人物照制作封面', to: '/cover' },
-  { index: '05', label: '一稿多吃', hint: '把定稿转成公众号长文、小红书图文和配图', to: '/repurpose' },
-  { index: '06', label: '复盘', hint: '按账号查看作品数据与表现', to: '/publish' },
+/** 首页流水线跟着这套工作台的阶段开关走：关掉的阶段不出现 */
+const allSteps = [
+  { index: '01', label: '选题', hint: '发现热点，查看每天早 7 点的推荐选题', to: '/sources', stage: 'sources' },
+  { index: '02', label: '成稿', hint: '选择风格，生成并打磨口播稿', to: '/writing', stage: 'writing' },
+  { index: '03', label: '成片（待开发）', hint: '视频包装与语音合成开发中', to: '/production', stage: 'production', disabled: true },
+  { index: '04', label: '视频封面', hint: '用文稿、视频和人物照制作封面', to: '/cover', stage: 'cover' },
+  { index: '05', label: '一稿多吃', hint: '把定稿转成公众号长文、小红书图文和配图', to: '/repurpose', stage: 'repurpose' },
+  { index: '06', label: '复盘', hint: '按账号查看作品数据与表现', to: '/publish', stage: 'review' },
 ];
+const steps = computed(() => allSteps.filter((s) => stageEnabled(s.stage)));
 
 const modeLabel = (m: string) => (m === 'rewrite' ? '单篇改写' : m === 'original' ? '按主题原创' : m === 'continuation' ? '开头续写' : '稿件');
 const rotatePick = () => { if (sources.value.length) pickIndex.value += 1; };
@@ -121,8 +126,13 @@ const load = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
-  try { sources.value = await api.get(`/workspaces/${id}/sources`); } catch { sources.value = []; }
-  try { contents.value = (await api.get(`/workspaces/${id}/contents`)).slice(0, 5); } catch { contents.value = []; }
+  listLoading.value = true;
+  try {
+    try { sources.value = await api.get(`/workspaces/${id}/sources`); } catch { sources.value = []; }
+    try { contents.value = (await api.get(`/workspaces/${id}/contents`)).slice(0, 5); } catch { contents.value = []; }
+  } finally {
+    listLoading.value = false;
+  }
 };
 
 watch(() => workspace.value?.id, load);

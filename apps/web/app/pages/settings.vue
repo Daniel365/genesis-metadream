@@ -1,11 +1,15 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="工作台设置" description="管理项目、服务连接、成员和邀请码。">
+    <PageHeader title="工作台设置" :description="`「${workspace?.name ?? '当前工作台'}」的规则、项目、成员与服务。一套工作台就是一套工具台，改这里只影响它。`">
     </PageHeader>
 
     <Tabs v-model="tab" :tabs="tabs" />
 
-    <template v-if="tab === 'basic'">
+    <template v-if="tab === 'rules'">
+      <WorkspaceRulesPanel />
+    </template>
+
+    <template v-else-if="tab === 'basic'">
       <Panel title="外观" description="深浅色跟随本机偏好，也可以手动锁定；工作台配色只影响强调色，两类设置互不干扰。">
         <div class="grid gap-4">
           <div class="grid gap-2">
@@ -66,6 +70,32 @@
         </div>
       </Panel>
 
+      <Panel title="这套工具台本身" description="改名、复制成新的一套，或者整套删掉。复制会连同阶段开关与规则一起带走，数据可选。">
+        <div class="grid gap-3">
+          <div class="grid gap-3 sm:grid-cols-[1.4fr_auto] sm:items-end">
+            <Label label="工作台名称"><Input v-model="wsName" placeholder="例如：职场干货号" /></Label>
+            <Button :disabled="!wsName.trim() || wsName === workspace?.name || renaming" @click="renameWorkspace">
+              {{ renaming ? '保存中…' : '改名' }}
+            </Button>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+            <Button size="sm" :disabled="duplicating" @click="duplicateWorkspace(false)">
+              {{ duplicating ? '复制中…' : '复制这套工具台' }}
+            </Button>
+            <Button size="sm" :disabled="duplicating" @click="duplicateWorkspace(true)">连同素材一起复制</Button>
+            <span class="text-[11px] text-muted-foreground">复制出来的是一套独立工具台，规则一样、数据各自一份。</span>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+            <p class="max-w-[42ch] text-[11.5px] leading-relaxed text-muted-foreground">
+              删除会连同这套工具台的素材、稿件、封面、任务与规则一起清掉，且不可恢复。至少保留一套。
+            </p>
+            <Button size="sm" variant="destructive" :disabled="deleting || workspaces.length <= 1" @click="deleteOpen = true">
+              {{ workspaces.length <= 1 ? '只剩这一套，不能删' : '删除这套工具台' }}
+            </Button>
+          </div>
+        </div>
+      </Panel>
+
       <Panel title="运营档案" description="保存后，当前工作台成员可在选题和写稿时使用这些信息。">
         <div class="grid gap-3">
           <Label label="档案范围"><Select model-value="workspace"><option value="workspace">工作台通用</option></Select></Label>
@@ -114,7 +144,8 @@
 
     <template v-else-if="tab === 'members'">
       <Panel title="空间成员" description="新用户须先凭邀请码注册，再由拥有者按邮箱加入本空间；下面只显示本空间成员。">
-        <div class="grid gap-2">
+        <SkeletonRows v-if="showMembersSkeleton" :count="3" />
+        <div v-else class="grid gap-2">
           <div v-for="m in members" :key="m.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-2.5">
             <div class="min-w-0">
               <strong class="block truncate text-[13px]">{{ m.name }}</strong>
@@ -145,13 +176,31 @@
       <Panel title="账号与邀请码" description="邀请码管理仅平台管理员可用。">
         <p class="text-[12.5px] text-muted">当前账号不是平台管理员，邀请码由平台管理员发放。</p>
       </Panel>
-      <Panel title="创建另一个空间" description="不同空间的素材、稿件、任务和模型连接分别管理。">
-        <form class="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end" @submit.prevent="createWorkspace">
-          <Label label="空间名称"><Input v-model="newWorkspaceName" maxlength="80" placeholder="例如：AI 副业笔记" /></Label>
-          <Button variant="primary" type="submit" :disabled="!newWorkspaceName.trim()">创建新空间</Button>
-        </form>
+      <Panel title="创建另一个工作台" description="每个工作台是一套独立工具台：阶段开关、采集规则、写作偏好、素材与稿件都分开管理。">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="max-w-[46ch] text-[12px] leading-relaxed text-muted-foreground">
+            建台时先选一个起点模板，六步流水线的规则会按模板预填，之后可以在「阶段与规则」里逐项改。
+          </p>
+          <Button variant="primary" @click="createOpen = true">＋ 新建工作台</Button>
+        </div>
       </Panel>
+      <WorkspaceCreateDialog v-model="createOpen" @created="onWorkspaceCreated" />
     </template>
+
+    <Dialog v-model="deleteOpen" title="删除这套工具台" :description="`「${workspace?.name ?? ''}」的素材、稿件、封面、任务与规则会一起删除，不可恢复。`">
+      <div class="grid gap-3">
+        <p class="text-[12.5px] leading-relaxed text-muted-foreground">
+          确认无误请输入工作台名称「{{ workspace?.name }}」，删除后当前会切回列表里的第一套。
+        </p>
+        <Label label="输入名称确认"><Input v-model="deleteConfirm" :placeholder="workspace?.name" /></Label>
+      </div>
+      <template #footer>
+        <Button variant="ghost" @click="deleteOpen = false">取消</Button>
+        <Button variant="destructive" :disabled="deleteConfirm !== workspace?.name || deleting" @click="deleteWorkspace">
+          {{ deleting ? '删除中…' : '确认删除' }}
+        </Button>
+      </template>
+    </Dialog>
   </div>
 </template>
 
@@ -161,10 +210,12 @@ import { cn } from '~/lib/utils';
 
 const api = useApi();
 const workspace = useWorkspace();
+const workspaces = useWorkspaces();
 const route = useRoute();
 
-const tab = ref(String(route.query.tab ?? 'basic'));
+const tab = ref(String(route.query.tab ?? 'rules'));
 const tabs = [
+  { key: 'rules', label: '阶段与规则' },
   { key: 'basic', label: '基本设置' },
   { key: 'services', label: '服务连接' },
   { key: 'members', label: '空间成员' },
@@ -201,6 +252,8 @@ const fields = questions.map((q) => ({ key: q.key, label: q.label }));
 const profile = ref<any>(null);
 const model = ref<any>(null);
 const members = ref<any[]>([]);
+const membersLoading = ref(false);
+const showMembersSkeleton = useDeferredLoading(membersLoading);
 const editorial = ref<Record<string, string>>({ positioning: '', conversion: '', audience: '', goals: '', voice: '', cta: '', limits: '' });
 const answers = ref<Record<string, string>>({ account: '' });
 const track = ref('');
@@ -209,7 +262,68 @@ const saving = ref(false);
 const savingEditorial = ref(false);
 const savedHint = ref('');
 const newMember = ref({ email: '', role: 'editor' });
-const newWorkspaceName = ref('');
+const createOpen = ref(false);
+const wsName = ref('');
+const renaming = ref(false);
+const duplicating = ref(false);
+const deleting = ref(false);
+const deleteOpen = ref(false);
+const deleteConfirm = ref('');
+
+const renameWorkspace = async () => {
+  const id = workspace.value?.id;
+  const name = wsName.value.trim();
+  if (!id || !name) return;
+  renaming.value = true;
+  try {
+    await api.put(`/workspaces/${id}/profile`, { track: track.value, theme: theme.value, name });
+    workspace.value = { ...(workspace.value ?? {}), name };
+    workspaces.value = workspaces.value.map((w: any) => (w.id === id ? { ...w, name } : w));
+    notify(`已改名为「${name}」`);
+  } catch (e: any) {
+    notify(e.message ?? '改名失败');
+  } finally {
+    renaming.value = false;
+  }
+};
+
+const duplicateWorkspace = async (withData: boolean) => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  duplicating.value = true;
+  try {
+    const ws = await api.post<any>(`/workspaces/${id}/duplicate`, { with_data: withData });
+    workspaces.value = [ws, ...workspaces.value];
+    notify(`已复制出「${ws.name}」，规则一样，数据各自一份`);
+    await switchWorkspace(ws.id, { silent: true });
+    wsName.value = ws.name;
+    await load();
+  } catch (e: any) {
+    notify(e.message ?? '复制失败');
+  } finally {
+    duplicating.value = false;
+  }
+};
+
+const deleteWorkspace = async () => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  deleting.value = true;
+  try {
+    await api.del(`/workspaces/${id}`);
+    deleteOpen.value = false;
+    deleteConfirm.value = '';
+    const rest = workspaces.value.filter((w: any) => w.id !== id);
+    workspaces.value = rest;
+    if (rest.length) await switchWorkspace(rest[0].id, { silent: true });
+    notify('这套工具台已删除');
+    await load();
+  } catch (e: any) {
+    notify(e.message ?? '删除失败');
+  } finally {
+    deleting.value = false;
+  }
+};
 
 const previewTheme = (key: string) => {
   theme.value = key;
@@ -221,13 +335,19 @@ const load = async () => {
   const ws = await ensureWorkspace();
   const id = ws?.id;
   if (!id) return;
-  try { profile.value = await api.get(`/workspaces/${id}/profile`); track.value = profile.value?.track ?? 'AI自媒体'; theme.value = profile.value?.theme ?? 'plum'; } catch { /* noop */ }
-  try { model.value = await api.get(`/workspaces/${id}/model`); } catch { /* noop */ }
-  try { members.value = await api.get(`/workspaces/${id}/members`); } catch { members.value = []; }
+  wsName.value = ws?.name ?? '';
+  membersLoading.value = true;
   try {
-    const ed = await api.get(`/workspaces/${id}/editorial-profile`);
-    editorial.value = { ...editorial.value, ...(ed?.fields ?? {}) };
-  } catch { /* noop */ }
+    try { profile.value = await api.get(`/workspaces/${id}/profile`); track.value = profile.value?.track ?? 'AI自媒体'; theme.value = profile.value?.theme ?? 'plum'; } catch { /* noop */ }
+    try { model.value = await api.get(`/workspaces/${id}/model`); } catch { /* noop */ }
+    try { members.value = await api.get(`/workspaces/${id}/members`); } catch { members.value = []; }
+    try {
+      const ed = await api.get(`/workspaces/${id}/editorial-profile`);
+      editorial.value = { ...editorial.value, ...(ed?.fields ?? {}) };
+    } catch { /* noop */ }
+  } finally {
+    membersLoading.value = false;
+  }
 };
 
 const saveProfile = async () => {
@@ -301,16 +421,13 @@ const addMember = async () => {
   }
 };
 
-const createWorkspace = async () => {
-  try {
-    const ws = await api.post('/workspaces', { name: newWorkspaceName.value.trim() });
-    workspace.value = ws;
-    newWorkspaceName.value = '';
-    notify(`已创建「${ws.name}」`);
-    await load();
-  } catch (e: any) {
-    notify(e.message ?? '创建失败');
-  }
+const onWorkspaceCreated = async (ws: any) => {
+  if (!ws?.id) return;
+  workspaces.value = [ws, ...workspaces.value.filter((w: any) => w.id !== ws.id)];
+  await switchWorkspace(ws.id, { silent: true });
+  tab.value = 'rules';
+  notify(`已创建「${ws.name}」，规则已按模板预填`);
+  await load();
 };
 
 watch(() => workspace.value?.id, load);

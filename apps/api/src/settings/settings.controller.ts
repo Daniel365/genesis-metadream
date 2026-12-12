@@ -112,8 +112,8 @@ export class SettingsController {
   }
 
   @Delete('invites/:iid')
-  revoke(@Param('iid') iid: string) {
-    this.db.run('UPDATE invites SET revoked=1 WHERE id=?', iid);
+  revoke(@Param('id') id: string, @Param('iid') iid: string) {
+    this.db.run('UPDATE invites SET revoked=1 WHERE id=? AND workspace_id=?', iid, id);
     return { ok: true };
   }
 

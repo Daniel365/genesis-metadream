@@ -51,7 +51,7 @@ export class CoverService {
 
   start(workspaceId: string, body: any) {
     const q = this.quoteFor();
-    this.billing.charge('video_cover', '视频封面生图', q.credits);
+    this.billing.charge('video_cover', '视频封面生图', q.credits, '', workspaceId);
     const id = uid();
     const job = this.jobs.enqueue({
       workspaceId,

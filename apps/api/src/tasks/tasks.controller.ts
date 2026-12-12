@@ -9,8 +9,8 @@ export class TasksController {
   list(@Param('id') id: string, @Query('type') type?: string) { return this.svc.list(id, type); }
 
   @Get(':jid')
-  detail(@Param('jid') jid: string) { return this.svc.detail(jid); }
+  detail(@Param('id') id: string, @Param('jid') jid: string) { return this.svc.detail(jid, id); }
 
   @Post(':jid/cancel')
-  cancel(@Param('jid') jid: string) { return this.svc.cancel(jid); }
+  cancel(@Param('id') id: string, @Param('jid') jid: string) { return this.svc.cancel(jid, id); }
 }

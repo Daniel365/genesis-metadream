@@ -1,6 +1,6 @@
 # 元造梦媒 · AI 自媒体内容工作室 —— 产品需求文档（PRD）
 
-> 历史参考站点：`https://gxai.sscps.cn/workbench#referral`；本产品品牌为「元造梦媒 / MetaDream Media」
+> 历史参考站点：`https://gxai.sscps.cn/workbench#referral`；本产品品牌为「元造梦媒 MetaDream」
 > 本文档基于对线上站点的实际浏览器巡检（11 个路由、DOM 结构、接口响应、设计令牌）整理，用于一比一复刻实现。
 > 复刻技术栈：NestJS（后端）+ Nuxt（前端）。
 

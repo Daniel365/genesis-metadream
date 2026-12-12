@@ -6,7 +6,12 @@ import { randomBytes } from 'node:crypto';
 export class AuthService {
   constructor(private readonly db: StorageService) {}
 
-  me(sid?: string) {
+  /**
+   * 当前登录态。preferredWs 来自 ?ws= 或 cookie wsid，
+   * 只有确实属于该用户时才采用，否则回落到最早创建的工作台。
+   * 这样刷新页面不会把用户从自己新建的工作台踢回内置台。
+   */
+  me(sid?: string, preferredWs?: string) {
     const userId = sid ? this.sessionUser(sid) : DEMO_USER_ID;
     if (!userId) throw new UnauthorizedException('未登录');
     const user = this.db.get(
@@ -14,13 +19,28 @@ export class AuthService {
       userId,
     );
     if (!user) throw new UnauthorizedException('用户不存在');
-    const ws = this.db.get(
-      'SELECT w.id,w.name,m.role FROM workspaces w JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY w.created_at LIMIT 1',
+    const pick = (id?: string) =>
+      id
+        ? this.db.get(
+            'SELECT w.id,w.name,w.theme,m.role FROM workspaces w JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? AND w.id=?',
+            userId,
+            id,
+          )
+        : undefined;
+    const ws =
+      pick(preferredWs) ??
+      this.db.get(
+        'SELECT w.id,w.name,w.theme,m.role FROM workspaces w JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY w.created_at LIMIT 1',
+        userId,
+      );
+    const list = this.db.all(
+      'SELECT w.id,w.name,w.theme,m.role FROM workspaces w JOIN members m ON m.workspace_id=w.id WHERE m.user_id=? ORDER BY w.created_at',
       userId,
     );
     return {
       user,
-      workspace: ws ?? { id: DEMO_WORKSPACE_ID, name: 'AI自媒体工作台', role: 'owner' },
+      workspace: ws ?? { id: DEMO_WORKSPACE_ID, name: 'AI自媒体工作台', role: 'owner', theme: 'plum' },
+      workspaces: list,
       csrf_token: this.csrfFor(userId),
     };
   }
