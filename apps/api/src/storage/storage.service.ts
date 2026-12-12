@@ -1,0 +1,470 @@
+import { Injectable, OnModuleDestroy, OnModuleInit, Logger } from '@nestjs/common';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+const SCHEMA = `
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT,
+  name TEXT,
+  wechat_openid TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  track TEXT,
+  theme TEXT,
+  owner_id TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS members (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  user_id TEXT,
+  role TEXT
+);
+
+CREATE TABLE IF NOT EXISTS profiles (
+  workspace_id TEXT PRIMARY KEY,
+  configured INTEGER DEFAULT 0,
+  days INTEGER DEFAULT 7,
+  exclude TEXT DEFAULT '[]',
+  keywords TEXT DEFAULT '[]',
+  minimum INTEGER DEFAULT 1000,
+  requirements TEXT DEFAULT '',
+  theme TEXT DEFAULT 'plum',
+  track TEXT DEFAULT 'AI自媒体',
+  x_accounts TEXT DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS editorial_profiles (
+  workspace_id TEXT PRIMARY KEY,
+  account_id TEXT DEFAULT '',
+  revision TEXT DEFAULT '',
+  positioning TEXT DEFAULT '',
+  conversion TEXT DEFAULT '',
+  audience TEXT DEFAULT '',
+  goals TEXT DEFAULT '',
+  voice TEXT DEFAULT '',
+  cta TEXT DEFAULT '',
+  limits TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS balances (
+  user_id TEXT PRIMARY KEY,
+  credits INTEGER DEFAULT 0,
+  member_sku TEXT,
+  member_expires_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ledger (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  workspace_id TEXT,
+  kind TEXT,
+  reference TEXT,
+  label TEXT,
+  delta INTEGER,
+  balance_after INTEGER,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS products (
+  sku TEXT PRIMARY KEY,
+  kind TEXT,
+  label TEXT,
+  amount_fen INTEGER,
+  credits INTEGER,
+  days INTEGER,
+  enabled INTEGER DEFAULT 1,
+  sort_order INTEGER DEFAULT 0,
+  badge TEXT DEFAULT '',
+  highlight INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  sku TEXT,
+  amount_fen INTEGER,
+  credits INTEGER,
+  status TEXT,
+  created_at TEXT,
+  paid_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS referral_codes (
+  code TEXT PRIMARY KEY,
+  user_id TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS referrals (
+  id TEXT PRIMARY KEY,
+  inviter_id TEXT,
+  invitee_id TEXT,
+  bound_at TEXT,
+  first_paid_at TEXT,
+  expires_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS commissions (
+  id TEXT PRIMARY KEY,
+  referral_id TEXT,
+  order_id TEXT,
+  inviter_id TEXT,
+  amount_fen INTEGER,
+  rate REAL,
+  status TEXT,
+  frozen_until TEXT,
+  settled_at TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sources (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  platform TEXT,
+  title TEXT,
+  author TEXT,
+  url TEXT,
+  kind TEXT,
+  fans INTEGER DEFAULT 0,
+  likes INTEGER DEFAULT 0,
+  published_at TEXT,
+  fulltext TEXT,
+  saved INTEGER DEFAULT 0,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS contents (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  title TEXT,
+  body TEXT,
+  mode TEXT,
+  status TEXT,
+  revision TEXT,
+  parent_id TEXT,
+  source_id TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  user_id TEXT,
+  type TEXT,
+  status TEXT,
+  credits INTEGER DEFAULT 0,
+  refunded INTEGER DEFAULT 0,
+  error TEXT,
+  payload TEXT,
+  result TEXT,
+  created_at TEXT,
+  finished_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS review_accounts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  platform TEXT,
+  handle TEXT,
+  followers INTEGER DEFAULT 0,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS review_posts (
+  id TEXT PRIMARY KEY,
+  account_id TEXT,
+  workspace_id TEXT,
+  title TEXT,
+  plays INTEGER DEFAULT 0,
+  likes INTEGER DEFAULT 0,
+  saves INTEGER DEFAULT 0,
+  comments INTEGER DEFAULT 0,
+  fans_delta INTEGER DEFAULT 0,
+  dm INTEGER DEFAULT 0,
+  published_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cover_projects (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  payload TEXT,
+  images TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS repurpose_outputs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  content_id TEXT,
+  revision_id TEXT,
+  format TEXT,
+  title TEXT,
+  body TEXT,
+  images TEXT,
+  theme TEXT,
+  article_type TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS announcements (
+  id TEXT PRIMARY KEY,
+  title TEXT,
+  body TEXT,
+  level TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS invites (
+  id TEXT PRIMARY KEY,
+  label TEXT,
+  email TEXT,
+  max_uses INTEGER,
+  used INTEGER DEFAULT 0,
+  expires_days INTEGER,
+  revoked INTEGER DEFAULT 0,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ip_materials (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  title TEXT,
+  content TEXT,
+  filename TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS video_intel (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  aweme_id TEXT,
+  source TEXT,
+  account_id TEXT,
+  account_name TEXT,
+  keyword TEXT,
+  category TEXT,
+  url TEXT,
+  cover_url TEXT,
+  video_url TEXT,
+  title TEXT,
+  author_nickname TEXT,
+  author_unique_id TEXT,
+  author_sec_uid TEXT,
+  author_avatar_url TEXT,
+  author_followers INTEGER DEFAULT 0,
+  plays INTEGER DEFAULT 0,
+  likes INTEGER DEFAULT 0,
+  comments INTEGER DEFAULT 0,
+  shares INTEGER DEFAULT 0,
+  collects INTEGER DEFAULT 0,
+  duration INTEGER,
+  hashtags TEXT DEFAULT '[]',
+  status TEXT DEFAULT 'new',
+  summary TEXT,
+  breakdown TEXT,
+  fetched_at TEXT,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_video_intel_ws ON video_intel(workspace_id, source);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_video_intel_aweme ON video_intel(workspace_id, aweme_id);
+
+CREATE TABLE IF NOT EXISTS video_intel_keywords (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  keyword TEXT,
+  category TEXT,
+  enabled INTEGER DEFAULT 1,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS video_intel_accounts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  name TEXT,
+  url TEXT,
+  external_uid TEXT,
+  followers INTEGER DEFAULT 0,
+  note TEXT,
+  last_fetched_at TEXT,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS video_intel_jobs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  status TEXT,
+  source TEXT,
+  result TEXT,
+  error TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+`;
+
+const uid = () => randomUUID().replace(/-/g, '');
+const now = () => new Date().toISOString();
+
+export const DEMO_USER_ID = 'u_demo_wechat';
+export const DEMO_WORKSPACE_ID = 'f4a0b135053e435cbc28156140a8c8a2';
+
+@Injectable()
+export class StorageService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(StorageService.name);
+  db: DatabaseSync;
+
+  onModuleInit() {
+    const file = process.env.DATABASE_PATH
+      ? path.resolve(process.env.DATABASE_PATH)
+      : path.resolve(__dirname, '../../data/app.db');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    this.db = new DatabaseSync(file);
+    this.db.exec(SCHEMA);
+    this.seed();
+    this.logger.log(`sqlite ready: ${file}`);
+  }
+
+  onModuleDestroy() {
+    try {
+      this.db?.close();
+    } catch {
+      /* noop */
+    }
+  }
+
+  all<T = any>(sql: string, ...params: any[]): T[] {
+    return this.db.prepare(sql).all(...params) as T[];
+  }
+
+  get<T = any>(sql: string, ...params: any[]): T | undefined {
+    return this.db.prepare(sql).get(...params) as T | undefined;
+  }
+
+  run(sql: string, ...params: any[]) {
+    return this.db.prepare(sql).run(...params);
+  }
+
+  tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  private seed() {
+    const user = this.get('SELECT id FROM users WHERE id = ?', DEMO_USER_ID);
+    if (user) return;
+
+    this.run(
+      'INSERT INTO users (id,email,name,wechat_openid,created_at) VALUES (?,?,?,?,?)',
+      DEMO_USER_ID,
+      'wechat.9a91519807bb2a5e6174bf6164d5e1f2@wechat.invalid',
+      '微信用户',
+      'o_demo',
+      now(),
+    );
+
+    this.run(
+      'INSERT INTO workspaces (id,name,track,theme,owner_id,created_at) VALUES (?,?,?,?,?,?)',
+      DEMO_WORKSPACE_ID,
+      'AI自媒体工作台',
+      'AI自媒体',
+      'plum',
+      DEMO_USER_ID,
+      now(),
+    );
+    this.run(
+      'INSERT INTO members (id,workspace_id,user_id,role) VALUES (?,?,?,?)',
+      uid(),
+      DEMO_WORKSPACE_ID,
+      DEMO_USER_ID,
+      'owner',
+    );
+    this.run(`INSERT INTO profiles (workspace_id) VALUES (?)`, DEMO_WORKSPACE_ID);
+    this.run(`INSERT INTO editorial_profiles (workspace_id) VALUES (?)`, DEMO_WORKSPACE_ID);
+
+    this.run(
+      'INSERT INTO balances (user_id,credits,member_sku,member_expires_at) VALUES (?,?,?,?)',
+      DEMO_USER_ID,
+      300,
+      null,
+      null,
+    );
+
+    const products: [string, string, string, number, number, number, string, number][] = [
+      ['creator', 'membership', '日常创作会员', 8900, 1100, 30, '', 10],
+      ['team', 'membership', '高频创作会员', 13900, 1800, 30, '本周首选 · 常用', 11],
+      ['credits100', 'credits', '体验充值', 1000, 100, 0, '新手体验', 20],
+      ['credits500', 'credits', '创作充值', 4500, 500, 0, '加赠 50 积分', 21],
+      ['credits1200', 'credits', '常用充值', 9900, 1200, 0, '加赠 210 积分 · 最划算', 22],
+    ];
+    for (const [sku, kind, label, amount, credits, days, badge, order] of products) {
+      this.run(
+        'INSERT INTO products (sku,kind,label,amount_fen,credits,days,enabled,sort_order,badge,highlight) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        sku,
+        kind,
+        label,
+        amount,
+        credits,
+        days,
+        1,
+        order,
+        badge,
+        sku === 'team' ? 1 : 0,
+      );
+    }
+
+    this.run(
+      'INSERT INTO ledger (id,user_id,workspace_id,kind,reference,label,delta,balance_after,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      uid(),
+      DEMO_USER_ID,
+      DEMO_WORKSPACE_ID,
+      'invite_bonus',
+      'welcome',
+      '学员福利邀请码赠送（300 积分）',
+      300,
+      300,
+      now(),
+    );
+
+    this.run(
+      'INSERT INTO referral_codes (code,user_id,created_at) VALUES (?,?,?)',
+      'ctN9CPzLU_Nz',
+      DEMO_USER_ID,
+      now(),
+    );
+
+    this.run(
+      'INSERT INTO announcements (id,title,body,level,created_at) VALUES (?,?,?,?,?)',
+      uid(),
+      '元造梦媒 1.4 上线：一稿多吃支持 1～12 张图卡',
+      '小红书图文现在可在确认后继续补生成剩余图卡；失败或中断会按实际消耗退分。',
+      'info',
+      now(),
+    );
+    this.run(
+      'INSERT INTO announcements (id,title,body,level,created_at) VALUES (?,?,?,?,?)',
+      uid(),
+      '复盘同步助手已更新',
+      '新版插件支持抖音 / 小红书后台一键同步，保留 Excel 手动导入。',
+      'info',
+      now(),
+    );
+  }
+}

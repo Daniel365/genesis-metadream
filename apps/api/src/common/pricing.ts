@@ -1,0 +1,140 @@
+export const PRICES = {
+  rewrite: 4,
+  original: 4,
+  continuation: 4,
+  rewrite_variants: 12,
+  topic_daily: 10,
+  collection: 2,
+  analysis: 5,
+  knowledge_analysis: 2,
+  transcription: 5,
+  image: 4,
+  video_cover: 4,
+  deep_article: 4,
+  ai_review: 8,
+} as const;
+
+export type PriceKey = keyof typeof PRICES;
+
+export const MEMBER_PRICE = 2;
+
+export const clamp = (v: number, min: number, max: number) =>
+  Math.max(min, Math.min(max, v));
+
+export interface QuoteLine {
+  label: string;
+  credits: number;
+}
+
+export interface Quote {
+  kind: string;
+  credits: number;
+  breakdown: QuoteLine[];
+}
+
+/**
+ * 统一计价。member 为 true 时写稿类按会员价 2 积分/篇。
+ * 与线上「透明计费」一致：长文 = 正文 + 实际配图张数 × 4。
+ */
+export function quote(
+  kind: string,
+  params: Record<string, any> = {},
+  member = false,
+): Quote {
+  const num = (v: any, d = 0) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : d;
+  };
+  switch (kind) {
+    case 'rewrite':
+    case 'original':
+    case 'continuation':
+    case 'writing': {
+      const credits = member ? MEMBER_PRICE : PRICES.rewrite;
+      return {
+        kind: 'writing',
+        credits,
+        breakdown: [{ label: member ? '会员写稿' : '单篇写稿', credits }],
+      };
+    }
+    case 'rewrite_variants':
+      return {
+        kind,
+        credits: PRICES.rewrite_variants,
+        breakdown: [{ label: '三版口播', credits: PRICES.rewrite_variants }],
+      };
+    case 'deep_article': {
+      const body = member ? MEMBER_PRICE : PRICES.deep_article;
+      const images = clamp(num(params.images), 0, 6);
+      const imgCredits = images * PRICES.image;
+      return {
+        kind,
+        credits: body + imgCredits,
+        breakdown: [
+          { label: '长文正文', credits: body },
+          { label: `动态配图 × ${images}`, credits: imgCredits },
+        ],
+      };
+    }
+    case 'transcription': {
+      const seconds = num(params.seconds);
+      const blocks = Math.max(1, Math.ceil(seconds / 300));
+      return {
+        kind,
+        credits: blocks * PRICES.transcription,
+        breakdown: [
+          { label: `转写 ${blocks} × 5 分钟`, credits: blocks * PRICES.transcription },
+        ],
+      };
+    }
+    case 'knowledge_analysis': {
+      const count = num(params.count);
+      const credits = clamp(count * PRICES.knowledge_analysis, 5, 60);
+      return {
+        kind,
+        credits,
+        breakdown: [{ label: `知识库分析 × ${count} 条`, credits }],
+      };
+    }
+    case 'collection': {
+      const kw = Math.max(1, num(params.keywords, 1));
+      const pf = Math.max(1, num(params.platforms, 1));
+      const credits = kw * pf * PRICES.collection;
+      return {
+        kind,
+        credits,
+        breakdown: [{ label: `采集 ${kw} 词 × ${pf} 平台`, credits }],
+      };
+    }
+    case 'video_cover':
+      return {
+        kind,
+        credits: PRICES.video_cover,
+        breakdown: [{ label: '封面生图 × 1', credits: PRICES.video_cover }],
+      };
+    case 'ai_review':
+      return {
+        kind,
+        credits: PRICES.ai_review,
+        breakdown: [{ label: 'AI 复盘诊断', credits: PRICES.ai_review }],
+      };
+    case 'topic_daily':
+      return { kind, credits: 0, breakdown: [{ label: '每日选题推荐', credits: 0 }] };
+    case 'analysis':
+      return {
+        kind,
+        credits: PRICES.analysis,
+        breakdown: [{ label: '爆款拆解', credits: PRICES.analysis }],
+      };
+    default:
+      return { kind, credits: 0, breakdown: [] };
+  }
+}
+
+export function isMember(member: { sku?: string; expires_at?: string } | null): boolean {
+  if (!member || !member.sku) return false;
+  if (!member.expires_at) return true;
+  return new Date(member.expires_at).getTime() > Date.now();
+}
+
+export const yuan = (fen: number) => (fen / 100).toFixed(2);

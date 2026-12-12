@@ -1,0 +1,467 @@
+<template>
+  <div class="page-stack">
+    <PageHeader title="选题" description="发现热点，每天早 7 点更新的推荐选题、跨平台榜单与素材库。">
+      <template #actions>
+        <Button variant="primary" @click="tab = 'import'"><Plus class="h-4 w-4" />导入素材</Button>
+      </template>
+    </PageHeader>
+
+    <p class="font-mono text-[10.5px] uppercase tracking-wider text-muted"><span class="text-accent">SOURCE</span> · 选题来源</p>
+    <div class="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+      <button
+        v-for="t in tabs"
+        :key="t.key"
+        type="button"
+        :aria-pressed="tab === t.key"
+        :class="cn('grid gap-0.5 rounded-[13px] border px-3.5 py-3 text-left transition-colors', tab === t.key ? 'border-accent bg-selected' : 'border-border bg-paper hover:border-accent/50')"
+        @click="tab = t.key"
+      >
+        <strong class="text-[13.5px] font-semibold">{{ t.label }}</strong>
+        <small class="text-[11px] leading-snug text-muted">{{ t.hint }}</small>
+      </button>
+    </div>
+
+    <div v-if="tab === 'radar'" class="flex flex-wrap gap-1.5 border-b border-border pb-2">
+      <button v-for="v in views" :key="v.key" type="button" :class="cn('rounded-full px-3 py-1 text-[12.5px] transition-colors', view === v.key ? 'bg-accent text-on' : 'text-muted hover:bg-selected')" @click="view = v.key">{{ v.label }}</button>
+    </div>
+
+    <!-- 选题雷达 -->
+    <template v-if="tab === 'radar' && view === 'board'">
+      <Panel title="选题雷达" description="跨平台选题雷达：按关键词与规则采集后，在这里排序、筛选并加入选题篮。">
+        <template #actions>
+          <Button size="sm" :disabled="busy" @click="refresh">刷新</Button>
+          <Button size="sm" variant="primary" :disabled="busy" @click="collect">按规则采集</Button>
+        </template>
+
+        <div class="scrollbar-none -mx-1 mb-3 flex gap-1.5 overflow-x-auto px-1 pb-1">
+          <button
+            v-for="p in platforms"
+            :key="p.key"
+            type="button"
+            :aria-pressed="platform === p.key"
+            :class="cn('shrink-0 rounded-full border px-3 py-1 text-[12px] transition-colors', platform === p.key ? 'border-accent bg-accent text-on' : 'border-border text-muted hover:text-ink')"
+            @click="platform = p.key"
+          >
+            {{ p.label }}<span v-if="p.key !== 'all' && p.key !== 'saved'" class="ml-1 opacity-70">{{ countByPlatform(p.key) }}</span>
+          </button>
+        </div>
+
+        <div class="mb-3 grid gap-2 rounded-[12px] bg-selected/50 px-3.5 py-3 sm:flex sm:items-center sm:justify-between">
+          <span class="text-[12px] text-muted">平台采集自动同步 · <b class="text-ink">{{ collectQuote?.credits ?? 0 }} 积分</b></span>
+          <div class="flex flex-wrap gap-2">
+            <Button size="sm" @click="ruleOpen = !ruleOpen">关键词与规则</Button>
+            <Button size="sm" @click="notify('选题角度：AI 工具、个人成长、职场效率')">选题角度</Button>
+            <Button size="sm" variant="primary" :disabled="busy" @click="collect">按规则采集</Button>
+          </div>
+        </div>
+
+        <div v-if="ruleOpen" class="mb-3 grid gap-3 rounded-[12px] border border-border p-3.5 sm:grid-cols-[2fr_1fr]">
+          <Label label="关键词"><Input v-model="keywords" placeholder="用逗号分隔，例如：AI 写作, 自媒体" /></Label>
+          <Label label="每平台条数"><Input v-model.number="limit" type="number" min="1" max="50" /></Label>
+        </div>
+
+        <p class="mb-3 text-[11.5px] text-muted">低粉爆款：粉丝 ≤ 1 万、点赞 ≥ 1000，且点赞数不低于粉丝数的作品。</p>
+
+        <div class="grid gap-4 lg:grid-cols-[190px_minmax(0,1fr)]">
+          <aside class="grid content-start gap-3">
+            <div v-for="group in filterGroups" :key="group.title" class="grid gap-1">
+              <h3 class="font-mono text-[10.5px] uppercase tracking-wider text-muted">{{ group.title }}</h3>
+              <label v-for="opt in group.options" :key="opt" class="flex cursor-pointer items-center gap-1.5 text-[12.5px] text-ink/85">
+                <input v-model="group.model.value" type="radio" :value="opt" class="accent-[var(--accent)]" />{{ opt }}
+              </label>
+            </div>
+            <Button size="sm" @click="resetFilters">重置筛选</Button>
+          </aside>
+
+          <div class="min-w-0">
+            <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[12px] text-muted">共 {{ filtered.length }} 条</span>
+              <label class="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] text-muted">排序
+                <Select v-model="sort" class="h-8 w-28 text-[12px]">
+                  <option value="heat">互动热度</option>
+                  <option value="ratio">赞粉比</option>
+                  <option value="new">最新发布</option>
+                </Select>
+              </label>
+            </div>
+
+            <div v-if="filtered.length" class="grid gap-2.5 sm:grid-cols-2">
+              <article v-for="item in filtered" :key="item.id" class="grid gap-2 rounded-[12px] border border-border bg-paper p-3.5">
+                <div class="flex items-center justify-between gap-2 text-[11px] text-muted">
+                  <span>{{ platformLabel(item.platform) }}</span>
+                  <Badge v-if="item.kind === 'hot'" tone="danger">热点</Badge>
+                  <Badge v-else-if="item.low_fans" tone="success">低粉爆款</Badge>
+                </div>
+                <h3 class="text-[13.5px] font-semibold leading-snug">{{ item.title }}</h3>
+                <p class="text-[11px] text-muted">{{ item.author }} · 粉丝 {{ item.fans }} · 点赞 {{ item.likes }} · {{ item.hours }} 小时前</p>
+                <div class="mt-auto flex gap-1.5">
+                  <Button size="sm" variant="primary" @click="navigateTo(`/writing?source=${item.id}`)">用它写稿</Button>
+                  <Button size="sm" @click="toggleSave(item)">{{ item.saved ? '已收藏' : '收藏' }}</Button>
+                </div>
+              </article>
+            </div>
+            <Empty v-else mark="题" title="暂时没有符合筛选的选题" description="调整筛选条件，或按规则采集一批新的选题。" />
+          </div>
+        </div>
+      </Panel>
+    </template>
+
+    <!-- 今日选题推荐 -->
+    <template v-else-if="tab === 'radar' && view === 'topics'">
+      <Panel title="今日选题推荐" description="每天早 7 点更新，按本工作台的赛道与运营档案推荐。">
+        <template #actions>
+          <Button variant="primary" :disabled="topicBusy" @click="refreshTopics">{{ topicBusy ? '生成中…' : `生成今日选题 · ${topicQuote?.credits ?? 0} 积分` }}</Button>
+        </template>
+        <ol v-if="topics.length" class="grid gap-2.5">
+          <li v-for="(t, i) in topics" :key="t.id" class="grid gap-1.5 rounded-[12px] border border-border p-3.5">
+            <strong class="text-[13.5px] font-semibold">{{ i + 1 }}. {{ t.title }}</strong>
+            <p class="text-[11.5px] leading-relaxed text-muted">{{ t.reason }}</p>
+            <Button size="sm" class="w-fit" @click="navigateTo(`/writing?topic=${encodeURIComponent(t.title)}`)">按此选题写稿</Button>
+          </li>
+        </ol>
+        <Empty v-else mark="荐" title="今天还没有推荐选题" description="点击右上角生成今日选题，或先补齐运营档案以获得更贴合的推荐。" />
+      </Panel>
+    </template>
+
+    <!-- 素材库 -->
+    <template v-else-if="tab === 'library'">
+      <Panel title="素材库" :description="`已入库 ${items.length} 份素材，收藏 ${items.filter((i) => i.saved).length} 份。`">
+        <div v-if="items.length" class="grid gap-1.5">
+          <div v-for="item in items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2">
+            <div class="min-w-0">
+              <strong class="block truncate text-[13px]">{{ item.title }}</strong>
+              <small class="text-[11px] text-muted">{{ platformLabel(item.platform) }} · {{ item.author }} · 点赞 {{ item.likes }}</small>
+            </div>
+            <div class="flex gap-1.5">
+              <Button size="sm" @click="navigateTo(`/writing?source=${item.id}`)">写稿</Button>
+              <Button size="sm" @click="toggleSave(item)">{{ item.saved ? '取消收藏' : '收藏' }}</Button>
+            </div>
+          </div>
+        </div>
+        <Empty v-else mark="材" title="素材库还是空的" description="去选题雷达按规则采集，或粘贴作品链接导入。" />
+      </Panel>
+    </template>
+
+    <!-- 导入素材 -->
+    <template v-else-if="tab === 'import'">
+      <Panel title="导入素材" description="粘贴单条或多条作品链接，平台会自动提取标题、作者与全文。">
+        <form class="grid gap-3" @submit.prevent="importSources">
+          <Label label="作品链接（每行一条）"><Textarea v-model="importText" rows="6" placeholder="https://www.douyin.com/video/…" /></Label>
+          <div class="flex gap-2">
+            <Button variant="primary" type="submit" :disabled="importing">{{ importing ? '导入中…' : '开始导入' }}</Button>
+            <Button type="button" @click="importText = ''">清空</Button>
+          </div>
+        </form>
+      </Panel>
+    </template>
+
+    <!-- 视频情报 -->
+    <template v-else-if="tab === 'videoIntel'">
+      <Panel title="视频情报" :description="`抖音视频情报 · 采集适配器 ${vi.adapter ?? '—'} · 共 ${viCount} 条。今日热榜、关键词跟踪、对标账号与粘贴链接四种入口。`">
+        <template #actions>
+          <Button size="sm" :disabled="viBusy" @click="loadVideoIntel">刷新</Button>
+        </template>
+
+        <div class="mb-3 flex flex-wrap gap-1.5 border-b border-border pb-2">
+          <button v-for="v in viViews" :key="v.key" type="button" :class="cn('rounded-full px-3 py-1 text-[12.5px] transition-colors', viView === v.key ? 'bg-accent text-on' : 'text-muted hover:bg-selected')" @click="viView = v.key">{{ v.label }}</button>
+        </div>
+
+        <!-- 采集操作区 -->
+        <div class="mb-3 grid gap-2 rounded-[12px] border border-border p-3.5 sm:grid-cols-2">
+          <Label label="抓今日热榜"><div class="flex items-center gap-2"><Input v-model.number="viMax" type="number" min="1" max="50" class="w-20" /><Button size="sm" :disabled="viBusy" @click="viFetch('hot-board', { max_items: viMax })">抓取热榜</Button></div></Label>
+          <Label label="关键词跟踪"><div class="flex items-center gap-2"><Input v-model="viKeywords" placeholder="逗号分隔" class="flex-1" /><Button size="sm" :disabled="viBusy" @click="viFetch('keywords', { keywords: viKeywords.split(/[,，]/).map(s=>s.trim()).filter(Boolean), max_items: viMax })">按词抓取</Button></div></Label>
+          <Label label="对标账号"><div class="flex items-center gap-2"><Select v-model="viAccountId" class="h-8 w-40 text-[12px]"><option value="">全部账号</option><option v-for="a in vi.accounts ?? []" :key="a.id" :value="a.id">{{ a.name }}</option></Select><Button size="sm" :disabled="viBusy" @click="viFetch('accounts', { account_ids: viAccountId ? [viAccountId] : (vi.accounts ?? []).map(a=>a.id), max_items: viMax })">抓账号作品</Button></div></Label>
+          <Label label="粘贴作品链接"><div class="flex items-center gap-2"><Input v-model="viUrl" placeholder="https://www.douyin.com/video/…" class="flex-1" /><Button size="sm" :disabled="viBusy" @click="viFetch('url', { url: viUrl })">解析链接</Button></div></Label>
+        </div>
+        <p v-if="viJob" class="mb-3 text-[11.5px] text-muted">采集任务 {{ viJob }}：<b :class="viJobDone ? 'text-accent' : 'text-muted'">{{ viJobDone ? '已完成' : '进行中…' }}</b></p>
+
+        <!-- 视频卡片列表 -->
+        <div v-if="viList.length" class="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+          <article v-for="v in viList" :key="v.aweme_id ?? v.id" class="grid gap-2 overflow-hidden rounded-[12px] border border-border bg-paper">
+            <div v-if="v.cover_url" class="aspect-video w-full overflow-hidden bg-selected"><img :src="v.cover_url" :alt="v.title" class="h-full w-full object-cover" loading="lazy" /></div>
+            <div class="grid gap-1.5 p-3.5">
+              <div class="flex items-center justify-between gap-2 text-[11px] text-muted"><span>{{ viSourceLabel(v.source) }} · @{{ v.author?.nickname || '未知' }}</span><Badge v-if="v.status === 'new'" tone="danger">新</Badge></div>
+              <h3 class="line-clamp-2 text-[13px] font-semibold leading-snug">{{ v.title }}</h3>
+              <p class="text-[11px] text-muted">点赞 {{ fmtNum(v.stats?.likes) }} · 评论 {{ fmtNum(v.stats?.comments) }} · 粉丝 {{ fmtNum(v.author?.follower_count) }}</p>
+              <div class="mt-auto flex flex-wrap gap-1.5 pt-1">
+                <Button size="sm" @click="viOpenDetail(v)">摘要/拆解</Button>
+                <Button size="sm" variant="primary" @click="viToInspiration(v)">转选题</Button>
+                <a v-if="v.url" :href="v.url" target="_blank" class="inline-flex items-center rounded-[8px] border border-border px-2 py-1 text-[11.5px] hover:border-accent">原视频</a>
+              </div>
+            </div>
+          </article>
+        </div>
+        <Empty v-else mark="情" title="这个分组还没有视频" description="点上方任一采集入口抓一批视频情报。" />
+
+        <!-- 详情抽屉 -->
+        <div v-if="viDetail" class="mt-4 grid gap-2 rounded-[12px] border border-accent bg-selected/40 p-3.5">
+          <div class="flex items-center justify-between"><strong class="text-[13.5px]">{{ viDetail.title }}</strong><button type="button" class="text-[12px] text-muted hover:text-ink" @click="viDetail = null">关闭</button></div>
+          <div class="grid gap-2 sm:grid-cols-2">
+            <div><p class="font-mono text-[10.5px] uppercase tracking-wider text-muted">摘要</p><p class="whitespace-pre-wrap text-[12px] leading-relaxed">{{ viSummary || '点「生成摘要」' }}</p><Button size="sm" class="mt-1" :disabled="viBusy" @click="viGen('summary')">生成摘要</Button></div>
+            <div><p class="font-mono text-[10.5px] uppercase tracking-wider text-muted">结构拆解</p><p class="whitespace-pre-wrap text-[12px] leading-relaxed">{{ viBreakdown || '点「生成拆解」' }}</p><Button size="sm" class="mt-1" :disabled="viBusy" @click="viGen('breakdown')">生成拆解</Button></div>
+          </div>
+        </div>
+      </Panel>
+    </template>
+
+    <!-- 对标账号 -->
+    <template v-else>
+      <Panel title="对标账号" description="按账号追踪新作品与爆款，绑定后新作品会自动进入选题雷达。">
+        <template #actions><Button size="sm" variant="primary" @click="notify('账号绑定需要采集服务连通后启用')">＋ 添加对标账号</Button></template>
+        <Empty mark="账" title="还没有对标的账号" description="添加 3~5 个同赛道账号，系统会每天同步新作品并标出低粉爆款。" />
+      </Panel>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { Plus } from 'lucide-vue-next';
+import { cn } from '~/lib/utils';
+
+const api = useApi();
+const workspace = useWorkspace();
+const route = useRoute();
+
+const tab = ref('radar');
+const view = ref(route.query.view === 'topics' ? 'topics' : 'board');
+const platform = ref('all');
+const typeFilter = ref('全部');
+const sourceFilter = ref('全部');
+const kindFilter = ref('全部');
+const daysFilter = ref('全部');
+const sort = ref('heat');
+const keywords = ref('AI 写作, 自媒体');
+const limit = ref(10);
+const ruleOpen = ref(false);
+const busy = ref(false);
+const topicBusy = ref(false);
+const importing = ref(false);
+const importText = ref('');
+const items = ref<any[]>([]);
+const topics = ref<any[]>([]);
+const collectQuote = ref<any>(null);
+const topicQuote = ref<any>(null);
+
+const tabs = [
+  { key: 'radar', label: '选题雷达', hint: '跨平台热点、低粉爆款与上升趋势' },
+  { key: 'videoIntel', label: '视频情报', hint: '抖音热榜、关键词、对标账号与链接解析' },
+  { key: 'accounts', label: '对标账号', hint: '按账号追踪新作品与爆款' },
+  { key: 'import', label: '导入素材', hint: '粘贴链接，入库为可引用素材' },
+  { key: 'library', label: '素材库', hint: '已入库素材、收藏与提取记录' },
+];
+const viViews = [
+  { key: 'hot', label: '今日热榜' },
+  { key: 'keyword', label: '关键词' },
+  { key: 'account', label: '账号作品' },
+  { key: 'url', label: '链接解析' },
+];
+const vi = ref<any>({});
+const viView = ref('hot');
+const viBusy = ref(false);
+const viMax = ref(10);
+const viKeywords = ref('AI 自动化, 企业工作台');
+const viAccountId = ref('');
+const viUrl = ref('');
+const viJob = ref('');
+const viJobDone = ref(false);
+const viDetail = ref<any>(null);
+const viSummary = ref('');
+const viBreakdown = ref('');
+const viCount = computed(() => {
+  const d = vi.value;
+  return (d?.hot_board?.length ?? 0) + (d?.accounts_videos?.length ?? 0) + (d?.url_videos?.length ?? 0) + Object.values(d?.keyword_groups ?? {}).reduce((n: number, a: any) => n + (Array.isArray(a) ? a.length : 0), 0);
+});
+const viList = computed(() => {
+  const d = vi.value;
+  if (viView.value === 'hot') return d?.hot_board ?? [];
+  if (viView.value === 'keyword') return Object.values(d?.keyword_groups ?? {}).flat();
+  if (viView.value === 'account') return d?.accounts_videos ?? [];
+  return d?.url_videos ?? [];
+});
+const viSourceLabel = (s: string) => ({ hot_board: '热榜', keyword: '关键词', account: '账号', url: '链接' }[s] ?? s ?? '—');
+const fmtNum = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0);
+const views = [
+  { key: 'board', label: '热点与采集结果' },
+  { key: 'topics', label: '今日选题推荐' },
+];
+const platforms = [
+  { key: 'all', label: '全部选题' },
+  { key: 'douyin', label: '抖音' },
+  { key: 'xiaohongshu', label: '小红书' },
+  { key: 'wechat', label: '微信公众号' },
+  { key: 'x', label: 'X' },
+  { key: 'youtube', label: 'YouTube' },
+  { key: 'other', label: '其他来源' },
+  { key: 'saved', label: '我的收藏' },
+];
+
+const filterGroups = [
+  { title: '按选题', model: typeFilter, options: ['全部', '低粉爆款', '上升热点', '今日热搜'] },
+  { title: '内容来源', model: sourceFilter, options: ['全部', '已采榜单', '我的收藏'] },
+  { title: '类型', model: kindFilter, options: ['全部', '视频', '图文'] },
+  { title: '发布时间', model: daysFilter, options: ['全部', '近 24 小时', '近 7 天', '近 30 天'] },
+];
+
+const platformLabel = (k: string) => platforms.find((p) => p.key === k)?.label ?? k;
+const countByPlatform = (k: string) => items.value.filter((i) => i.platform === k).length;
+
+const filtered = computed(() => {
+  let list = [...items.value];
+  if (platform.value === 'saved') list = list.filter((i) => i.saved);
+  else if (platform.value !== 'all') list = list.filter((i) => i.platform === platform.value);
+  if (typeFilter.value === '低粉爆款') list = list.filter((i) => i.low_fans);
+  if (typeFilter.value === '上升热点') list = list.filter((i) => i.kind === 'hot');
+  if (sourceFilter.value === '我的收藏') list = list.filter((i) => i.saved);
+  if (kindFilter.value === '视频') list = list.filter((i) => i.kind !== 'image');
+  if (kindFilter.value === '图文') list = list.filter((i) => i.kind === 'image');
+  if (daysFilter.value === '近 24 小时') list = list.filter((i) => i.hours <= 24);
+  if (daysFilter.value === '近 7 天') list = list.filter((i) => i.hours <= 168);
+  if (daysFilter.value === '近 30 天') list = list.filter((i) => i.hours <= 720);
+  if (sort.value === 'heat') list.sort((a, b) => b.likes + b.comments - (a.likes + a.comments));
+  if (sort.value === 'ratio') list.sort((a, b) => b.likes / Math.max(1, b.fans) - a.likes / Math.max(1, a.fans));
+  if (sort.value === 'new') list.sort((a, b) => a.hours - b.hours);
+  return list;
+});
+
+const resetFilters = () => {
+  platform.value = 'all';
+  typeFilter.value = '全部';
+  sourceFilter.value = '全部';
+  kindFilter.value = '全部';
+  daysFilter.value = '全部';
+};
+
+const load = async () => {
+  const ws = await ensureWorkspace();
+  const id = ws?.id;
+  if (!id) return;
+  try { items.value = await api.get(`/workspaces/${id}/sources`); } catch { items.value = []; }
+  try { collectQuote.value = await api.post(`/workspaces/${id}/sources/collect/quote`, { keywords: 2, platforms: 3 }); } catch { collectQuote.value = null; }
+  try { topicQuote.value = await api.post(`/workspaces/${id}/sources/topics/quote`, {}); } catch { topicQuote.value = { credits: 0 }; }
+  const q = String(route.query.q ?? '');
+  if (q) {
+    try { items.value = await api.get(`/workspaces/${id}/sources?keyword=${encodeURIComponent(q)}`); } catch { /* noop */ }
+  }
+};
+
+const refresh = async () => { busy.value = true; await load(); busy.value = false; notify('已刷新选题雷达'); };
+
+const collect = async () => {
+  const ws = await ensureWorkspace();
+  const id = ws?.id;
+  if (!id) return;
+  busy.value = true;
+  try {
+    await api.post(`/workspaces/${id}/sources/collect`, { keywords: keywords.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean), platforms: ['douyin', 'xiaohongshu', 'wechat'], limit: limit.value });
+    await load();
+    notify('采集完成，已同步到选题雷达');
+  } catch (e: any) {
+    notify(e.message ?? '采集失败');
+  } finally {
+    busy.value = false;
+  }
+};
+
+const toggleSave = async (item: any) => {
+  try {
+    await api.post(`/workspaces/${workspace.value?.id}/sources/${item.id}/save`, {});
+    item.saved = !item.saved;
+  } catch (e: any) {
+    notify(e.message ?? '操作失败');
+  }
+};
+
+const refreshTopics = async () => {
+  const id = workspace.value?.id;
+  topicBusy.value = true;
+  try {
+    const res = await api.post(`/workspaces/${id}/sources/topics`, {});
+    topics.value = res.topics ?? [];
+  } catch (e: any) {
+    notify(e.message ?? '生成失败');
+  } finally {
+    topicBusy.value = false;
+  }
+};
+
+const importSources = async () => {
+  const id = workspace.value?.id;
+  const urls = importText.value.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  if (!urls.length) return notify('先粘贴至少一条作品链接');
+  importing.value = true;
+  try {
+    for (const url of urls) {
+      await api.post(`/workspaces/${id}/sources`, { url, title: `导入作品 ${url.slice(-8)}`, author: '本人导入' });
+    }
+    importText.value = '';
+    await load();
+    tab.value = 'library';
+    notify(`已导入 ${urls.length} 条素材`);
+  } catch (e: any) {
+    notify(e.message ?? '导入失败');
+  } finally {
+    importing.value = false;
+  }
+};
+
+const loadVideoIntel = async () => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  try { vi.value = await api.get(`/workspaces/${id}/video-intel/feed`); } catch { vi.value = {}; }
+};
+
+const viFetch = async (kind: string, body: any) => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  viBusy.value = true;
+  viJobDone.value = false;
+  try {
+    const res = await api.post(`/workspaces/${id}/video-intel/fetch/${kind}`, body);
+    viJob.value = res?.job_id ?? '';
+    if (res?.job_id) {
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 1000));
+        const st = await api.get(`/workspaces/${id}/video-intel/fetch/status/${res.job_id}`);
+        if (st?.status === 'done' || st?.status === 'error') { viJobDone.value = true; break; }
+      }
+    }
+    await loadVideoIntel();
+    notify('采集完成');
+  } catch (e: any) {
+    notify(e.message ?? '采集失败');
+  } finally {
+    viBusy.value = false;
+  }
+};
+
+const viOpenDetail = async (v: any) => {
+  viDetail.value = v;
+  viSummary.value = v.summary ?? '';
+  viBreakdown.value = v.breakdown ?? '';
+};
+
+const viGen = async (kind: 'summary' | 'breakdown') => {
+  const id = workspace.value?.id;
+  if (!id || !viDetail.value) return;
+  viBusy.value = true;
+  try {
+    const res = await api.post(`/workspaces/${id}/video-intel/videos/${viDetail.value.id}/${kind}`, {});
+    if (kind === 'summary') { viSummary.value = res.summary; viDetail.value.summary = res.summary; }
+    else { viBreakdown.value = res.breakdown; viDetail.value.breakdown = res.breakdown; }
+  } catch (e: any) { notify(e.message ?? '生成失败'); }
+  finally { viBusy.value = false; }
+};
+
+const viToInspiration = async (v: any) => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  try {
+    const res = await api.post(`/workspaces/${id}/video-intel/videos/${v.id}/to-inspiration`, {});
+    if (res?.content_id) navigateTo(`/writing?source=${res.content_id}`);
+    else notify('已转为选题灵感');
+  } catch (e: any) { notify(e.message ?? '转换失败'); }
+};
+
+watch(() => workspace.value?.id, () => { load(); loadVideoIntel(); });
+onMounted(() => { load(); loadVideoIntel(); });
+</script>

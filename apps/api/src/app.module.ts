@@ -1,0 +1,35 @@
+import { Module } from '@nestjs/common';
+import { StorageModule } from './storage/storage.module';
+import { AiModule } from './common/ai.module';
+import { AuthModule } from './auth/auth.module';
+import { WorkspacesModule } from './workspaces/workspaces.module';
+import { BillingModule } from './billing/billing.module';
+import { ReferralModule } from './referral/referral.module';
+import { SourcesModule } from './sources/sources.module';
+import { WritingModule } from './writing/writing.module';
+import { RepurposeModule } from './repurpose/repurpose.module';
+import { CoverModule } from './cover/cover.module';
+import { ReviewModule } from './review/review.module';
+import { TasksModule } from './tasks/tasks.module';
+import { SettingsModule } from './settings/settings.module';
+import { VideoIntelModule } from './video-intel/video-intel.module';
+
+@Module({
+  imports: [
+    StorageModule,
+    AiModule,
+    AuthModule,
+    WorkspacesModule,
+    BillingModule,
+    ReferralModule,
+    SourcesModule,
+    WritingModule,
+    RepurposeModule,
+    CoverModule,
+    ReviewModule,
+    TasksModule,
+    SettingsModule,
+    VideoIntelModule,
+  ],
+})
+export class AppModule {}

@@ -1,0 +1,194 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { Injectable, Logger } from '@nestjs/common';
+
+export type VideoSource = 'hot_board' | 'keyword' | 'account' | 'url';
+
+export interface VideoItem {
+  aweme_id: string;
+  source: VideoSource;
+  account_id?: string | null;
+  account_name?: string | null;
+  keyword?: string | null;
+  category?: string | null;
+  url?: string | null;
+  cover_url: string;
+  video_url: string;
+  title: string;
+  author: {
+    nickname: string;
+    unique_id: string;
+    sec_uid: string;
+    follower_count: number;
+    avatar_url: string;
+  };
+  stats: { plays: number; likes: number; comments: number; shares: number; collects: number };
+  duration?: number | null;
+  hashtags: string[];
+  status?: string;
+  fetched_at: string;
+}
+
+export interface CollectorAdapter {
+  readonly name: string;
+  fetchHotBoard(max: number): Promise<VideoItem[]>;
+  fetchByKeywords(kws: string[], max: number): Promise<VideoItem[]>;
+  fetchByAccounts(ids: string[], max: number): Promise<VideoItem[]>;
+  fetchByUrl(url: string): Promise<VideoItem>;
+}
+
+/**
+ * P0 打样适配器：读取调研阶段从目标站抓取的真实 feed 快照作为离线采集源。
+ * 数据来自 ai.shunchi.vip 实测响应，字段结构与线上一致，用来跑通「抓取→入库→展示」链路。
+ * P2 阶段可用 SelfCollectAdapter / UpstreamApiAdapter 替换。
+ */
+@Injectable()
+export class SeedFixtureAdapter implements CollectorAdapter {
+  readonly name = 'seed_fixture';
+  private readonly logger = new Logger(SeedFixtureAdapter.name);
+  private cache: any = null;
+
+  private load() {
+    if (this.cache) return this.cache;
+    const file = process.env.VIDEO_INTEL_SEED
+      ? path.resolve(process.env.VIDEO_INTEL_SEED)
+      : path.resolve(__dirname, '../../data/video-intel-seed.json');
+    if (!fs.existsSync(file)) {
+      this.logger.warn(`种子文件不存在: ${file}`);
+      this.cache = { hot_board: [], keyword_groups: {}, accounts_videos: [], keywords: [], accounts: [] };
+      return this.cache;
+    }
+    this.cache = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return this.cache;
+  }
+
+  private normalize(raw: any, source: VideoSource, extra: Partial<VideoItem> = {}): VideoItem {
+    return {
+      aweme_id: String(raw.aweme_id),
+      source,
+      account_id: extra.account_id ?? raw.account_id ?? null,
+      account_name: extra.account_name ?? raw.account_name ?? null,
+      keyword: extra.keyword ?? raw.keyword ?? null,
+      category: extra.category ?? raw.category ?? null,
+      url: extra.url ?? raw.url ?? null,
+      cover_url: raw.cover_url ?? '',
+      video_url: raw.video_url ?? '',
+      title: raw.desc ?? raw.title ?? '',
+      author: {
+        nickname: raw.author?.nickname ?? '',
+        unique_id: raw.author?.unique_id ?? '',
+        sec_uid: raw.author?.sec_uid ?? '',
+        follower_count: raw.author?.follower_count ?? 0,
+        avatar_url: raw.author?.avatar_url ?? '',
+      },
+      stats: {
+        plays: raw.stats?.plays ?? 0,
+        likes: raw.stats?.likes ?? 0,
+        comments: raw.stats?.comments ?? 0,
+        shares: raw.stats?.shares ?? 0,
+        collects: raw.stats?.collects ?? 0,
+      },
+      duration: raw.duration ?? null,
+      hashtags: Array.isArray(raw.hashtags) ? raw.hashtags : [],
+      status: raw.status ?? 'new',
+      fetched_at: raw.fetched_at ?? new Date().toISOString(),
+    };
+  }
+
+  async fetchHotBoard(max: number): Promise<VideoItem[]> {
+    return (this.load().hot_board ?? []).slice(0, max).map((r: any) => this.normalize(r, 'hot_board'));
+  }
+
+  async fetchByKeywords(kws: string[], max: number): Promise<VideoItem[]> {
+    const groups = this.load().keyword_groups ?? {};
+    const out: VideoItem[] = [];
+    for (const kw of kws) {
+      const rows = groups[kw] ?? [];
+      for (const r of rows.slice(0, max)) {
+        out.push(this.normalize(r, 'keyword', { keyword: kw }));
+      }
+    }
+    return out;
+  }
+
+  async fetchByAccounts(ids: string[], max: number): Promise<VideoItem[]> {
+    const rows = this.load().accounts_videos ?? [];
+    return rows
+      .filter((r: any) => ids.length === 0 || ids.includes(String(r.account_id)))
+      .slice(0, max)
+      .map((r: any) => this.normalize(r, 'account'));
+  }
+
+  async fetchByUrl(url: string): Promise<VideoItem> {
+    // 离线模式下从一个真实样本派生一条记录，aweme_id 用 url 派生保证唯一
+    const sample = (this.load().hot_board ?? [])[0];
+    if (!sample) throw new Error('种子文件无可用样本');
+    const item = this.normalize(sample, 'url', { url });
+    item.aweme_id = `url_${Buffer.from(url).toString('base64url').slice(0, 24)}`;
+    item.title = `粘贴链接收录：${url}`;
+    return item;
+  }
+
+  keywords() {
+    return this.load().keywords ?? [];
+  }
+
+  accounts() {
+    return this.load().accounts ?? [];
+  }
+}
+
+/**
+ * P1 预留：以目标站作为上游 API 的适配器骨架。
+ * 需要 VIDEO_INTEL_UPSTREAM_URL 与 VIDEO_INTEL_UPSTREAM_TOKEN。
+ */
+@Injectable()
+export class UpstreamApiAdapter implements CollectorAdapter {
+  readonly name = 'upstream_api';
+  private readonly logger = new Logger(UpstreamApiAdapter.name);
+  private base = (process.env.VIDEO_INTEL_UPSTREAM_URL ?? '').replace(/\/$/, '');
+  private token = process.env.VIDEO_INTEL_UPSTREAM_TOKEN ?? '';
+
+  get configured() {
+    return !!(this.base && this.token);
+  }
+
+  private async post(p: string, body: any) {
+    const res = await fetch(`${this.base}${p}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.token}` },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new Error(`上游 ${p} 返回 ${res.status}`);
+    return res.json();
+  }
+
+  private async waitJob(jobId: string) {
+    for (let i = 0; i < 40; i++) {
+      const st: any = await fetch(`${this.base}/video-intel/fetch/status/${jobId}`, {
+        headers: { authorization: `Bearer ${this.token}` },
+      }).then((r) => r.json());
+      if (st.status === 'done') return st.result;
+      if (st.status === 'error') throw new Error(st.error ?? '上游抓取失败');
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    throw new Error('上游抓取超时');
+  }
+
+  async fetchHotBoard(max: number) {
+    const { job_id } = await this.post('/video-intel/fetch/hot-board', { max_items: max });
+    return this.waitJob(job_id);
+  }
+  async fetchByKeywords(kws: string[], max: number) {
+    const { job_id } = await this.post('/video-intel/fetch/keywords', { keywords: kws, max_items: max });
+    return this.waitJob(job_id);
+  }
+  async fetchByAccounts(ids: string[], max: number) {
+    const { job_id } = await this.post('/video-intel/fetch/accounts', { account_ids: ids, max_items: max });
+    return this.waitJob(job_id);
+  }
+  async fetchByUrl(url: string) {
+    const { job_id } = await this.post('/video-intel/fetch/url', { url });
+    return this.waitJob(job_id);
+  }
+}

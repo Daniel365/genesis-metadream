@@ -1,0 +1,318 @@
+<template>
+  <div class="page-stack">
+    <PageHeader title="工作台设置" description="管理项目、服务连接、成员和邀请码。">
+    </PageHeader>
+
+    <Tabs v-model="tab" :tabs="tabs" />
+
+    <template v-if="tab === 'basic'">
+      <Panel title="外观" description="深浅色跟随本机偏好，也可以手动锁定；工作台配色只影响强调色，两类设置互不干扰。">
+        <div class="grid gap-4">
+          <div class="grid gap-2">
+            <span class="text-[12px] font-medium text-muted-foreground">显示模式</span>
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="m in modeOptions"
+                :key="m.key"
+                type="button"
+                :aria-pressed="mode === m.key"
+                :class="
+                  cn(
+                    'flex items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px] transition-colors',
+                    mode === m.key ? 'border-foreground/30 bg-secondary font-semibold' : 'border-border text-muted-foreground hover:text-foreground',
+                  )
+                "
+                @click="setMode(m.key)"
+              >
+                <component :is="m.icon" class="h-4 w-4" />{{ m.label }}
+              </button>
+            </div>
+            <p class="text-[11.5px] text-muted-foreground">当前徽标色：{{ paletteLabel }} · {{ resolved === 'dark' ? '深色' : '浅色' }}</p>
+          </div>
+
+          <div class="grid gap-2 border-t border-border pt-3.5">
+            <span class="text-[12px] font-medium text-muted-foreground">工作台配色</span>
+            <div class="flex flex-wrap gap-2">
+              <button
+                v-for="t in themes"
+                :key="t.key"
+                type="button"
+                :aria-pressed="theme === t.key"
+                :class="
+                  cn(
+                    'flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[12.5px] transition-colors',
+                    theme === t.key ? 'border-foreground/30 bg-secondary font-semibold' : 'border-border text-muted-foreground hover:text-foreground',
+                  )
+                "
+                @click="previewTheme(t.key)"
+              >
+                <span class="h-3.5 w-3.5 rounded-full ring-1 ring-black/10" :style="{ background: t.color }" />{{ t.label }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel :title="`项目赛道 · ${profile?.track ?? 'AI自媒体'}`" description="为当前工作台单独设置，不影响其他工作台。">
+        <div class="grid gap-4">
+          <div class="grid gap-3 sm:grid-cols-2">
+            <Label label="项目名称"><Input :model-value="workspace?.name" readonly /></Label>
+            <Label label="内容赛道"><Input v-model="track" placeholder="例如：AI自媒体" /></Label>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+            <span class="text-[12px] text-muted-foreground" role="status">{{ savedHint }}</span>
+            <Button variant="primary" :disabled="saving" @click="saveProfile">{{ saving ? '保存中…' : '保存项目与配色' }}</Button>
+          </div>
+        </div>
+      </Panel>
+
+      <Panel title="运营档案" description="保存后，当前工作台成员可在选题和写稿时使用这些信息。">
+        <div class="grid gap-3">
+          <Label label="档案范围"><Select model-value="workspace"><option value="workspace">工作台通用</option></Select></Label>
+          <div class="flex flex-wrap gap-2">
+            <Button size="sm" @click="extractFields">从现有资料提取已标注字段</Button>
+            <span class="self-center text-[11px] text-muted">识别资料中以「定位：」「受众：」等字段名开头的行，填入空白字段供你核对。</span>
+          </div>
+          <details class="rounded-[10px] border border-border px-3 py-2">
+            <summary class="cursor-pointer text-[12px] font-semibold text-muted">用 AI 问答建档</summary>
+            <div class="mt-2.5 grid gap-2.5">
+              <Label v-for="q in questions" :key="q.key" :label="q.label">
+                <Input v-model="answers[q.key]" :placeholder="q.hint" />
+              </Label>
+            </div>
+          </details>
+          <Label label="账号情况"><Textarea v-model="answers.account" rows="4" maxlength="6000" placeholder="账号名、赛道、已有作品、目标受众…" /></Label>
+          <details class="rounded-[10px] border border-border px-3 py-2">
+            <summary class="cursor-pointer text-[12px] font-semibold text-muted">逐项填写</summary>
+            <div class="mt-2.5 grid gap-2.5 sm:grid-cols-2">
+              <Label v-for="f in fields" :key="f.key" :label="f.label"><Textarea v-model="editorial[f.key]" rows="3" maxlength="1200" /></Label>
+            </div>
+          </details>
+          <div class="flex justify-end"><Button variant="primary" :disabled="savingEditorial" @click="saveEditorial">{{ savingEditorial ? '保存中…' : '保存运营档案' }}</Button></div>
+        </div>
+      </Panel>
+    </template>
+
+    <template v-else-if="tab === 'services'">
+      <Panel title="采集服务管理" description="连接、费用预算和接口记录在这里管理。">
+        <div class="grid gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
+            <div class="grid gap-0.5"><strong class="text-[13px]">文本模型</strong><small class="text-[11.5px] text-muted">用于写稿、拆解、建档与复盘分析</small></div>
+            <Badge tone="success">{{ model?.model ?? 'doubao-seed-2-1-pro-260915' }}</Badge>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
+            <div class="grid gap-0.5"><strong class="text-[13px]">采集服务</strong><small class="text-[11.5px] text-muted">抖音 / 小红书 / 视频号榜单与作品采集</small></div>
+            <Badge tone="muted">未连接</Badge>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
+            <div class="grid gap-0.5"><strong class="text-[13px]">微信支付</strong><small class="text-[11.5px] text-muted">会员与积分充值下单</small></div>
+            <Badge tone="success">已启用</Badge>
+          </div>
+        </div>
+      </Panel>
+    </template>
+
+    <template v-else-if="tab === 'members'">
+      <Panel title="空间成员" description="新用户须先凭邀请码注册，再由拥有者按邮箱加入本空间；下面只显示本空间成员。">
+        <div class="grid gap-2">
+          <div v-for="m in members" :key="m.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-2.5">
+            <div class="min-w-0">
+              <strong class="block truncate text-[13px]">{{ m.name }}</strong>
+              <small class="block truncate text-[11px] text-muted">{{ m.email }}</small>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <Badge :tone="m.role === 'owner' ? 'accent' : 'muted'">{{ m.role }}</Badge>
+              <Button v-if="m.role !== 'owner'" size="sm" :disabled="removingId === m.id" @click="removeMember(m)">移除</Button>
+              <span v-else class="text-[11px] text-muted">不可移除</span>
+            </div>
+          </div>
+        </div>
+        <form class="mt-4 grid gap-3 border-t border-border pt-4 sm:grid-cols-[1.6fr_1fr_auto] sm:items-end" @submit.prevent="addMember">
+          <Label label="成员邮箱"><Input v-model="newMember.email" type="email" placeholder="name@example.com" /></Label>
+          <Label label="成员角色">
+            <Select v-model="newMember.role">
+              <option value="editor">editor · 可编辑</option>
+              <option value="viewer">viewer · 仅查看</option>
+              <option value="owner">owner · 可管理</option>
+            </Select>
+          </Label>
+          <Button variant="primary" type="submit" :disabled="!newMember.email">添加或更新成员</Button>
+        </form>
+      </Panel>
+    </template>
+
+    <template v-else>
+      <Panel title="账号与邀请码" description="邀请码管理仅平台管理员可用。">
+        <p class="text-[12.5px] text-muted">当前账号不是平台管理员，邀请码由平台管理员发放。</p>
+      </Panel>
+      <Panel title="创建另一个空间" description="不同空间的素材、稿件、任务和模型连接分别管理。">
+        <form class="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end" @submit.prevent="createWorkspace">
+          <Label label="空间名称"><Input v-model="newWorkspaceName" maxlength="80" placeholder="例如：AI 副业笔记" /></Label>
+          <Button variant="primary" type="submit" :disabled="!newWorkspaceName.trim()">创建新空间</Button>
+        </form>
+      </Panel>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { Monitor, Moon, Sun } from 'lucide-vue-next';
+import { cn } from '~/lib/utils';
+
+const api = useApi();
+const workspace = useWorkspace();
+const route = useRoute();
+
+const tab = ref(String(route.query.tab ?? 'basic'));
+const tabs = [
+  { key: 'basic', label: '基本设置' },
+  { key: 'services', label: '服务连接' },
+  { key: 'members', label: '空间成员' },
+  { key: 'invites', label: '账号与邀请码' },
+];
+
+const themes = [
+  { key: 'plum', label: '书卷紫', color: 'oklch(0.47 0.19 300)' },
+  { key: 'blue', label: '沉稳蓝', color: 'oklch(0.48 0.12 250)' },
+  { key: 'green', label: '清爽绿', color: 'oklch(0.5 0.09 158)' },
+  { key: 'amber', label: '暖琥珀', color: 'oklch(0.56 0.12 78)' },
+];
+
+const { mode, resolved, setMode } = useTheme();
+const { palette, set: setPalette } = usePalette();
+const modeOptions = [
+  { key: 'light' as const, label: '浅色', icon: Sun },
+  { key: 'dark' as const, label: '深色', icon: Moon },
+  { key: 'system' as const, label: '跟随系统', icon: Monitor },
+];
+const paletteLabel = computed(() => themes.find((t) => t.key === palette.value)?.label ?? '书卷紫');
+
+const questions = [
+  { key: 'positioning', label: '定位', hint: '你希望这个账号被哪些人记住，因为什么？' },
+  { key: 'conversion', label: '成交路径', hint: '看完内容后，受众通常从哪一步开始了解你的服务或产品？' },
+  { key: 'audience', label: '受众', hint: '你主要服务哪类人？他们在什么场景会需要你的内容？' },
+  { key: 'goals', label: '目标', hint: '这个阶段优先实现什么目标？' },
+  { key: 'voice', label: '风格', hint: '你希望用什么语气和表达方式？' },
+  { key: 'cta', label: '引导', hint: '希望读者或观众采取什么下一步行动？' },
+  { key: 'limits', label: '禁区', hint: '有哪些表达、主题和隐私信息需要避开？' },
+];
+const fields = questions.map((q) => ({ key: q.key, label: q.label }));
+
+const profile = ref<any>(null);
+const model = ref<any>(null);
+const members = ref<any[]>([]);
+const editorial = ref<Record<string, string>>({ positioning: '', conversion: '', audience: '', goals: '', voice: '', cta: '', limits: '' });
+const answers = ref<Record<string, string>>({ account: '' });
+const track = ref('');
+const theme = ref('plum');
+const saving = ref(false);
+const savingEditorial = ref(false);
+const savedHint = ref('');
+const newMember = ref({ email: '', role: 'editor' });
+const newWorkspaceName = ref('');
+
+const previewTheme = (key: string) => {
+  theme.value = key;
+  setPalette(key);
+  savedHint.value = '配色预览中，保存后长期生效';
+};
+
+const load = async () => {
+  const ws = await ensureWorkspace();
+  const id = ws?.id;
+  if (!id) return;
+  try { profile.value = await api.get(`/workspaces/${id}/profile`); track.value = profile.value?.track ?? 'AI自媒体'; theme.value = profile.value?.theme ?? 'plum'; } catch { /* noop */ }
+  try { model.value = await api.get(`/workspaces/${id}/model`); } catch { /* noop */ }
+  try { members.value = await api.get(`/workspaces/${id}/members`); } catch { members.value = []; }
+  try {
+    const ed = await api.get(`/workspaces/${id}/editorial-profile`);
+    editorial.value = { ...editorial.value, ...(ed?.fields ?? {}) };
+  } catch { /* noop */ }
+};
+
+const saveProfile = async () => {
+  const id = workspace.value?.id;
+  saving.value = true;
+  try {
+    await api.put(`/workspaces/${id}/profile`, { track: track.value, theme: theme.value, name: workspace.value?.name });
+    workspace.value = { ...(workspace.value ?? {}), theme: theme.value };
+    savedHint.value = '已保存';
+    setPalette(theme.value);
+    notify('项目与配色已保存');
+  } catch (e: any) {
+    notify(e.message ?? '保存失败');
+  } finally {
+    saving.value = false;
+  }
+};
+
+const saveEditorial = async () => {
+  const id = workspace.value?.id;
+  savingEditorial.value = true;
+  try {
+    await api.put(`/workspaces/${id}/editorial-profile`, { fields: editorial.value });
+    notify('运营档案已保存');
+  } catch (e: any) {
+    notify(e.message ?? '保存失败');
+  } finally {
+    savingEditorial.value = false;
+  }
+};
+
+const extractFields = () => {
+  const text = String(answers.value.account ?? '');
+  const map: Record<string, string> = { 定位: 'positioning', 受众: 'audience', 目标: 'goals', 风格: 'voice', 引导: 'cta', 禁区: 'limits', 成交路径: 'conversion' };
+  const lines = text.split(/\n+/);
+  let filled = 0;
+  for (const line of lines) {
+    const m = line.match(/^(定位|受众|目标|风格|引导|禁区|成交路径)[:：]\s*(.+)$/);
+    if (m && !editorial.value[map[m[1]]]) {
+      editorial.value[map[m[1]]] = m[2].trim();
+      filled += 1;
+    }
+  }
+  notify(filled ? `已填入 ${filled} 个字段` : '没有识别到「定位：」等字段行');
+};
+
+const removingId = ref('');
+const removeMember = async (m: any) => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  removingId.value = m.id;
+  try {
+    const res = await api.del(`/workspaces/${id}/members/${m.id}`);
+    members.value = Array.isArray(res) ? res : members.value.filter((x: any) => x.id !== m.id);
+    notify(`已移除 ${m.name}`);
+  } catch (e: any) {
+    notify(e.message ?? '移除失败');
+  } finally {
+    removingId.value = '';
+  }
+};
+
+const addMember = async () => {
+  try {
+    await api.put(`/workspaces/${workspace.value?.id}/members`, newMember.value);
+    await load();
+    notify('成员已添加');
+    newMember.value = { email: '', role: 'editor' };
+  } catch (e: any) {
+    notify(e.message ?? '添加失败');
+  }
+};
+
+const createWorkspace = async () => {
+  try {
+    const ws = await api.post('/workspaces', { name: newWorkspaceName.value.trim() });
+    workspace.value = ws;
+    newWorkspaceName.value = '';
+    notify(`已创建「${ws.name}」`);
+    await load();
+  } catch (e: any) {
+    notify(e.message ?? '创建失败');
+  }
+};
+
+watch(() => workspace.value?.id, load);
+onMounted(load);
+</script>

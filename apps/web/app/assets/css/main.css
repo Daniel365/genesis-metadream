@@ -1,0 +1,235 @@
+@import 'tailwindcss';
+
+/* 深色由 <html class="dark"> 驱动（shadcn 约定）；工作台配色由 <html data-project-theme> 驱动 */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: Inter, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif;
+  --font-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted-foreground);
+  --color-subtle: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--primary);
+  --color-accent-foreground: var(--primary-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+
+  /* 兼容既有页面引用的旧令牌名 */
+  --color-bg: var(--background);
+  --color-paper: var(--card);
+  --color-side: var(--sidebar);
+  --color-sideink: var(--foreground);
+  --color-sidemuted: var(--muted-foreground);
+  --color-ink: var(--foreground);
+  --color-on: var(--primary-foreground);
+  --color-selected: var(--secondary);
+  --color-danger: var(--destructive);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-card: var(--radius);
+}
+
+/* ---------- 中性底：shadcn neutral ---------- */
+:root {
+  --radius: 0.75rem;
+
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.16 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.16 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.16 0 0);
+  --muted: oklch(0.968 0 0);
+  --muted-foreground: oklch(0.52 0 0);
+  --destructive: oklch(0.577 0.245 27.3);
+  --destructive-foreground: oklch(0.985 0 0);
+  --success: oklch(0.52 0.13 155);
+  --border: oklch(0.916 0 0);
+  --input: oklch(0.916 0 0);
+
+  --sidebar-width: 248px;
+  --sidebar-rail: 60px;
+
+  /* 默认强调色（书卷紫），palette 会覆盖 --primary 三项 */
+  --primary: oklch(0.44 0.19 300);
+  --primary-foreground: oklch(0.985 0 0);
+  --ring: var(--primary);
+
+  --secondary: color-mix(in oklab, var(--primary) 7%, oklch(1 0 0));
+  --secondary-foreground: color-mix(in oklab, var(--primary) 55%, oklch(0.16 0 0));
+  --sidebar: color-mix(in oklab, var(--primary) 4%, oklch(0.988 0 0));
+
+  /* 旧变量别名 */
+  --bg: var(--background);
+  --paper: var(--card);
+  --side: var(--sidebar);
+  --sideink: var(--foreground);
+  --sidemuted: var(--muted-foreground);
+  --ink: var(--foreground);
+  --accent: var(--primary);
+  --on: var(--primary-foreground);
+  --selected: var(--secondary);
+
+  color-scheme: light;
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.97 0 0);
+  --card: oklch(0.185 0 0);
+  --card-foreground: oklch(0.97 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.97 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.715 0 0);
+  --destructive: oklch(0.704 0.191 22.2);
+  --destructive-foreground: oklch(0.145 0 0);
+  --success: oklch(0.72 0.16 155);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 16%);
+
+  --primary: oklch(0.78 0.12 300);
+  --primary-foreground: oklch(0.16 0 0);
+  --ring: var(--primary);
+
+  --secondary: color-mix(in oklab, var(--primary) 16%, oklch(0.245 0 0));
+  --secondary-foreground: color-mix(in oklab, var(--primary) 45%, oklch(0.97 0 0));
+  --sidebar: color-mix(in oklab, var(--primary) 8%, oklch(0.125 0 0));
+
+  color-scheme: dark;
+}
+
+/* ---------- 四套工作台配色 ---------- */
+:root[data-project-theme='plum'] {
+  --primary: oklch(0.47 0.19 300);
+  --primary-foreground: oklch(0.99 0 0);
+}
+:root[data-project-theme='blue'] {
+  --primary: oklch(0.48 0.12 250);
+  --primary-foreground: oklch(0.99 0 0);
+}
+:root[data-project-theme='green'] {
+  --primary: oklch(0.5 0.09 158);
+  --primary-foreground: oklch(0.99 0 0);
+}
+:root[data-project-theme='amber'] {
+  --primary: oklch(0.56 0.12 78);
+  --primary-foreground: oklch(0.99 0 0);
+}
+
+.dark[data-project-theme='plum'] {
+  --primary: oklch(0.78 0.13 300);
+}
+.dark[data-project-theme='blue'] {
+  --primary: oklch(0.78 0.09 250);
+}
+.dark[data-project-theme='green'] {
+  --primary: oklch(0.78 0.1 158);
+}
+.dark[data-project-theme='amber'] {
+  --primary: oklch(0.82 0.11 82);
+}
+
+@layer base {
+  html,
+  body,
+  #__nuxt {
+    min-height: 100%;
+  }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    transition: background-color 0.18s ease, color 0.18s ease;
+  }
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-serif);
+    color: var(--foreground);
+    letter-spacing: -0.015em;
+    line-height: 1.25;
+  }
+  input,
+  select,
+  textarea,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted-foreground);
+    opacity: 0.85;
+  }
+  *:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 22%, transparent);
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in oklab, var(--foreground) 20%, transparent);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+/* 页面纵向节奏 */
+@utility page-stack {
+  display: grid;
+  gap: 1.25rem;
+  @media (width >= 40rem) {
+    gap: 1.5rem;
+  }
+}

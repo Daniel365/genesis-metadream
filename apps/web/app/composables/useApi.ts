@@ -1,0 +1,32 @@
+type Json = Record<string, any> | any[];
+
+export const useApi = () => {
+  const config = useRuntimeConfig();
+  const base = config.public.apiBase as string;
+
+  const request = async <T = any>(path: string, opts: { method?: string; body?: Json } = {}): Promise<T> => {
+    const res = await fetch(`${base}${path}`, {
+      method: opts.method ?? 'GET',
+      headers: opts.body ? { 'content-type': 'application/json' } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      credentials: 'include',
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) {
+      const err: any = new Error(data?.message ?? `请求失败（${res.status}）`);
+      err.status = res.status;
+      err.code = data?.code;
+      err.data = data;
+      throw err;
+    }
+    return data as T;
+  };
+
+  return {
+    get: <T = any>(p: string) => request<T>(p),
+    post: <T = any>(p: string, body: Json = {}) => request<T>(p, { method: 'POST', body }),
+    put: <T = any>(p: string, body: Json = {}) => request<T>(p, { method: 'PUT', body }),
+    del: <T = any>(p: string) => request<T>(p, { method: 'DELETE' }),
+  };
+};

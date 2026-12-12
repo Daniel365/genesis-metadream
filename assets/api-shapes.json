@@ -1,0 +1,107 @@
+{
+ "/api/auth/me": {
+  "status": 200,
+  "len": 188,
+  "head": "{\"user\":{\"id\":\"8cdabc6e0595439999f685a3fb7e98ea\",\"email\":\"wechat.9a91519807bb2a5e6174bf6164d5e1f2@wechat.invalid\",\"name\":\"微信用户\"},\"csrf_token\":\"eo98mpDn9cua9JfuzEqf2Ypih20PHC3O1PfwSiUZMhY\"}"
+ },
+ "/api/admin/status": {
+  "status": 200,
+  "len": 18,
+  "head": "{\"is_admin\":false}"
+ },
+ "/api/billing": {
+  "status": 200,
+  "len": 1254,
+  "head": "{\"enabled\":true,\"mode\":\"wechat\",\"balance\":300,\"member\":null,\"daily\":{\"date\":\"2026-12-03\",\"used\":0,\"limit\":5,\"active\":false,\"eligible\":false},\"products\":[{\"sku\":\"creator\",\"kind\":\"membership\",\"label\":\"日常创作会员\",\"amount\":8900,\"credits\":1100,\"days\":30,\"enabled\":true,\"sort_order\":0},{\"sku\":\"team\",\"kind\":\"membership\",\"label\":\"高频创作会员\",\"amount\":13900,\"credits\":1800,\"days\":30,\"enabled\":true,\"sort_order\":1},{"
+ },
+ "/api/billing/referral": {
+  "status": 200,
+  "len": 236,
+  "head": "{\"code\":\"ctN9CPzLU_Nz\",\"url\":\"https://gxai.sscps.cn/login?ref=ctN9CPzLU_Nz\",\"invited_count\":0,\"commissions\":[],\"frozen_fen\":0,\"available_fen\":0,\"settled_fen\":0,\"adjustment_fen\":0,\"rules\":\"单级直推：首笔实付20%，首笔后90天内复购10%；15天冻结，按月结算；退款按原比例冲回。\"}"
+ },
+ "/api/workspaces": {
+  "status": 200,
+  "len": 73,
+  "head": "[{\"id\":\"f4a0b135053e435cbc28156140a8c8a2\",\"name\":\"AI自媒体\",\"role\":\"owner\"}]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/profile": {
+  "status": 200,
+  "len": 136,
+  "head": "{\"configured\":false,\"days\":7,\"exclude\":[],\"keywords\":[],\"minimum\":1000,\"requirements\":\"\",\"theme\":\"plum\",\"track\":\"AI自媒体\",\"x_accounts\":[]}"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/jobs": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/sources": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/contents": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/repurpose": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/derivatives": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/packages": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/demands?kind=real": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/productions": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/review-accounts": {
+  "status": 200,
+  "len": 33,
+  "head": "{\"accounts\":[],\"observations\":[]}"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/personal-ip": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/editorial-profile": {
+  "status": 200,
+  "len": 132,
+  "head": "{\"account_id\":\"\",\"revision\":\"\",\"fields\":{\"positioning\":\"\",\"conversion\":\"\",\"audience\":\"\",\"goals\":\"\",\"voice\":\"\",\"cta\":\"\",\"limits\":\"\"}}"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/model": {
+  "status": 200,
+  "len": 85,
+  "head": "{\"configured\":true,\"managed\":true,\"base_url\":\"\",\"model\":\"doubao-seed-2-1-pro-260915\"}"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/members": {
+  "status": 200,
+  "len": 137,
+  "head": "[{\"id\":\"8cdabc6e0595439999f685a3fb7e98ea\",\"email\":\"wechat.9a91519807bb2a5e6174bf6164d5e1f2@wechat.invalid\",\"name\":\"微信用户\",\"role\":\"owner\"}]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/style-intake": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ },
+ "/api/workspaces/f4a0b135053e435cbc28156140a8c8a2/receipts": {
+  "status": 200,
+  "len": 2,
+  "head": "[]"
+ }
+}

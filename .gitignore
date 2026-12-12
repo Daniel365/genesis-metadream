@@ -1,0 +1,29 @@
+# 依赖
+node_modules/
+.pnpm-store/
+
+# 构建产物
+apps/api/dist/
+apps/web/.output/
+apps/web/.nuxt/
+dist/
+.output/
+.nuxt/
+
+# 运行时数据（SQLite 库、种子数据按需提交，这里排除 db 二进制）
+apps/api/data/*.db
+apps/api/data/*.db-*
+*.db
+*.db-shm
+*.db-wal
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 系统/编辑器
+.DS_Store
+*.log
+.idea/
+.vscode/

@@ -1,0 +1,241 @@
+import { Injectable } from '@nestjs/common';
+
+export interface GenerateOptions {
+  mode: 'rewrite' | 'original' | 'continuation';
+  text?: string;
+  topic?: string;
+  goals?: string[];
+  length?: 'keep' | 'shorter' | 'longer';
+  requirements?: string;
+  avoid?: string[];
+  skills?: string[];
+  ip?: string;
+  track?: string;
+}
+
+const LENGTH_LABEL: Record<string, string> = {
+  keep: '维持原有篇幅',
+  shorter: '更短',
+  longer: '略长，补足解释',
+};
+
+const HOOKS = [
+  '先把结论放前面：',
+  '这件事我踩过三次坑，先说最贵的那一次。',
+  '如果你也在这个阶段，接下来的 90 秒能省你一个月。',
+  '很多人卡住不是因为不努力，而是顺序错了。',
+];
+
+const CLOSERS = [
+  '今天就到这儿，先做一件最小的事，明晚这时候你会看到差别。',
+  '把它拆成今天能完成的一步，剩下的交给时间。',
+  '如果只能记住一句：先动手，再优化。',
+];
+
+@Injectable()
+export class AiService {
+  private cfg() {
+    return {
+      base: process.env.OPENAI_BASE_URL || '',
+      key: process.env.OPENAI_API_KEY || '',
+      model: process.env.OPENAI_MODEL || 'doubao-seed-2-1-pro-260915',
+    };
+  }
+
+  get live() {
+    return !!(this.cfg().base && this.cfg().key);
+  }
+
+  async chat(prompt: string, system = '你是一位中文口播稿编导，输出自然、口语化、有节奏感的中文。'): Promise<string> {
+    const { base, key, model } = this.cfg();
+    if (!base || !key) return '';
+    try {
+      const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: prompt },
+          ],
+          temperature: 0.8,
+        }),
+      });
+      if (!res.ok) return '';
+      const json: any = await res.json();
+      return json?.choices?.[0]?.message?.content?.trim() ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** 段落级改写：保留原稿开头逐字，后面按 goals 重组 */
+  async write(opts: GenerateOptions): Promise<{ title: string; body: string; changelog: string[] }> {
+    const live = await this.chat(this.promptFor(opts));
+    if (live) {
+      const [first, ...rest] = live.split(/\n{2,}/);
+      return { title: (first || '').replace(/^#+\s*/, '').slice(0, 40), body: rest.join('\n\n') || live, changelog: ['模型直出'] };
+    }
+    return this.template(opts);
+  }
+
+  private promptFor(o: GenerateOptions) {
+    const goals = (o.goals ?? []).join('、') || '更适合口播';
+    return [
+      `任务：${o.mode === 'rewrite' ? '改写下列口播稿' : o.mode === 'original' ? '按主题原创口播稿' : '按原稿开头续写'}`,
+      `改稿目的：${goals}`,
+      `篇幅：${o.length ?? 'keep'}`,
+      o.topic ? `主题：${o.topic}` : '',
+      o.requirements ? `补充要求：${o.requirements}` : '',
+      o.avoid?.length ? `规避词：${o.avoid.join('、')}` : '',
+      o.text ? `原稿：\n${o.text}` : '',
+      '输出格式：第一行是标题（不加#），空一行后是正文，正文用空行分段，不要小标题以外的说明。',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+
+  private template(o: GenerateOptions): { title: string; body: string; changelog: string[] } {
+    const src = (o.text ?? '').trim();
+    const goals = o.goals ?? [];
+    const hook = HOOKS[Math.floor(Math.random() * HOOKS.length)];
+    const closer = CLOSERS[Math.floor(Math.random() * CLOSERS.length)];
+    const avoid = o.avoid ?? [];
+
+    const clean = (s: string) => {
+      let out = s;
+      for (const w of avoid) {
+        if (!w) continue;
+        out = out.split(w).join('');
+      }
+      return out;
+    };
+
+    if (o.mode === 'original') {
+      const topic = o.topic || 'AI 自媒体怎么做出第一条爆款';
+      const title = `别再猜了，${topic.replace(/[？?。.]$/, '')}，看完就能上手`;
+      const body = [
+        `${hook}${topic}这件事，真正的门槛不在工具，而在你敢不敢把它讲成一句人话。`,
+        `第一，先定一句话。你这条内容只想让人记住哪一句？把它写在纸上，剩下的全是围绕它展开。`,
+        `第二，找一个具体场景。不要讲「效率提升」，讲「周一早上 8 点 40，我在电梯里把稿子改完」。`,
+        `第三，给一个动作。观众看完必须能做一件事，哪怕只是打开备忘录写三行。`,
+        closer,
+      ].join('\n\n');
+      return { title, body: clean(body), changelog: ['按主题原创', '三段式结构'] };
+    }
+
+    const paras = src.split(/\n{2,}/).filter(Boolean);
+    if (o.mode === 'continuation') {
+      const tail = paras.slice(-1)[0] ?? src;
+      const title = tail.slice(0, 18) + '…后面才是重点';
+      const body = [
+        src,
+        `接下来把话说完：${tail.slice(0, 24)}这件事，落到实操只有三步。`,
+        `第一步，先承认现状。你现在的产量、你的选题来源、你每周真正能投入的时间，都写下来。`,
+        `第二步，砍掉一半。不是把内容做短，而是把目标做少，一周只解决一个具体问题。`,
+        `第三步，把结果记下来。数据不好看也要记，因为下周的判断只能靠它。`,
+        closer,
+      ].join('\n\n');
+      return { title, body: clean(body), changelog: ['保留原稿全文', '从末段续写'] };
+    }
+
+    // rewrite
+    const opening = paras[0] ?? '';
+    const middle = paras.slice(1).join('\n\n');
+    const shorten = o.length === 'shorter';
+    const expand = o.length === 'longer';
+    const rewritten = [
+      opening,
+      goals.includes('理顺逻辑') || goals.length === 0
+        ? `先说结论，再说为什么。${middle.slice(0, 60) || '这段话的重点被前面的铺垫挡住了'}`
+        : `换个说法：${middle.slice(0, 60) || '把结论提到前面，解释放后面'}`,
+      expand
+        ? `补一句解释：很多人以为这是技巧问题，其实是顺序问题。先有判断，再有表达；先有小样本验证，再谈放量。`
+        : '',
+      shorten ? '' : `再往下走一层：把抽象的动作换成可以照着做的步骤，观众才会真的动手。`,
+      goals.includes('内容延伸')
+        ? `顺手延伸一个角度：如果把它放到三个月后看，今天这一步其实是在给未来的选题攒素材。`
+        : '',
+      o.requirements ? `（按你的要求补充：${o.requirements.slice(0, 40)}）` : '',
+      closer,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    const title = (opening || '改写稿').slice(0, 20).replace(/[，。！？]$/, '');
+    return {
+      title,
+      body: clean(rewritten),
+      changelog: ['保留开头逐字', `改稿目的：${goals.join('、') || '更适合口播'}`, `篇幅：${LENGTH_LABEL[o.length ?? 'keep'] ?? '维持原有篇幅'}`],
+    };
+  }
+
+  async variants(opts: GenerateOptions) {
+    const base = await this.write(opts);
+    const cuts = ['从反常识切入', '从个人经历切入', '从具体数字切入'];
+    return cuts.map((cut, i) => ({
+      label: `版本 ${i + 1} · ${cut}`,
+      title: `${base.title}（${cut}）`,
+      body: `${cut}：\n\n${base.body}`,
+    }));
+  }
+
+  async longArticle(title: string, body: string, articleType: string, requirements: string) {
+    const live = await this.chat(
+      `把下面这份口播稿扩写成公众号深度长文，类型：${articleType}。要求：开头 80 字内给出结论，正文分 3~5 个二级小标题，每节 2~3 段，结尾给可执行清单。${requirements ? '附加要求：' + requirements : ''}\n\n标题：${title}\n\n正文：\n${body}`,
+      '你是中文科技/成长类公众号主笔，擅长结构化长文。',
+    );
+    if (live) return live;
+    const secs = [
+      ['为什么现在必须重做这件事', '工具变便宜了，注意力却更贵。过去靠信息差能吃到的红利，现在被压缩到两周。真正的分水岭变成了「谁能持续稳定地产出可被验证的判断」。'],
+      ['我踩过的三个坑', '第一个坑是把选题交给热点，第二个坑是把表达交给模板，第三个坑是把复盘交给感觉。三个坑的共同点：都把决定权交出去了。'],
+      ['一套能跑通的流程', '定一句话 → 找具体场景 → 给一个动作 → 记录结果 → 下周只用数据说话。流程的价值不在精致，而在每一环都能被单独替换。'],
+      ['给小团队的建议', '把「写」和「判断」拆开。写可以并行，判断必须一个人拍板，否则内容会越来越像，最后谁也记不住你。'],
+    ];
+    const md = [
+      `# ${title}`,
+      '',
+      `> ${requirements || '把一次真实的生产过程，拆成别人能复用的步骤。'}`,
+      '',
+      ...secs.flatMap(([h, p]) => [`## ${h}`, '', p, '']),
+      '## 今天就能做的三件事',
+      '',
+      '1. 写下你这周只想讲清楚的一句话。',
+      '2. 给它配一个真实发生过的场景。',
+      '3. 结尾留一个观众今天能完成的动作。',
+      '',
+      body.slice(0, 120) + '……',
+    ].join('\n');
+    return md;
+  }
+
+  async coverTitles(text: string) {
+    const seed = (text || '内容创作').replace(/\s+/g, '').slice(0, 12);
+    const tpl = [
+      `我用 3 步把${seed}做成了流水线`,
+      `${seed}最大的坑，99% 的人第一步就踩了`,
+      `别再瞎忙了：${seed}只需要一句话`,
+      `从 0 到第一条爆款，我花了 21 天`,
+      `如果重来一次，${seed}我会这么做`,
+    ];
+    return tpl.map((t, i) => ({
+      id: i + 1,
+      title: t.slice(0, 18),
+      hook: ['数字钩子', '反常识', '否定式', '时间承诺', '复盘视角'][i],
+    }));
+  }
+
+  async xhsCards(title: string, body: string, count: number) {
+    const n = Math.max(1, Math.min(12, count));
+    return Array.from({ length: n }, (_, i) => ({
+      index: i + 1,
+      heading:
+        i === 0
+          ? title.slice(0, 14)
+          : ['为什么是现在', '我的三步法', '具体怎么做', '常见误区', '今天就能开始', '工具清单', '案例拆解', '数据怎么看', '下周计划', '写在最后'][
+              (i - 1) % 10
+            ],
+      text: (body.split(/\n{2,}/)[i] ?? body).slice(0, 90),
+    }));
+  }
+}
