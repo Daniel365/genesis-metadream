@@ -1,0 +1,46 @@
+{
+  "id": "local-agent-bridge",
+  "name": "本地 Agent 桥",
+  "version": "1.0.0",
+  "description": "把电脑本机的 codex / opencode 作为写作引擎接入元造梦媒。数据不出本机，成稿走你自己的账号额度。对应后端的 AI_LOCAL_AGENT=codex 通道。",
+  "author": "元造梦媒内置",
+  "icon": "bot",
+  "capabilities": ["ai.completion", "local.agent", "offline"],
+  "uiSlots": [
+    {
+      "section": "studio",
+      "label": "本地 Agent 桥",
+      "path": "/plugins/local-agent-bridge",
+      "order": 15,
+      "badge": "插件"
+    }
+  ],
+  "page": {
+    "title": "本地 Agent 桥",
+    "description": "插件化 P1 示例：把本机 agent 能力以插件形式挂到工作室。真正的写作调用由后端 common/ai.service.ts 的 codex 通道完成。"
+  },
+  "settings": [
+    {
+      "key": "agent",
+      "label": "首选本地引擎",
+      "type": "select",
+      "default": "codex",
+      "options": ["codex", "opencode"],
+      "help": "对应环境变量 AI_LOCAL_AGENT；改这里仅记录偏好，实际切换需同步 .env 并重启 API。"
+    },
+    {
+      "key": "timeout",
+      "label": "单次超时（秒）",
+      "type": "string",
+      "default": "120",
+      "help": "对应 AI_CODEX_TIMEOUT。"
+    },
+    {
+      "key": "enabledHint",
+      "label": "记录本机状态",
+      "type": "boolean",
+      "default": true,
+      "help": "是否在插件页展示本机 agent 的可用性探测。"
+    }
+  ]
+}

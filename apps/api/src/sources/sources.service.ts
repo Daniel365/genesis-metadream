@@ -6,10 +6,15 @@ import { UpstreamProxyService } from '../video-intel/upstream-proxy.service';
 import { ApifyDouyinAdapter } from '../video-intel/apify-douyin.adapter';
 import { quote } from '../common/pricing';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
 const fmt = (n?: number) => (n ?? 0) >= 10000 ? `${((n ?? 0) / 10000).toFixed(1)}万` : String(n ?? 0);
+const TRANSCRIBE_SCRIPT = path.resolve(__dirname, '../../scripts/transcribe.py');
 
 const PLATFORMS = ['douyin', 'xiaohongshu', 'wechat', 'x', 'youtube', 'other', 'saved'];
 
@@ -226,6 +231,80 @@ export class SourcesService {
     return quote('transcription', { seconds: body.seconds ?? 300 });
   }
 
+  /** 解析可播放视频直链：抖音按 aweme_id 重抓拿新签名；B站用公开 view+playurl；其它直链原样返回 */
+  private async playableUrl(src: any): Promise<{ url: string; referer: string } | null> {
+    const url = String(src.url || '');
+    if (src.aweme_id && this.apify.configured) {
+      try {
+        const v = await this.apify.fetchByUrl(String(src.aweme_id));
+        if (v.video_url) return { url: v.video_url, referer: 'https://www.douyin.com/' };
+      } catch (e) {
+        this.logger.warn(`抖音重抓失败，尝试原链: ${(e as Error).message}`);
+      }
+    }
+    if (/bilibili\.com\/video\/(BV[0-9A-Za-z]+)/.test(url)) {
+      const bv = url.match(/\/video\/(BV[0-9A-Za-z]+)/)![1];
+      try {
+        const head: any = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bv}`, {
+          headers: { referer: 'https://www.bilibili.com/', 'user-agent': 'Mozilla/5.0' },
+          signal: AbortSignal.timeout(10_000),
+        }).then((r) => r.json());
+        const cid = head?.data?.cid;
+        if (cid) {
+          const play: any = await fetch(
+            `https://api.bilibili.com/x/player/playurl?bvid=${bv}&cid=${cid}&qn=16&fnval=0`,
+            { headers: { referer: 'https://www.bilibili.com/', 'user-agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10_000) },
+          ).then((r) => r.json());
+          const dl = play?.data?.durl?.[0]?.url;
+          if (dl) return { url: dl, referer: 'https://www.bilibili.com/' };
+        }
+      } catch (e) {
+        this.logger.warn(`B站解析失败: ${(e as Error).message}`);
+      }
+    }
+    if (/^https?:\/\//.test(url)) {
+      const referer = /douyin/.test(url) ? 'https://www.douyin.com/' : /bilibili/.test(url) ? 'https://www.bilibili.com/' : '';
+      return { url, referer };
+    }
+    return null;
+  }
+
+  /** 调本机 faster-whisper 脚本做真转写；返回 null 表示失败并记日志 */
+  private runTranscription(url: string, referer: string, maxSeconds: number): Promise<{ fulltext: string; duration: number; segments: number } | null> {
+    return new Promise((resolve) => {
+      const outFile = path.join(os.tmpdir(), `md-asr-${uid()}.txt`);
+      const python = process.env.TRANSCRIBE_PYTHON || 'python3';
+      const child = spawn(python, [
+        TRANSCRIBE_SCRIPT, '--url', url, '--out', outFile,
+        '--max-seconds', String(maxSeconds), '--referer', referer,
+      ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20 * 60_000);
+      child.stdout?.on('data', (d) => { stdout += d.toString(); });
+      child.stderr?.on('data', (d) => { stderr += d.toString(); });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        let meta: any = {};
+        try { meta = JSON.parse(stdout.trim().split('\n').pop() || '{}'); } catch { /* noop */ }
+        let fulltext = '';
+        try { fulltext = fs.readFileSync(outFile, 'utf8').trim(); } catch { /* noop */ }
+        try { fs.unlinkSync(outFile); } catch { /* noop */ }
+        if (code === 0 && meta.ok && fulltext) {
+          resolve({ fulltext, duration: meta.duration ?? 0, segments: meta.segments ?? 0 });
+        } else {
+          this.logger.warn(`本地转写失败 code=${code} meta=${stdout.slice(0, 300)} stderr=${stderr.slice(-200)}`);
+          resolve(null);
+        }
+      });
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        this.logger.warn(`本地转写进程启动失败: ${e.message}`);
+        resolve(null);
+      });
+    });
+  }
+
   extract(workspaceId: string, id: string, seconds = 300) {
     const src = this.detail(id, workspaceId);
     const q = this.extractQuote({ seconds });
@@ -236,17 +315,17 @@ export class SourcesService {
       label: `提取全文 · ${src.title.slice(0, 12)}`,
       credits: q.credits,
       payload: { source_id: id },
-      run: () => {
-        const text =
-          src.fulltext ||
-          [
-            `这是一份演示全文（${src.title}）。`,
-            '开头：先把观众按在屏幕上的那一句话，通常不是最完整的那句，而是最具体的那句。',
-            '中段：把方法拆成三步，每一步都给一个可以立刻执行的动作。',
-            '结尾：留一个今天能完成的小任务，让观众带着动作离开。',
-          ].join('\n\n');
-        this.db.run('UPDATE sources SET fulltext=? WHERE id=?', text, id);
-        return { source_id: id, chars: text.length, fulltext: text };
+      run: async () => {
+        // 已转写过的直接返回，避免重复扣算力
+        if (src.fulltext && src.fulltext.trim().length > 40) {
+          return { source_id: id, chars: src.fulltext.length, fulltext: src.fulltext, cached: true };
+        }
+        const target = await this.playableUrl(src);
+        if (!target) throw new Error('该素材没有可播放的视频直链，无法本地转写');
+        const result = await this.runTranscription(target.url, target.referer, seconds);
+        if (!result) throw new Error('本地语音转写失败，请检查 python/faster-whisper 与视频直链');
+        this.db.run('UPDATE sources SET fulltext=? WHERE id=?', result.fulltext, id);
+        return { source_id: id, chars: result.fulltext.length, fulltext: result.fulltext, duration: result.duration, segments: result.segments, engine: 'faster-whisper', model: process.env.TRANSCRIBE_MODEL || 'small' };
       },
     });
     return { job_id: job.id, credits: q.credits, breakdown: q.breakdown };

@@ -15,6 +15,8 @@ import { ReviewModule } from './review/review.module';
 import { TasksModule } from './tasks/tasks.module';
 import { SettingsModule } from './settings/settings.module';
 import { VideoIntelModule } from './video-intel/video-intel.module';
+import { PluginModule } from './plugins/plugin.module';
+import { ProductionModule } from './production/production.module';
 
 @Module({
   imports: [
@@ -32,6 +34,8 @@ import { VideoIntelModule } from './video-intel/video-intel.module';
     TasksModule,
     SettingsModule,
     VideoIntelModule,
+    PluginModule,
+    ProductionModule,
   ],
   providers: [
     {

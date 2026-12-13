@@ -128,7 +128,12 @@
         <div class="grid gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
             <div class="grid gap-0.5"><strong class="text-[13px]">文本模型</strong><small class="text-[11.5px] text-muted">用于写稿、拆解、建档与复盘分析</small></div>
-            <Badge tone="success">{{ model?.model ?? 'doubao-seed-2-1-pro-260915' }}</Badge>
+            <Badge :tone="model?.local_agent && model.local_agent !== 'none' ? 'success' : 'muted'">
+              {{ model?.local_agent && model.local_agent !== 'none' ? `本机 Agent · ${model.local_agent}` : (model?.model ?? 'doubao-seed-2-1-pro-260915') }}
+            </Badge>
+          </div>
+          <div v-if="model?.local_agent && model.local_agent !== 'none'" class="rounded-[10px] border border-primary/20 bg-primary/[0.04] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-muted">
+            本机 Agent 已启用：写稿、拆解、建档等由你电脑上的 <strong class="text-foreground">{{ model.local_agent }}</strong> 用你自己的账户运行，内容在本机生成。可在服务端环境变量 <code class="rounded bg-muted px-1">AI_LOCAL_AGENT</code> 关闭。
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
             <div class="grid gap-0.5"><strong class="text-[13px]">采集服务</strong><small class="text-[11.5px] text-muted">抖音 / 小红书 / 视频号榜单与作品采集</small></div>

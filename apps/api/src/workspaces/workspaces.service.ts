@@ -458,12 +458,15 @@ export class WorkspacesService {
   private parseModel(row: any) {
     let saved: any = {};
     try { saved = JSON.parse(row?.model_config || '{}'); } catch { /* 坏数据兜底 */ }
+    const localAgent = process.env.AI_LOCAL_AGENT || '';
     return {
-      configured: !!saved.base_url,
-      managed: !saved.base_url,
+      configured: !!saved.base_url || !!localAgent,
+      managed: !saved.base_url && !localAgent,
       base_url: saved.base_url ?? '',
       api_key_set: !!saved.api_key,
       model: saved.model ?? 'doubao-seed-2-1-pro-260915',
+      // 本机 Agent 通道状态：enabled 时写稿/拆解等由用户本机 codex 真实产出
+      local_agent: localAgent || 'none',
     };
   }
 

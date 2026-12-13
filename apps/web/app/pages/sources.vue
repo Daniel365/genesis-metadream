@@ -104,9 +104,6 @@
     <!-- 今日选题推荐 -->
     <template v-else-if="tab === 'radar' && view === 'topics'">
       <Panel title="今日选题推荐" description="每天早 7 点更新，按本工作台的赛道与运营档案推荐。">
-        <template #actions>
-          <Button variant="primary" :disabled="topicBusy" @click="refreshTopics">{{ topicBusy ? '刷新中…' : '刷新今日选题' }}</Button>
-        </template>
         <SkeletonRows v-if="showTopicsSkeleton" :count="5" />
         <template v-else>
           <ol v-if="topics.length" class="grid gap-2.5">
@@ -122,7 +119,7 @@
               </div>
             </li>
           </ol>
-          <Empty v-else mark="荐" title="今天还没有推荐选题" description="点击右上角刷新今日选题，或先补齐运营档案以获得更贴合的推荐。" />
+          <Empty v-else mark="荐" title="今天还没有推荐选题" description="每天早 7 点自动更新，先补齐运营档案以获得更贴合的推荐。" />
         </template>
       </Panel>
     </template>
@@ -136,9 +133,12 @@
             <div v-for="item in items" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2">
               <div class="min-w-0">
                 <strong class="block truncate text-[13px]">{{ item.title }}</strong>
-                <small class="text-[11px] text-muted">{{ platformLabel(item.platform) }} · {{ item.author }} · 点赞 {{ item.likes }}</small>
+                <small class="text-[11px] text-muted">{{ platformLabel(item.platform) }} · {{ item.author }} · 点赞 {{ item.likes }}<template v-if="item.fulltext?.trim()?.length > 40"> · 已转写 {{ item.fulltext.length }} 字</template></small>
               </div>
-              <div class="flex gap-1.5">
+              <div class="flex flex-wrap justify-end gap-1.5">
+                <Button size="sm" :disabled="transcribingId === item.id" @click="extractTranscript(item)">
+                  {{ transcribingId === item.id ? '转写中…' : (item.fulltext?.trim()?.length > 40 ? '查看文案' : '提取口播文案') }}
+                </Button>
                 <Button size="sm" @click="navigateTo(`/writing?source=${item.id}`)">写稿</Button>
                 <Button size="sm" @click="toggleSave(item)">{{ item.saved ? '取消收藏' : '收藏' }}</Button>
               </div>
@@ -295,6 +295,26 @@
       :items="previewItems"
       :workspace-id="workspace?.id"
     />
+
+    <!-- 口播文案抽屉 -->
+    <Dialog v-model="transcriptOpen" title="口播文案" :description="transcriptTitle">
+      <div class="grid gap-3">
+        <div v-if="transcriptLoading" class="grid gap-2">
+          <Skeleton variant="line" class="w-1/2" />
+          <Skeleton variant="text" class="w-full" />
+          <Skeleton variant="text" class="w-11/12" />
+          <Skeleton variant="text" class="w-4/5" />
+          <p class="text-xs text-muted">本地转写中，1 分钟音频约需十几秒，请稍候…</p>
+        </div>
+        <template v-else>
+          <p v-if="transcriptText" class="whitespace-pre-wrap text-[13px] leading-7">{{ transcriptText }}</p>
+          <Empty v-else mark="文" title="还没有文案" description="本地转写失败或该视频没有音轨。" />
+        </template>
+      </div>
+      <template #footer>
+        <Button size="sm" @click="transcriptOpen = false">关闭</Button>
+      </template>
+    </Dialog>
   </div>
 </template>
 
@@ -325,6 +345,11 @@ const topicBusy = ref(false);
 const showTopicsSkeleton = useDeferredLoading(topicBusy);
 const importing = ref(false);
 const importText = ref('');
+const transcribingId = ref('');
+const transcriptOpen = ref(false);
+const transcriptLoading = ref(false);
+const transcriptText = ref('');
+const transcriptTitle = ref('');
 const items = ref<any[]>([]);
 const topics = ref<any[]>([]);
 const topicsLoaded = ref(false);
@@ -547,6 +572,50 @@ const toggleSave = async (item: any) => {
     item.saved = !item.saved;
   } catch (e: any) {
     notify(e.message ?? '操作失败');
+  }
+};
+
+/** 本地 faster-whisper 转写：先扣积分建 job，再轮询到 success 后展示全文 */
+const extractTranscript = async (item: any) => {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id || transcribingId.value) return;
+  const existing = (item.fulltext ?? '').trim();
+  if (existing.length > 40) {
+    transcriptTitle.value = item.title;
+    transcriptText.value = existing;
+    transcriptOpen.value = true;
+    return;
+  }
+  transcribingId.value = item.id;
+  transcriptTitle.value = `正在转写：${item.title}`;
+  transcriptText.value = '';
+  transcriptLoading.value = true;
+  transcriptOpen.value = true;
+  try {
+    const res = await api.post(`/workspaces/${id}/sources/${item.id}/extract`, { seconds: 1800 });
+    const jobId = res?.job_id;
+    if (!jobId) throw new Error('转写任务创建失败');
+    let done: any = null;
+    for (let i = 0; i < 180; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      done = await api.get(`/workspaces/${id}/jobs/${jobId}`);
+      if (done?.status === 'success' || done?.status === 'failed') break;
+    }
+    if (done?.status !== 'success') throw new Error(done?.error ?? '转写超时，请稍后再试');
+    const text = String(done?.result?.fulltext ?? '');
+    transcriptTitle.value = `${item.title} · ${done.result?.segments ?? 0} 段 / ${done.result?.duration?.toFixed?.(0) ?? 0} 秒`;
+    transcriptText.value = text;
+    item.fulltext = text;
+    const idx = items.value.findIndex((i) => i.id === item.id);
+    if (idx >= 0) items.value[idx] = { ...item };
+    notify(`转写完成，共 ${text.length} 字`);
+  } catch (e: any) {
+    transcriptTitle.value = `转写失败：${item.title}`;
+    transcriptText.value = '';
+    notify(e.message ?? '转写失败');
+  } finally {
+    transcribingId.value = '';
+    transcriptLoading.value = false;
   }
 };
 

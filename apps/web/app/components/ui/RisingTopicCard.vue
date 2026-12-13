@@ -12,11 +12,17 @@
           以{{ platformLabel }}飙升热点为优先，区分原生热点与趋势参考 · 对比两段等长 7 天窗口 · 更新 {{ data?.updatedAt || '—' }}
         </p>
       </div>
-      <button type="button" class="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-muted-foreground hover:text-foreground" @click="emit('refresh')">
-        <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />刷新信号
-      </button>
+      <div class="flex shrink-0 items-center gap-3">
+        <button type="button" class="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground hover:text-foreground" @click="collapsed = !collapsed">
+          <ChevronDown class="h-3.5 w-3.5 transition-transform" :class="collapsed && '-rotate-90'" />{{ collapsed ? '展开' : '收起' }}
+        </button>
+        <button type="button" class="inline-flex items-center gap-1 text-[11.5px] text-muted-foreground hover:text-foreground" @click="emit('refresh')">
+          <RefreshCw class="h-3.5 w-3.5" :class="loading && 'animate-spin'" />刷新信号
+        </button>
+      </div>
     </header>
 
+    <div v-show="!collapsed">
     <div v-if="!topics.length" class="grid place-items-center px-5 py-10 text-center">
       <div class="grid gap-2">
         <Flame class="mx-auto h-7 w-7 text-muted-foreground/40" />
@@ -138,12 +144,13 @@
         </div>
       </div>
     </template>
+    </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { BarChart3, ChevronRight, FileText, Flame, RefreshCw, Scissors, Zap } from 'lucide-vue-next';
+import { BarChart3, ChevronDown, ChevronRight, FileText, Flame, RefreshCw, Scissors, Zap } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 const fmtNum = (n: number) => (n ?? 0) >= 10000 ? `${((n ?? 0) / 10000).toFixed(1)}万` : String(n ?? 0);
 
@@ -157,6 +164,7 @@ type Topic = {
 
 const props = defineProps<{ data: any; loading?: boolean }>();
 const emit = defineEmits<{ refresh: []; action: [payload: { type: string; topic: Topic }] }>();
+const collapsed = ref(false);
 
 const topics = computed<Topic[]>(() => props.data?.topics ?? []);
 const activeId = ref('');

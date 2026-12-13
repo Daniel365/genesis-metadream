@@ -1,4 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { spawn } from 'node:child_process';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 export interface GenerateOptions {
   mode: 'rewrite' | 'original' | 'continuation';
@@ -39,15 +43,56 @@ export class AiService {
       base: process.env.OPENAI_BASE_URL || '',
       key: process.env.OPENAI_API_KEY || '',
       model: process.env.OPENAI_MODEL || 'doubao-seed-2-1-pro-260915',
+      // 本地 Agent 通道：AI_LOCAL_AGENT=codex 时优先用本机 codex CLI 生成真实内容
+      localAgent: process.env.AI_LOCAL_AGENT || '',
+      codexBin: process.env.AI_CODEX_BIN || 'codex',
+      codexTimeout: Number(process.env.AI_CODEX_TIMEOUT || 90_000),
     };
   }
 
   get live() {
-    return !!(this.cfg().base && this.cfg().key);
+    const c = this.cfg();
+    return !!(c.localAgent || (c.base && c.key));
+  }
+
+  /** 本机 Codex CLI 非交互执行：用户自己的账户/配置，产物是真实模型输出而非模板 */
+  private async codexComplete(prompt: string, system: string): Promise<string> {
+    const { codexBin, codexTimeout } = this.cfg();
+    const dir = await mkdtemp(join(tmpdir(), 'metadream-ai-'));
+    const out = join(dir, 'answer.txt');
+    const full = `${system}\n\n---\n\n${prompt}`;
+    try {
+      return await new Promise<string>((resolve) => {
+        // 用 spawn + stdin:'ignore'：codex 检测到可读 stdin 会一直等待额外输入，execFile 的 pipe stdin 会卡住
+        const child = spawn(
+          codexBin,
+          ['exec', '--skip-git-repo-check', '-o', out, full],
+          { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } },
+        );
+        let settled = false;
+        const finish = (v: string) => { if (!settled) { settled = true; resolve(v); } };
+        const timer = setTimeout(() => child.kill('SIGTERM'), codexTimeout);
+        child.on('error', () => { clearTimeout(timer); finish(''); });
+        child.on('close', async (code) => {
+          clearTimeout(timer);
+          if (code !== 0) return finish('');
+          try { finish((await readFile(out, 'utf8')).trim() || ''); } catch { finish(''); }
+        });
+      });
+    } catch {
+      return '';
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   async chat(prompt: string, system = '你是一位中文口播稿编导，输出自然、口语化、有节奏感的中文。'): Promise<string> {
-    const { base, key, model } = this.cfg();
+    const { base, key, model, localAgent } = this.cfg();
+    if (localAgent === 'codex') {
+      const out = await this.codexComplete(prompt, system);
+      if (out) return out;
+      // 本地 Agent 失败则继续尝试云端 provider，再退回模板
+    }
     if (!base || !key) return '';
     try {
       const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {

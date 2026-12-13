@@ -1,31 +1,206 @@
 <template>
   <div class="page-stack">
-    <PageHeader eyebrow="STAGE 03 · 成片" title="成片（待开发）" description="视频包装、语音合成与自动剪辑正在开发中，上线后会出现在这里。">
+    <PageHeader eyebrow="STAGE 03 · 成片" title="成片" description="把定稿口播稿交给本机流水线，自动配音、打轴、按段落拼画面，输出 9:16 竖版或 16:9 横版成片。">
       <template #actions>
-        <Button size="sm" @click="navigateTo('/writing')">先去写稿</Button>
+        <span class="flex items-center gap-2"><ScopeBadge scope="workspace" /><Button size="sm" @click="reload(true)">刷新列表</Button></span>
       </template>
     </PageHeader>
 
     <StageNotice v-if="!stageOn" index="03" label="成片" />
 
-    <Panel title="这一阶段会做什么" description="把定稿的口播稿交给系统，自动完成配音、字幕、画面与封面，直接产出可发布的成片。">
-      <ul class="grid gap-2 text-[12.5px] leading-relaxed text-muted-foreground">
-        <li>· 定稿口播 → 语音合成，可选音色与语速，按分钟计费。</li>
-        <li>· 自动打轴生成字幕，支持双语与关键词高亮。</li>
-        <li>· 按稿件段落自动匹配画面素材，输出 9:16 与 16:9 两个版本。</li>
-        <li>· 与「04 视频封面」联动，成片直接带封面导出。</li>
-      </ul>
-      <div class="mt-4 flex flex-wrap gap-2">
-        <Badge tone="muted">开发中</Badge>
-        <Badge tone="outline">暂不可用</Badge>
-      </div>
-    </Panel>
+    <div class="grid gap-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+      <div class="grid content-start gap-4">
+        <Panel title="新建成片" description="口播稿按空行或换行拆段，每段单独配音并生成画面。">
+          <div class="grid gap-3">
+            <Label label="标题（可选）">
+              <Input v-model="form.title" maxlength="80" placeholder="留空则取口播稿第一行" />
+            </Label>
+            <Label label="口播稿">
+              <Textarea v-model="form.script" rows="9" maxlength="16000" placeholder="粘贴定稿口播稿，空行分段。例如：&#10;&#10;大家好，今天聊聊……&#10;&#10;第一点，……" />
+            </Label>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <Label label="画幅">
+                <Segmented v-model="form.ratio" :options="[{ key: '9:16', label: '9:16 竖版' }, { key: '16:9', label: '16:9 横版' }]" />
+              </Label>
+              <Label label="音色">
+                <Select v-model="form.voice">
+                  <option v-for="v in voices" :key="v.value" :value="v.value">{{ v.label }}</option>
+                </Select>
+              </Label>
+            </div>
+            <p class="text-[11px] leading-relaxed text-muted">本机 macOS say 合成语音；声音不可用时自动降级为静音并在结果里标注。</p>
+            <Button variant="primary" size="lg" class="w-fit" :disabled="busy || !form.script.trim()" @click="submit">
+              {{ busy ? '提交中…' : '生成成片' }}
+            </Button>
+          </div>
+        </Panel>
 
-    <Empty mark="片" title="还没有可处理的成片任务" description="先在「02 成稿」把稿件定稿，成片功能上线后即可一键生成。" />
+        <Panel title="产出说明" description="当前为本地合成：渐变背景 + 中文字幕烧录 + 缓慢推近动效。">
+          <ul class="grid gap-1.5 text-[12px] leading-relaxed text-muted">
+            <li>· 每段口播生成独立静态画面，zoompan 缓慢推近后总装。</li>
+            <li>· 同时输出 .srt 字幕文件，可下载后二次剪辑复用。</li>
+            <li>· 视频仅存于当前工作台目录，支持在线预览与下载。</li>
+          </ul>
+        </Panel>
+      </div>
+
+      <Panel title="成片任务" description="生成在后台异步进行，进行中任务会自动刷新状态与进度。">
+        <template #actions><Badge tone="muted">{{ jobs.length }} 个任务</Badge></template>
+
+        <SkeletonRows v-if="showListSkeleton" :count="4" />
+        <template v-else>
+          <div v-if="error" class="rounded-[10px] border border-destructive/30 bg-destructive/8 px-3 py-2 text-[12px] text-destructive">{{ error }}</div>
+          <div v-else-if="jobs.length" class="grid gap-3">
+            <article v-for="job in jobs" :key="job.id" class="grid gap-2.5 rounded-[12px] border border-border p-3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="grid min-w-0 gap-0.5">
+                  <strong class="truncate text-[13.5px] font-semibold">{{ job.title }}</strong>
+                  <small class="text-[11px] text-muted">{{ job.ratio }} · {{ job.voice }} · {{ fmtTime(job.created_at) }}</small>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <Badge :tone="statusTone(job.status)">{{ statusLabel(job.status) }}</Badge>
+                  <Button size="sm" variant="ghost" :disabled="busy" @click="removeJob(job)"><Trash2 class="h-3.5 w-3.5" />删除</Button>
+                </div>
+              </div>
+
+              <div v-if="job.status === 'running' || job.status === 'queued'" class="grid gap-1">
+                <div class="h-1.5 overflow-hidden rounded-full bg-secondary">
+                  <div class="h-full rounded-full bg-primary transition-all" :style="{ width: `${job.progress}%` }" />
+                </div>
+                <small class="text-[11px] text-muted">{{ job.status === 'queued' ? '排队中' : `合成中 ${job.progress}%` }}</small>
+              </div>
+
+              <div v-if="job.error" class="rounded-[8px] border border-destructive/30 bg-destructive/8 px-2.5 py-1.5 text-[11.5px] text-destructive">{{ job.error }}</div>
+              <div v-if="job.result?.warnings?.length" class="rounded-[8px] border border-border bg-secondary/40 px-2.5 py-1.5 text-[11px] text-muted">
+                {{ job.result.warnings.join('；') }}
+              </div>
+
+              <div v-if="job.status === 'success' && job.output_url" class="flex flex-wrap gap-3 items-start rounded-[10px] border border-border bg-secondary/20 p-2.5">
+                <video :src="job.output_url" controls preload="metadata" class="w-full max-w-[280px] rounded-[8px] bg-black" />
+                <div class="grid flex-1 content-start gap-2">
+                  <small class="text-[11px] text-muted">{{ job.result?.duration }} 秒 · {{ job.result?.segments }} 段 · {{ fmtSize(job.result?.size) }}</small>
+                  <div class="flex flex-wrap gap-1.5">
+                    <Button size="sm" as="a" :href="job.output_url" download><Download class="h-3.5 w-3.5" />下载 MP4</Button>
+                    <Button v-if="job.srt_url" size="sm" as="a" :href="job.srt_url" download><Download class="h-3.5 w-3.5" />下载字幕</Button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          </div>
+          <Empty v-else mark="片" title="还没有成片任务" description="左侧填入口播稿，选择画幅与音色，点击「生成成片」即可开始。" />
+        </template>
+      </Panel>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-useHead({ title: `成片（待开发）· ${useAppConfig().brand.name}` });
+import { Download, Trash2 } from 'lucide-vue-next';
+
+useHead({ title: `成片 · ${useAppConfig().brand.name}` });
+
+const api = useApi();
+const workspace = useWorkspace();
 const stageOn = computed(() => stageEnabled('production'));
+
+interface Job {
+  id: string;
+  title: string;
+  status: 'queued' | 'running' | 'success' | 'failed';
+  progress: number;
+  ratio: string;
+  voice: string;
+  source_id?: string;
+  output_name?: string;
+  srt_name?: string;
+  output_url?: string;
+  srt_url?: string;
+  error?: string;
+  result?: { duration?: number; segments?: number; size?: number; warnings?: string[]; error?: string } | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const voices = [
+  { value: 'Tingting', label: '婷婷（女声）' },
+  { value: 'Eddy', label: 'Eddy（男声）' },
+  { value: 'Flo', label: 'Flo（女声）' },
+];
+
+const form = reactive({ title: '', script: '', ratio: '9:16', voice: 'Tingting' });
+const jobs = ref<Job[]>([]);
+const listLoading = ref(false);
+const busy = ref(false);
+const error = ref('');
+const showListSkeleton = useDeferredLoading(listLoading);
+
+const fmtTime = (s?: string) => (s ? new Date(s).toLocaleString('zh-CN', { hour12: false }) : '');
+const fmtSize = (n?: number) => (n ? `${(n / 1024).toFixed(1)} KB` : '');
+const statusLabel = (s: Job['status']) => ({ queued: '排队中', running: '合成中', success: '已完成', failed: '失败' })[s] ?? s;
+const statusTone = (s: Job['status']): 'accent' | 'muted' | 'success' | 'danger' =>
+  ({ queued: 'muted', running: 'accent', success: 'success', failed: 'danger' } as const)[s] ?? 'muted';
+
+async function reload(force = false) {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id) return;
+  if (force) listLoading.value = true;
+  try {
+    jobs.value = await api.get<Job[]>(`/workspaces/${id}/production/jobs`);
+    error.value = '';
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '任务列表加载失败';
+  } finally {
+    listLoading.value = false;
+  }
+}
+
+async function submit() {
+  const script = form.script.trim();
+  if (!script) return;
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    const job = await api.post<Job>(`/workspaces/${id}/production/jobs`, {
+      script,
+      title: form.title.trim(),
+      ratio: form.ratio,
+      voice: form.voice,
+    });
+    jobs.value = [job, ...jobs.value];
+    form.script = '';
+    form.title = '';
+    notify('成片任务已提交，正在后台合成');
+    await reload();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '提交失败';
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function removeJob(job: Job) {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id) return;
+  busy.value = true;
+  try {
+    await api.del(`/workspaces/${id}/production/jobs/${job.id}`);
+    jobs.value = jobs.value.filter((j) => j.id !== job.id);
+    notify('已删除成片任务及产物');
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '删除失败';
+  } finally {
+    busy.value = false;
+  }
+}
+
+let timer: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+  void reload();
+  timer = setInterval(() => {
+    if (jobs.value.some((j) => j.status === 'queued' || j.status === 'running')) void reload();
+  }, 3000);
+});
+onUnmounted(() => { if (timer) clearInterval(timer); });
 </script>

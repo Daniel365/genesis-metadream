@@ -402,6 +402,10 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     return this.db.prepare(sql).run(...params);
   }
 
+  exec(sql: string) {
+    return this.db.exec(sql);
+  }
+
   tx<T>(fn: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {

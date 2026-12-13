@@ -61,6 +61,7 @@
           >
             <component :is="item.icon" class="h-4 w-4 shrink-0" :class="route.path === item.path ? 'opacity-100' : 'opacity-65'" />
             <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
+            <span v-if="!collapsed && item.badge" class="ml-auto rounded-full border border-border px-1.5 py-0.5 text-[9px] text-muted-foreground">{{ item.badge }}</span>
           </button>
         </li>
       </ul>
@@ -117,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { BookOpen, ChevronsUpDown, Gem, Package, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
+import { Blocks, BookOpen, ChevronsUpDown, Gem, Package, PlugZap, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 defineProps<{ open?: boolean; collapsed?: boolean }>();
@@ -152,16 +153,28 @@ const stageOn = (key: string) => {
 const flow = computed(() =>
   allFlow.filter((f) => stageOn(f.stage)).map((f) => ({ ...f, disabled: false })),
 );
-const studio = [
+const studioBase = [
   { label: '任务与成果', path: '/tasks', icon: Package },
   { label: '会员与积分', path: '/billing', icon: Gem },
   { label: '邀请奖励', path: '/referral', icon: Ticket },
   { label: '工作台设置', path: '/settings', icon: SlidersHorizontal },
 ];
-const resources = [
+const resourcesBase = [
   { label: 'IP 风格', path: '/styles', icon: Sparkles },
   { label: '帮助与产品手册', path: '/help', icon: BookOpen },
 ];
+/** 插件 slot 聚合：manifest 声明的入口插进对应分区，插件页自身始终可见 */
+const pluginSlots = usePluginSlots();
+const pluginNav = (section: string) =>
+  (pluginSlots.value ?? [])
+    .filter((s) => s.section === section)
+    .map((s) => ({ label: s.label, path: s.path, icon: PlugZap, badge: s.badge }));
+const studio = computed(() => [
+  ...studioBase,
+  ...pluginNav('studio'),
+  { label: '插件管理', path: '/plugins', icon: Blocks },
+]);
+const resources = computed(() => [...resourcesBase, ...pluginNav('resources')]);
 const accountActions = [
   { label: '账户信息', run: () => notify(`当前账号：${me.value?.email}`) },
   { label: '空间设置', run: () => navigateTo('/settings') },
@@ -183,6 +196,7 @@ const go = (item: any) => {
 };
 
 onMounted(async () => {
+  void loadPluginSlots();
   try {
     if (!workspaces.value.length) workspaces.value = await api.get('/workspaces');
     if (!workspace.value && workspaces.value.length) workspace.value = workspaces.value[0];
