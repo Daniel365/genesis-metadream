@@ -378,7 +378,7 @@ export class VideoIntelService implements OnModuleInit {
     const v = this.video(ws, vid);
     if (v.summary) return { summary: v.summary };
     const prompt = `请为以下抖音视频生成一段中文摘要，突出内容主题、核心观点、受众价值。\n标题：${v.title}\n话题：${v.hashtags}\n作者：${v.author_nickname}`;
-    let text = await this.ai.chat(prompt, '你是短视频内容分析助手，输出简洁中文摘要。');
+    let text = await this.ai.chat(prompt, '你是短视频内容分析助手，输出简洁中文摘要。', 'sources');
     if (!text) text = `【演示摘要】${v.title} —— 围绕 ${JSON.parse(v.hashtags || '[]').join('、') || '相关主题'} 展开，展示了一套可落地的方法与思路。`;
     this.db.run('UPDATE video_intel SET summary=?, status=? WHERE id=?', text, v.status === 'new' ? 'summarized' : v.status, vid);
     return { summary: text };
@@ -388,7 +388,7 @@ export class VideoIntelService implements OnModuleInit {
     const v = this.video(ws, vid);
     if (v.breakdown) return { breakdown: v.breakdown };
     const prompt = `请拆解以下抖音视频的选题结构：开场钩子、内容结构、爆款要素、可复用选题角度。\n标题：${v.title}\n话题：${v.hashtags}`;
-    let text = await this.ai.chat(prompt, '你是短视频编导，输出结构化中文拆解。');
+    let text = await this.ai.chat(prompt, '你是短视频编导，输出结构化中文拆解。', 'sources');
     if (!text) text = `【演示拆解】\n开场钩子：${v.title.slice(0, 20)}…\n结构：痛点引入 → 方法拆解 → 行动号召\n爆款要素：强话题标签 + 具体收益点\n可复用角度：把「${v.title.slice(0, 12)}」改写为你的领域版本。`;
     this.db.run('UPDATE video_intel SET breakdown=?, status=? WHERE id=?', text, 'broken_down', vid);
     return { breakdown: text };

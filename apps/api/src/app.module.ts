@@ -17,6 +17,9 @@ import { SettingsModule } from './settings/settings.module';
 import { VideoIntelModule } from './video-intel/video-intel.module';
 import { PluginModule } from './plugins/plugin.module';
 import { ProductionModule } from './production/production.module';
+import { LibraryModule } from './library/library.module';
+import { SkillModule } from './skills/skill.module';
+import { AgenticModule } from './agentic/agentic.module';
 
 @Module({
   imports: [
@@ -36,11 +39,15 @@ import { ProductionModule } from './production/production.module';
     VideoIntelModule,
     PluginModule,
     ProductionModule,
+    LibraryModule,
+    SkillModule,
+    AgenticModule,
   ],
   providers: [
+    WorkspaceGuard,
     {
       provide: APP_GUARD,
-      useClass: WorkspaceGuard,
+      useExisting: WorkspaceGuard,
     },
   ],
 })

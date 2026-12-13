@@ -26,6 +26,18 @@ export const fmtYuan = (fen: number) => `¥${(fen / 100).toFixed(2)}`;
 
 const WS_KEY = 'metadream-workspace';
 
+/** 是否已登录（有 sid cookie 才算，服务端 status 也认这个） */
+export const isAuthenticated = async (): Promise<boolean> => {
+  if (import.meta.server) return false;
+  try {
+    const api = useApi();
+    const status = await api.get<any>('/auth/status');
+    return Boolean(status?.authenticated);
+  } catch {
+    return false;
+  }
+};
+
 export const readStoredWorkspace = (): string => {
   if (import.meta.server) return '';
   try {

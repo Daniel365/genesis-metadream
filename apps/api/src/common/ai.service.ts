@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { SkillService } from '../skills/skill.service';
+import { SkillSurface, isSkillSurface } from '../skills/skill.entity';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -38,6 +40,8 @@ const CLOSERS = [
 
 @Injectable()
 export class AiService {
+  constructor(private readonly skills: SkillService) {}
+
   private cfg() {
     return {
       base: process.env.OPENAI_BASE_URL || '',
@@ -86,7 +90,18 @@ export class AiService {
     }
   }
 
-  async chat(prompt: string, system = '你是一位中文口播稿编导，输出自然、口语化、有节奏感的中文。'): Promise<string> {
+  async chat(
+    prompt: string,
+    system = '你是一位中文口播稿编导，输出自然、口语化、有节奏感的中文。',
+    surface: SkillSurface | string = 'writing',
+  ): Promise<string> {
+    try {
+      // 非环节标识（如 copilot / copilot-agent）只吃 global 技能，避免误注入环节专属技能
+      const hits = this.skills.context(isSkillSurface(surface) ? surface : 'global');
+      if (hits.length) {
+        system += `\n\n[可用技能，命中再读详情]\n${hits.map((s) => `- ${s.name}: ${s.description}`).join('\n')}`;
+      }
+    } catch { /* 技能模块不可用时不阻塞 AI */ }
     const { base, key, model, localAgent } = this.cfg();
     if (localAgent === 'codex') {
       const out = await this.codexComplete(prompt, system);
@@ -116,8 +131,11 @@ export class AiService {
   }
 
   /** 段落级改写：保留原稿开头逐字，后面按 goals 重组 */
-  async write(opts: GenerateOptions): Promise<{ title: string; body: string; changelog: string[] }> {
-    const live = await this.chat(this.promptFor(opts));
+  async write(
+    opts: GenerateOptions,
+    surface: SkillSurface = 'writing',
+  ): Promise<{ title: string; body: string; changelog: string[] }> {
+    const live = await this.chat(this.promptFor(opts), undefined, surface);
     if (live) {
       const [first, ...rest] = live.split(/\n{2,}/);
       return { title: (first || '').replace(/^#+\s*/, '').slice(0, 40), body: rest.join('\n\n') || live, changelog: ['模型直出'] };
@@ -216,7 +234,7 @@ export class AiService {
   }
 
   async variants(opts: GenerateOptions) {
-    const base = await this.write(opts);
+    const base = await this.write(opts, 'writing');
     const cuts = ['从反常识切入', '从个人经历切入', '从具体数字切入'];
     return cuts.map((cut, i) => ({
       label: `版本 ${i + 1} · ${cut}`,
@@ -229,6 +247,7 @@ export class AiService {
     const live = await this.chat(
       `把下面这份口播稿扩写成公众号深度长文，类型：${articleType}。要求：开头 80 字内给出结论，正文分 3~5 个二级小标题，每节 2~3 段，结尾给可执行清单。${requirements ? '附加要求：' + requirements : ''}\n\n标题：${title}\n\n正文：\n${body}`,
       '你是中文科技/成长类公众号主笔，擅长结构化长文。',
+      'repurpose',
     );
     if (live) return live;
     const secs = [

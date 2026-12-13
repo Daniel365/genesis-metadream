@@ -62,52 +62,17 @@
 <script setup lang="ts">
 import { PlugZap, RefreshCw } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
-import type { PluginItem } from '~/composables/usePlugins';
+import type { PluginItem } from '~/types/plugin';
 
-const api = useApi();
-const notify = useToast();
-const plugins = ref<PluginItem[]>([]);
-const loading = ref(false);
-const rescanning = ref(false);
-const error = ref('');
+const center = usePluginCenter();
+const plugins = computed(() => center.plugins.value);
+const loading = computed(() => center.loading.value && !center.loaded.value);
+const rescanning = computed(() => center.loading.value);
+const error = computed(() => center.error.value);
 
-const load = async () => {
-  loading.value = true;
-  error.value = '';
-  try {
-    const data = await api.get<{ plugins: PluginItem[] }>('/plugins');
-    plugins.value = data?.plugins ?? [];
-  } catch (e: any) {
-    error.value = e?.message ?? '插件列表加载失败';
-  } finally {
-    loading.value = false;
-  }
-};
-
-const rescan = async () => {
-  rescanning.value = true;
-  try {
-    const data = await api.post<{ plugins: PluginItem[] }>('/plugins/rescan');
-    plugins.value = data?.plugins ?? [];
-    await loadPluginSlots(true);
-    notify('已重新扫描插件目录');
-  } catch (e: any) {
-    notify(`扫描失败：${e?.message ?? ''}`);
-  } finally {
-    rescanning.value = false;
-  }
-};
-
-const toggle = async (p: PluginItem) => {
-  try {
-    await api.post(`/plugins/${p.id}/toggle`, { enabled: !p.enabled });
-    p.enabled = !p.enabled;
-    await loadPluginSlots(true);
-    notify(`${p.name} 已${p.enabled ? '启用' : '停用'}`);
-  } catch (e: any) {
-    notify(`操作失败：${e?.message ?? ''}`);
-  }
-};
+const load = () => center.refresh();
+const rescan = () => center.rescan();
+const toggle = (p: PluginItem) => center.setEnabled(p.id, !p.enabled);
 
 onMounted(load);
 </script>

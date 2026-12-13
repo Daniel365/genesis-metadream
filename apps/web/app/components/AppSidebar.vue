@@ -70,47 +70,122 @@
       <div v-else class="my-2 border-t border-border" />
       <ul class="grid gap-0.5">
         <li v-for="item in resources" :key="item.path">
-          <button type="button" :title="collapsed ? item.label : undefined" :class="navClass(item.path, false)" @click="go(item)">
-            <component :is="item.icon" class="h-4 w-4 shrink-0 opacity-65" />
+          <button
+            type="button"
+            :title="collapsed ? item.label : undefined"
+            :class="navClass(item.path, false)"
+            :aria-current="item.path && route.path === item.path ? 'page' : undefined"
+            @click="go(item)"
+          >
+            <component :is="item.icon" class="h-4 w-4 shrink-0" :class="item.path && route.path === item.path ? 'opacity-100' : 'opacity-65'" />
             <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
+            <span v-if="!collapsed && item.badge" class="ml-auto rounded-full border border-border px-1.5 py-0.5 text-[9px] text-muted-foreground">{{ item.badge }}</span>
           </button>
         </li>
       </ul>
+
+      <!-- 帮助：单独一行，不占「资源」组的位置 -->
+      <div class="mt-2 border-t border-border/70 pt-2">
+        <NuxtLink
+          to="/help"
+          :title="collapsed ? '帮助与产品手册' : undefined"
+          :aria-current="route.path === '/help' ? 'page' : undefined"
+          :class="cn(
+            'flex items-center gap-2.5 rounded-lg text-[12.5px] text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground',
+            collapsed ? 'justify-center px-0 py-2' : 'px-2 py-1.5',
+            route.path === '/help' && 'bg-secondary/70 text-foreground',
+          )"
+          @click="close"
+        >
+          <BookOpen class="h-4 w-4 shrink-0 opacity-70" />
+          <span v-if="!collapsed" class="truncate">帮助与产品手册</span>
+        </NuxtLink>
+      </div>
     </nav>
 
-    <!-- 账户 -->
-    <div class="shrink-0 border-t border-border p-1.5">
-      <div v-if="!collapsed" class="flex items-center gap-2">
+    <!-- 账户：触发器一行 + 一层浮层卡片（参考 gxai 侧栏账户区） -->
+    <div ref="accountRef" class="relative shrink-0 border-t border-border p-1.5">
+      <button
+        v-if="!collapsed"
+        type="button"
+        class="flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-secondary"
+        :class="menuOpen && 'bg-secondary/70'"
+        :aria-expanded="menuOpen"
+        aria-haspopup="menu"
+        @click="menuOpen = !menuOpen"
+      >
+        <span class="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full bg-primary/10 text-[11.5px] font-semibold text-primary">
+          <img v-if="me?.avatar" :src="me.avatar" alt="" class="h-full w-full object-cover" />
+          <template v-else>{{ initial }}</template>
+        </span>
+        <span class="min-w-0 flex-1">
+          <strong class="block truncate text-[12.5px] font-semibold leading-tight">{{ me?.name ?? '微信用户' }}</strong>
+          <small class="block truncate text-[10.5px] leading-tight text-muted-foreground">{{ me?.email ?? '—' }}</small>
+        </span>
+        <ChevronsUpDown class="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform" :class="menuOpen && 'rotate-180'" />
+      </button>
+      <div v-else class="grid justify-items-center">
         <button
           type="button"
-          class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1.5 text-left hover:bg-secondary"
+          class="grid h-8 w-8 place-items-center overflow-hidden rounded-full bg-primary/10 text-[11.5px] font-semibold text-primary hover:bg-primary/15"
+          :title="me?.email ?? '账户'"
           :aria-expanded="menuOpen"
+          aria-haspopup="menu"
           @click="menuOpen = !menuOpen"
         >
-          <span class="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-primary text-[11.5px] font-semibold text-primary-foreground">{{ (me?.name ?? '微')[0] }}</span>
-          <span class="min-w-0 flex-1">
-            <strong class="block truncate text-[12.5px] font-semibold leading-tight">{{ me?.name ?? '微信用户' }}</strong>
-            <small class="block truncate text-[10px] leading-tight text-muted-foreground">{{ me?.email }}</small>
-          </span>
-          <ChevronsUpDown class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <img v-if="me?.avatar" :src="me.avatar" alt="" class="h-full w-full object-cover" />
+          <template v-else>{{ initial }}</template>
         </button>
-        <ThemeToggle />
-      </div>
-      <div v-else class="grid justify-items-center gap-1">
-        <ThemeToggle compact />
-        <button type="button" class="grid h-8 w-8 place-items-center rounded-full bg-primary text-[11.5px] font-semibold text-primary-foreground" :title="me?.email" @click="menuOpen = !menuOpen">{{ (me?.name ?? '微')[0] }}</button>
       </div>
 
-      <div v-if="menuOpen" :class="cn('mt-1.5 grid gap-0.5 rounded-lg border border-border bg-popover p-1.5 shadow-lg', collapsed && 'absolute bottom-2 left-[64px] w-56')">
-        <div class="grid px-2 py-1">
-          <strong class="truncate text-[12.5px]">{{ me?.name }}</strong>
-          <small class="block truncate text-[10.5px] text-muted-foreground">{{ me?.email }}</small>
+      <Transition
+        enter-active-class="transition duration-150 ease-out"
+        enter-from-class="translate-y-1 opacity-0"
+        leave-active-class="transition duration-100 ease-in"
+        leave-to-class="translate-y-1 opacity-0"
+      >
+        <div
+          v-if="menuOpen"
+          role="menu"
+          :class="cn(
+            'absolute z-[60] w-[210px] rounded-[10px] border border-border bg-popover p-1.5 shadow-[0_14px_40px_-12px_rgba(0,0,0,0.22)]',
+            collapsed ? 'bottom-1.5 left-[54px]' : 'bottom-full left-1.5 mb-1',
+          )"
+        >
+          <!-- 身份块：无 hover，只读展示 -->
+          <div class="grid gap-0.5 px-2.5 py-2">
+            <strong class="text-[13px] font-semibold leading-snug">{{ me?.name ?? '微信用户' }}</strong>
+            <small class="break-all text-[11px] leading-snug text-muted-foreground">{{ me?.email ?? '—' }}</small>
+          </div>
+          <div class="-mx-1.5 my-1 border-t border-border" />
+
+          <button
+            v-for="a in menuActions"
+            :key="a.label"
+            type="button"
+            role="menuitem"
+            class="flex w-full items-center rounded-md px-2.5 py-2 text-left text-[13px] text-foreground/85 transition-colors hover:bg-secondary hover:text-foreground"
+            @click="runMenuAction(a)"
+          >
+            {{ a.label }}
+          </button>
+
+          <div class="-mx-1.5 my-1 border-t border-border" />
+          <button
+            type="button"
+            role="menuitem"
+            class="flex w-full items-center rounded-md px-2.5 py-2 text-left text-[13px] text-destructive transition-colors hover:bg-destructive/10"
+            @click="runLogout"
+          >
+            退出登录
+          </button>
         </div>
-        <button v-for="a in accountActions" :key="a.label" type="button" class="rounded-md px-2 py-1.5 text-left text-[12.5px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click="a.run">{{ a.label }}</button>
-        <button type="button" class="rounded-md px-2 py-1.5 text-left text-[12.5px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click="navigateTo('/help')">帮助与产品手册</button>
-      </div>
+      </Transition>
     </div>
   </aside>
+
+  <AppAccountDialog v-model="accountOpen" :mode="accountMode" @switch="accountMode = $event" @logout="onDialogLogout" />
+  <PluginCenterDrawer />
 
   <Transition enter-active-class="transition-opacity" enter-from-class="opacity-0" leave-active-class="transition-opacity" leave-to-class="opacity-0">
     <div v-if="open" class="fixed inset-0 z-40 bg-black/45 lg:hidden" @click="close" />
@@ -118,7 +193,7 @@
 </template>
 
 <script setup lang="ts">
-import { Blocks, BookOpen, ChevronsUpDown, Gem, Package, PlugZap, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
+import { Blocks, BookOpen, ChevronsUpDown, Gem, Package, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 defineProps<{ open?: boolean; collapsed?: boolean }>();
@@ -130,10 +205,13 @@ const me = useMe();
 const workspace = useWorkspace();
 const api = useApi();
 const menuOpen = ref(false);
+const accountRef = ref<HTMLElement | null>(null);
 const workspaces = useWorkspaces();
 const settingsCache = useWorkspaceSettings();
 
 const close = () => emit('close');
+
+const initial = computed(() => String(me.value?.name ?? '微').slice(0, 1) || '微');
 
 const allFlow = [
   { index: '01', label: '选题', path: '/sources', stage: 'sources' },
@@ -160,26 +238,73 @@ const studioBase = [
   { label: '工作台设置', path: '/settings', icon: SlidersHorizontal },
 ];
 const resourcesBase = [
+  { label: '素材库', path: '/library', icon: Package },
+  { label: '技能管理', path: '/skills', icon: Sparkles },
   { label: 'IP 风格', path: '/styles', icon: Sparkles },
-  { label: '帮助与产品手册', path: '/help', icon: BookOpen },
 ];
-/** 插件 slot 聚合：manifest 声明的入口插进对应分区，插件页自身始终可见 */
-const pluginSlots = usePluginSlots();
-const pluginNav = (section: string) =>
-  (pluginSlots.value ?? [])
-    .filter((s) => s.section === section)
-    .map((s) => ({ label: s.label, path: s.path, icon: PlugZap, badge: s.badge }));
-const studio = computed(() => [
-  ...studioBase,
-  ...pluginNav('studio'),
-  { label: '插件管理', path: '/plugins', icon: Blocks },
+/** 插件中心统一收敛：插件入口只在 Drawer 内按 section 分组展示，侧栏恒定一个入口，插件数量与菜单项解耦 */
+const pluginCenter = usePluginCenter();
+const studio = computed(() => studioBase);
+const pluginEntryCount = ref(0);
+watch(
+  () => pluginCenter.groupedSlots.value.reduce((n, g) => n + g.slots.length, 0),
+  (n) => (pluginEntryCount.value = n),
+  { immediate: true },
+);
+const resources = computed(() => [
+  ...resourcesBase,
+  {
+    label: '插件中心',
+    path: '',
+    icon: Blocks,
+    badge: pluginEntryCount.value > 0 ? String(pluginEntryCount.value) : undefined,
+    action: () => pluginCenter.openDrawer(undefined, 'entries'),
+  },
 ]);
-const resources = computed(() => [...resourcesBase, ...pluginNav('resources')]);
-const accountActions = [
-  { label: '账户信息', run: () => notify(`当前账号：${me.value?.email}`) },
-  { label: '空间设置', run: () => navigateTo('/settings') },
-  { label: '退出登录', run: () => notify('当前为本机演示账号') },
+const accountOpen = ref(false);
+const accountMode = ref<'profile' | 'wechat'>('profile');
+const openAccount = (mode: 'profile' | 'wechat' = 'profile') => {
+  menuOpen.value = false;
+  accountMode.value = mode;
+  accountOpen.value = true;
+};
+const logout = async () => {
+  try { await api.post('/auth/logout'); } catch { /* 本地态照样清 */ }
+  useMe().value = null;
+  useWorkspace().value = null;
+  useWorkspaces().value = [];
+  try { localStorage.removeItem('metadream-workspace'); } catch { /* noop */ }
+  notify('已退出登录');
+  await navigateTo('/login', { replace: true });
+};
+/** 用户明确不要「空间设置」：菜单只有账户信息 / 绑定微信 / 帮助与产品手册 */
+const menuActions = [
+  { label: '账户信息', run: () => openAccount('profile') },
+  { label: '绑定微信', run: () => openAccount('wechat') },
+  { label: '帮助与产品手册', run: () => navigateTo('/help') },
 ];
+const runMenuAction = (a: { run: () => unknown }) => {
+  menuOpen.value = false;
+  void a.run();
+};
+const runLogout = () => {
+  menuOpen.value = false;
+  void logout();
+};
+const onDialogLogout = () => {
+  accountOpen.value = false;
+  void logout();
+};
+
+/** 点外部关闭：监听 document，注意在卸载时解绑 */
+const onDocPointerDown = (e: MouseEvent) => {
+  if (!menuOpen.value) return;
+  const el = accountRef.value;
+  if (el && e.target instanceof Node && !el.contains(e.target)) menuOpen.value = false;
+};
+onMounted(() => document.addEventListener('mousedown', onDocPointerDown));
+onBeforeUnmount(() => document.removeEventListener('mousedown', onDocPointerDown));
+watch(() => route.path, () => { menuOpen.value = false; });
 
 const navClass = (path: string, disabled: boolean) =>
   cn(
@@ -192,6 +317,7 @@ const navClass = (path: string, disabled: boolean) =>
 const go = (item: any) => {
   if (item.disabled) return;
   close();
+  if (item.action) return item.action();
   navigateTo(item.path);
 };
 

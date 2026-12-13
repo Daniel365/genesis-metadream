@@ -1,39 +1,11 @@
-/** 插件运行时：侧栏 slot 聚合 + 插件列表/开关/配置。全局单例，工作台无关。 */
-export interface PluginSlot {
-  pluginId: string;
-  pluginName: string;
-  section: 'flow' | 'studio' | 'resources';
-  label: string;
-  path: string;
-  icon?: string;
-  order?: number;
-  badge?: string;
-}
-
-export interface PluginSetting {
-  key: string;
-  label: string;
-  type: 'string' | 'boolean' | 'select';
-  default?: string | boolean;
-  options?: string[];
-  help?: string;
-}
-
-export interface PluginItem {
-  id: string;
-  name: string;
-  version: string;
-  description: string;
-  author?: string;
-  icon?: string;
-  capabilities?: string[];
-  uiSlots?: PluginSlot[];
-  page?: { title?: string; description?: string };
-  settings?: PluginSetting[];
-  enabled: boolean;
-  config: Record<string, any>;
-  installed_at: string | null;
-}
+/**
+ * 插件运行时：侧栏 slot 聚合（唯一职责）。
+ *
+ * 类型真源在 ~/types/plugin（单一配置来源）。本文件不再 re-export 类型，
+ * 避免 Nuxt 自动导入产生同名重复告警；调用点统一
+ * `import type { PluginItem } from '~/types/plugin'`。
+ */
+import type { PluginSlot } from '~/types/plugin';
 
 export const usePluginSlots = () => useState<PluginSlot[]>('plugin-slots', () => []);
 

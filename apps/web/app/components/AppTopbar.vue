@@ -1,5 +1,5 @@
 <template>
-  <header class="sticky top-0 z-30 flex h-14 min-h-14 items-center gap-1.5 border-b border-border bg-background/80 px-2 backdrop-blur-md supports-[backdrop-filter]:bg-background/65 sm:gap-2 sm:px-4">
+  <header class="sticky top-0 z-[115] flex h-14 min-h-14 items-center gap-1.5 border-b border-border bg-background/80 px-2 backdrop-blur-md supports-[backdrop-filter]:bg-background/65 sm:gap-2 sm:px-4">
     <button
       type="button"
       class="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-muted-foreground hover:bg-secondary hover:text-foreground lg:hidden"
@@ -31,16 +31,52 @@
     <div class="ml-auto flex items-center gap-1.5">
       <button
         type="button"
+        class="flex h-9 items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/5 px-2.5 text-[12.5px] text-primary transition-colors hover:bg-primary/10"
+        :aria-label="`打开创作副驾（${isMac ? '⌘K' : 'Ctrl+K'}）`"
+        @click="openCopilot('chat')"
+      >
+        <Sparkles class="h-3.5 w-3.5 shrink-0" />
+        <span class="hidden truncate md:inline">问助手</span>
+        <kbd class="hidden shrink-0 rounded border border-primary/25 px-1 py-0.5 font-mono text-[10px] lg:inline">{{ isMac ? '⌘K' : 'Ctrl K' }}</kbd>
+      </button>
+
+      <button
+        type="button"
         class="flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-2.5 text-[12.5px] text-muted-foreground transition-colors hover:border-ring/40 hover:text-foreground md:w-56 lg:w-64"
         role="search"
         @click="openSearch"
       >
         <Search class="h-3.5 w-3.5 shrink-0" />
         <span class="hidden truncate md:inline">搜索素材与稿件</span>
-        <kbd class="ml-auto hidden shrink-0 rounded border border-border px-1 py-0.5 font-mono text-[10px] lg:inline">⌘K</kbd>
+        <kbd class="ml-auto hidden shrink-0 rounded border border-border px-1 py-0.5 font-mono text-[10px] lg:inline">⌘F</kbd>
       </button>
 
-      <ThemeToggle class="hidden sm:flex" />
+      <button
+        type="button"
+        class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border transition-colors"
+        :class="voice.isActive.value
+          ? 'border-destructive/50 bg-destructive/10 text-destructive'
+          : voice.supported()
+            ? 'border-border bg-background text-muted-foreground hover:border-ring/40 hover:text-foreground'
+            : 'border-border bg-background text-muted-foreground/50'"
+        aria-label="开始全局语音"
+        :aria-pressed="voice.isActive.value ? 'true' : 'false'"
+        data-testid="voice-toggle"
+        :title="voice.supported()
+          ? (voice.isActive.value ? '停止语音输入' : `语音输入（${isMac ? '⌘⇧K' : 'Ctrl Shift K'}）`)
+          : '当前浏览器不支持语音输入，点击改用输入框'"
+        data-voice-button
+        @click.prevent.stop="onVoiceClick"
+        @pointerdown.prevent.stop="onVoicePress"
+        @mousedown.prevent.stop="onVoicePress"
+        @pointerup.stop="onVoiceRelease"
+        @mouseup.stop="onVoiceRelease"
+      >
+        <MicOff v-if="voice.isActive.value" class="h-4 w-4" />
+        <Mic v-else class="h-4 w-4" />
+      </button>
+
+      <ProgressCenter />
 
       <Button variant="primary" class="h-9 shrink-0 rounded-lg" @click="open = true">
         <Plus class="h-4 w-4" /><span class="hidden sm:inline">新建</span>
@@ -82,19 +118,74 @@
       </section>
     </div>
   </Dialog>
+
+  <!-- 全局语音监听浮层（状态机驱动） -->
+  <VoiceOverlay
+    :visible="['waking', 'listening', 'transcribing', 'submitted', 'speaking'].includes(voice.phase.value)"
+    :phase="voice.phase.value"
+    :interim="voice.interim.value"
+    :final-text="voice.finalText.value"
+    :push-to-talk="voice.pushToTalk.value"
+    @press="voice.pressToTalk('push-to-talk')"
+    @release="onVoiceRelease"
+    @confirm="onVoiceConfirm"
+    @retry="voice.retry()"
+    @cancel="voice.abort('已取消')"
+  />
 </template>
 
 <script setup lang="ts">
-import { ChevronRight, Menu, PanelLeftClose, PanelLeftOpen, Plus, Search } from 'lucide-vue-next';
+import { ChevronRight, Menu, Mic, MicOff, PanelLeftClose, PanelLeftOpen, Plus, Search, Sparkles } from 'lucide-vue-next';
+import { openCopilot } from '~/composables/useCopilot';
+import { registerAgenticVoiceBridge } from '~/composables/useAgenticCopilot';
+import { useVoiceAssistant, disposeVoiceAssistant } from '~/composables/useVoiceAssistant';
+import VoiceOverlay from '~/components/voice/VoiceOverlay.vue';
 
 defineProps<{ title: string; collapsed?: boolean }>();
 const emit = defineEmits<{ toggle: []; collapse: [] }>();
 
 const workspace = useWorkspace();
 const route = useRoute();
+const isMac = ref(false);
 const keyword = ref('');
 const open = ref(false);
 const searchOpen = ref(false);
+const voice = useVoiceAssistant();
+
+const onVoiceConfirm = async () => {
+  const phase = voice.phase.value;
+  if (phase === 'listening') {
+    await voice.stop();
+    // stop 完成后进入 transcribing，等待用户二次确认；无文本则已回 idle
+  } else if (phase === 'transcribing') {
+    await voice.confirm();
+  }
+};
+
+/** 按住说话：按下唤醒、松手发送；pointer 与 mouse 事件做一次性去重 */
+let voicePointerHeld = false;
+const onVoicePress = () => {
+  if (voicePointerHeld) return;
+  voicePointerHeld = true;
+  // 无语音 API 时立即走键盘降级：不让按钮先抢走副驾输入框焦点导致面板收起
+  if (!voice.supported()) {
+    voicePointerHeld = false;
+    void voice.toggle('button');
+    return;
+  }
+  void voice.pressToTalk('push-to-talk');
+};
+const onVoiceRelease = () => {
+  if (!voicePointerHeld) return;
+  voicePointerHeld = false;
+  void voice.releaseToTalk();
+};
+const onVoiceClick = () => {
+  // PTT 走 pointerdown/up；无 API 的降级已由 onVoicePress 同步处理
+};
+
+/** 语音按钮的外部点击排除由 CopilotDock 自行判断；此处不再 stopPropagation，
+ *  否则 window 捕获阶段会拦截按钮自身的 pointerdown，导致按住说话无法唤醒。 */
 
 /** 打开搜索时用 URL ?q= 回填，关闭后清空；搜索词在结果页由 sources.vue 回显 */
 const openSearch = () => {
@@ -110,8 +201,8 @@ const groups = [
       { label: '一键找选题', hint: '用已采榜单和口播研究选题', to: '/sources' },
       { label: '按选题写文案', to: '/writing?mode=original' },
       { label: '文案改写', hint: '贴原稿按定位改成三版', to: '/writing?mode=rewrite' },
-      { label: '自己的账号复盘', to: '/publish' },
-      { label: '爆款衍生与热点切入', to: '/repurpose' },
+      { label: '自己的账号复盘', hint: '打开未完成记录，单条重试', to: '/publish' },
+      { label: '爆款衍生与热点切入', hint: '用已采榜单和口播研究选题', to: '/repurpose' },
       { label: '公众号长文', to: '/repurpose' },
     ],
   },
@@ -151,15 +242,63 @@ const doSearch = () => {
   navigateTo(`/sources?q=${encodeURIComponent(q)}`);
 };
 
+const isEditableTarget = (t: EventTarget | null) => {
+  const el = t as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName?.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || el.isContentEditable === true;
+};
+const isVoiceHotkey = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'k';
+
+/** 快捷键按住保持：keydown 唤醒（忽略 repeat），keyup 松手提交；输入框内不误触发 */
+let hotkeyHeld = false;
 const onKey = (e: KeyboardEvent) => {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+  if (e.isComposing) return;
+  if (isVoiceHotkey(e)) {
+    // 全局语音热键：输入框聚焦时也要能用（副驾面板打开时焦点天然在输入框）。
+    // ⌘/Ctrl+Shift+K 是显式组合键，不与普通打字冲突，不因可编辑目标而吞掉。
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat || hotkeyHeld) return;
+    hotkeyHeld = true;
+    void voice.pressToTalk('hotkey');
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f' && !isEditableTarget(e.target)) {
     e.preventDefault();
     openSearch();
+  } else if (e.key === 'Escape' && voice.isActive.value) {
+    e.preventDefault();
+    voice.abort('已取消');
+  }
+};
+const onKeyUp = (e: KeyboardEvent) => {
+  if (e.key.toLowerCase() === 'k' && hotkeyHeld) {
+    hotkeyHeld = false;
+    void voice.releaseToTalk();
   }
 };
 
-onMounted(() => window.addEventListener('keydown', onKey));
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
+const onVisibility = () => {
+  if (document.hidden && voice.isActive.value) voice.abort('页面隐藏，已取消');
+};
+
+onMounted(() => {
+  isMac.value = /Mac|iPhone|iPad/.test(navigator.platform);
+  registerAgenticVoiceBridge(voice.bridge);
+  // 捕获阶段监听：副驾 composer 在输入框内对 keydown 调 stopPropagation，
+  // 冒泡阶段收不到 ⌘/Ctrl+Shift+K；捕获阶段先于 composer 处理，保证全局热键在输入框聚焦时也可用。
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keyup', onKeyUp, true);
+  document.addEventListener('visibilitychange', onVisibility);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey, true);
+  window.removeEventListener('keyup', onKeyUp, true);
+  document.removeEventListener('visibilitychange', onVisibility);
+  registerAgenticVoiceBridge(null);
+  disposeVoiceAssistant();
+});
 watch(searchOpen, (v) => {
   if (!v) keyword.value = '';
 });

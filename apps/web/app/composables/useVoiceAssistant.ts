@@ -1,0 +1,453 @@
+/**
+ * 全局语音助手（P0）：单例状态机 + 唯一 Web Speech 适配层
+ *
+ * idle → waking → listening → transcribing → submitted → speaking → idle
+ * 横切 abort：abort() 丢弃文本（调用 recognition.abort()），stop() 提交文本（返回转写）。
+ * P1/P2 预留：tts / multiLanguage / externalEngine 接口位；本文件只实现 P0 行为。
+ */
+import { computed, reactive, shallowRef } from 'vue';
+import { notify } from './useSession';
+import { openAgenticCopilot, sendAgenticCopilot, setAgenticCopilotInput } from './useAgenticCopilot';
+
+export type VoicePhase = 'idle' | 'waking' | 'listening' | 'transcribing' | 'submitted' | 'speaking' | 'abort';
+export type VoiceSource = 'hotkey' | 'button' | 'bridge' | 'voice' | 'test' | 'push-to-talk';
+
+/** 单例响应式状态：AppTopbar 与浮层、桥接必须共享同一份状态 */
+const state = reactive({
+  phase: 'idle' as VoicePhase,
+  interim: '',
+  finalText: '',
+  error: null as string | null,
+  reason: '',
+  source: '' as VoiceSource | '',
+  startedAt: 0,
+  /** 按住说话：区分主动松手提交与点停止进入二次确认 */
+  pushToTalk: false,
+});
+
+/** recognition 实例：shallowRef 避免 Vue 深度代理原生事件对象 */
+const recognition = shallowRef<any>(null);
+let wakeSeq = 0;
+let autoConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+let fallbackFocusTimer: ReturnType<typeof setTimeout> | null = null;
+let bindingCleanup: (() => void) | null = null;
+/** 测试注入点：e2e 可注入 fake SpeechRecognition 构造器验证状态机 */
+export const voiceEngineFactory = shallowRef<((opts: { lang: string; continuous: boolean; interimResults: boolean }) => any) | null>(null);
+/** e2e 测试钩子：注入假识别引擎，验证状态机/PTT，不依赖浏览器麦克风权限 */
+if (typeof window !== 'undefined') (window as any).__mdVoiceEngineFactory = voiceEngineFactory;
+
+const exposed = {
+  phase: computed(() => state.phase),
+  interim: computed(() => state.interim),
+  finalText: computed(() => state.finalText),
+  error: computed(() => state.error),
+  reason: computed(() => state.reason),
+  startedAt: computed(() => state.startedAt),
+  pushToTalk: computed(() => state.pushToTalk),
+};
+
+const clearAutoConfirm = () => {
+  if (autoConfirmTimer) {
+    clearTimeout(autoConfirmTimer);
+    autoConfirmTimer = null;
+  }
+};
+const clearFallbackFocus = () => {
+  if (fallbackFocusTimer) {
+    clearTimeout(fallbackFocusTimer);
+    fallbackFocusTimer = null;
+  }
+};
+const setPhase = (next: VoicePhase) => {
+  state.phase = next;
+};
+
+const getCtor = () => {
+  const injected = voiceEngineFactory.value;
+  if (injected) return injected;
+  if (typeof window === 'undefined') return null;
+  return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+};
+
+export const voiceSupported = () => Boolean(getCtor()) && (typeof window === 'undefined' || window.isSecureContext !== false);
+
+/** 降级：打开副驾输入 + 聚焦 textarea；reason 同步给浮层展示 */
+const fallbackToKeyboard = (reason: string, opts?: { notify?: boolean }) => {
+  clearAutoConfirm();
+  bindingCleanup?.();
+  bindingCleanup = null;
+  recognition.value = null;
+  state.error = reason;
+  state.reason = reason;
+  state.interim = '';
+  state.finalText = '';
+  state.pushToTalk = false;
+  setPhase('idle');
+  openAgenticCopilot('chat');
+  clearFallbackFocus();
+  // 同步聚焦，避免“按钮抢焦点→dock 判定失焦收起”的竞态；下一帧再补焦保证面板重挂载后仍聚焦
+  try { document.getElementById('copilot-composer-input')?.focus(); } catch { /* noop */ }
+  fallbackFocusTimer = setTimeout(() => {
+    fallbackFocusTimer = null;
+    try { document.getElementById('copilot-composer-input')?.focus(); } catch { /* noop */ }
+  }, 60);
+  if (opts?.notify !== false) notify(reason);
+};
+
+const preflight = async (): Promise<string | null> => {
+  if (typeof window === 'undefined') return '当前环境不支持语音识别，请用键盘输入';
+  if (!window.isSecureContext) return '语音识别需要 HTTPS 或 localhost，请用键盘输入';
+  const Ctor = getCtor();
+  if (!Ctor) return '当前浏览器不支持语音识别，请用键盘输入';
+  try {
+    if (navigator.permissions?.query) {
+      const status = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+      if (status.state === 'denied') return '麦克风权限被拒绝，请在浏览器地址栏允许后重试';
+    }
+  } catch { /* 权限 API 不可用时继续由引擎自行决定 */ }
+  return null;
+};
+
+/** 卸载单个 recognition 的事件绑定，避免 end/error 回调残留到下一次唤醒 */
+function unbindRecognition(r: any) {
+  if (!r) return;
+  r.onstart = null;
+  r.onresult = null;
+  r.onerror = null;
+  r.onend = null;
+  try { r.abort?.(); } catch { /* noop */ }
+}
+
+function teardownEngine({ abort = true } = {}) {
+  clearAutoConfirm();
+  bindingCleanup?.();
+  bindingCleanup = null;
+  const r = recognition.value;
+  recognition.value = null;
+  if (r && abort) {
+    try { r.abort?.(); } catch { /* noop */ }
+  }
+}
+
+/** stop() 的 Promise：resolve 当前定稿文本；引擎 end 时兑现 */
+let stopResolve: ((text: string) => void) | null = null;
+function settleStop(text: string) {
+  const resolve = stopResolve;
+  stopResolve = null;
+  resolve?.(text);
+  return text;
+}
+
+function bindRecognition(r: any, seq: number, resolveReady: () => void, rejectReady: (err: Error) => void) {
+  let finalText = '';
+  let interimText = '';
+  let ready = false;
+  let intentionalEnd = false;
+
+  const syncPreview = () => {
+    state.interim = [finalText, interimText].filter(Boolean).join(' ').trim();
+  };
+
+  r.lang = 'zh-CN';
+  r.continuous = false; // once 语义：Chrome 静音强制 end 不再被当作用户提交
+  r.interimResults = true;
+  r.maxAlternatives = 1;
+
+  r.onstart = () => {
+    if (seq !== wakeSeq) return;
+    if (!ready) {
+      ready = true;
+      setPhase('listening');
+      resolveReady();
+    }
+  };
+
+  r.onresult = (event: any) => {
+    if (seq !== wakeSeq) return;
+    let finals = '';
+    let interims = '';
+    for (let i = Number(event?.resultIndex ?? 0); i < (event?.results?.length ?? 0); i++) {
+      const item = event.results[i];
+      const text = String(item?.[0]?.transcript ?? '').trim();
+      if (!text) continue;
+      if (item.isFinal) finals += `${text} `;
+      else interims += `${text} `;
+    }
+    if (finals) finalText = `${finalText}${finals}`.trim();
+    interimText = interims.trim();
+    syncPreview();
+  };
+
+  r.onerror = (event: any) => {
+    if (seq !== wakeSeq) return;
+    const code = String(event?.error ?? 'unknown');
+    // no-speech/aborted 内部消化；仅真正的错误才降级
+    if (code === 'no-speech' || code === 'aborted') {
+      r.onend?.();
+      return;
+    }
+    const reasonMap: Record<string, string> = {
+      'not-allowed': '麦克风权限被拒绝，请在浏览器地址栏允许后重试',
+      'service-not-allowed': '麦克风服务不可用，请用键盘输入',
+      network: '语音识别服务网络异常，请用键盘输入',
+      'audio-capture': '未检测到麦克风，请用键盘输入',
+    };
+    const reason = reasonMap[code] ?? `语音识别失败（${code}），请用键盘输入`;
+    settleStop('');
+    if (!ready) rejectReady(new Error(reason));
+    else fallbackToKeyboard(reason);
+  };
+
+  r.onend = () => {
+    if (seq !== wakeSeq) return;
+    if (!ready) {
+      ready = true;
+      setPhase('listening');
+      resolveReady();
+    }
+    const text = [finalText, interimText].filter(Boolean).join(' ').trim();
+    state.finalText = text;
+    state.interim = '';
+    if (intentionalEnd) {
+      bindingCleanup = null;
+      recognition.value = null;
+      r.onresult = null;
+      r.onend = null;
+      r.onerror = null;
+      r.onstart = null;
+      if (!text) {
+        // 0 结果自动 abort：不提交、不残留监听
+        bindingCleanup = null;
+        recognition.value = null;
+        abort('没有识别到内容');
+        return;
+      }
+      setPhase('transcribing');
+      settleStop(text);
+      return;
+    }
+    // 非用户 end（Chrome 强制 end）：绝不自动提交；有内容只进入待确认
+    if (text) {
+      state.finalText = text;
+      setPhase('transcribing');
+      settleStop(text);
+    } else {
+      // 0 结果：abort 清理实例，不提交、不残留
+      bindingCleanup = null;
+      recognition.value = null;
+      abort('没有识别到内容');
+      return;
+    }
+    bindingCleanup = null;
+    recognition.value = null;
+  };
+
+  bindingCleanup = () => {
+    try { r.onstart = null; r.onresult = null; r.onerror = null; r.onend = null; } catch { /* noop */ }
+  };
+
+  // 标记用户主动 stop：必须在 recognition.stop() 之前置位
+  (r as any).__mdStop = () => {
+    intentionalEnd = true;
+    try { r.stop(); } catch { r.onend?.(); }
+  };
+
+  return {
+    userStop: () => (r as any).__mdStop(),
+    forceAbort: () => { intentionalEnd = false; unbindRecognition(r); },
+  };
+}
+
+let engineHandle: ReturnType<typeof bindRecognition> | null = null;
+
+/** 唤醒：权限/HTTPS 预检 → 创建引擎 → listening；失败走键盘降级 */
+async function wake(source: VoiceSource = 'button', opts?: { lang?: string; continuous?: boolean }): Promise<void> {
+  if (state.phase === 'waking' || state.phase === 'listening' || state.phase === 'transcribing') return;
+  const seq = ++wakeSeq;
+  clearAutoConfirm();
+  clearFallbackFocus();
+  state.error = null;
+  state.reason = '';
+  state.source = source;
+  state.interim = '';
+  state.finalText = '';
+  // 按住说话：pointer PTT 与 Cmd/Ctrl+Shift+K 快捷键都是 keydown 唤醒/keyup 发送
+  state.pushToTalk = source === 'push-to-talk' || source === 'hotkey';
+  setPhase('waking');
+
+  const problem = await preflight();
+  if (seq !== wakeSeq) return;
+  if (problem) {
+    fallbackToKeyboard(problem);
+    return;
+  }
+
+  const Ctor = getCtor();
+  let r: any;
+  try {
+    r = new Ctor();
+  } catch (e) {
+    fallbackToKeyboard(`语音识别启动失败：${String(e)}`);
+    return;
+  }
+  if (seq !== wakeSeq) {
+    unbindRecognition(r);
+    return;
+  }
+  recognition.value = r;
+  state.startedAt = Date.now();
+  const ready = new Promise<void>((resolve, reject) => {
+    engineHandle = bindRecognition(r, seq, resolve, reject);
+  });
+  try {
+    r.start();
+    await Promise.race([
+      ready,
+      new Promise<void>((_, reject) => setTimeout(() => reject(new Error('语音引擎启动超时')), 2500)),
+    ]);
+  } catch (e) {
+    if (seq !== wakeSeq) return;
+    fallbackToKeyboard(`语音识别启动失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+/** 用户主动提交：调用 recognition.stop()（保留结果），返回转写文本 */
+async function stop(): Promise<string> {
+  if (state.phase !== 'listening' && state.phase !== 'transcribing') return state.finalText || '';
+  if (!recognition.value || !engineHandle) return settleStop(state.finalText || state.interim || '');
+  const textPromise = new Promise<string>((resolve) => { stopResolve = resolve; });
+  engineHandle.userStop();
+  const text = await textPromise;
+  state.finalText = text;
+  state.interim = '';
+  return text;
+}
+
+/** 丢弃：调用 recognition.abort()，绝不提交 */
+function abort(reason = '已取消') {
+  wakeSeq++;
+  clearAutoConfirm();
+  engineHandle?.forceAbort();
+  engineHandle = null;
+  teardownEngine({ abort: true });
+  settleStop('');
+  state.interim = '';
+  state.finalText = '';
+  state.error = null;
+  state.reason = reason;
+  state.pushToTalk = false;
+  setPhase('idle');
+}
+
+/** 重说：abort 丢弃后重新唤醒 */
+async function retry(): Promise<void> {
+  abort('重新监听');
+  await wake('button');
+}
+
+/** 确认：把定稿文本交给唯一提交口 sendAgenticCopilot */
+async function confirm(): Promise<void> {
+  const text = state.finalText.trim();
+  if (!text) {
+    abort('没有识别到内容');
+    return;
+  }
+  clearAutoConfirm();
+  engineHandle?.forceAbort();
+  engineHandle = null;
+  teardownEngine({ abort: true });
+  state.finalText = '';
+  state.interim = '';
+  state.pushToTalk = false;
+  setPhase('submitted');
+  // 先把定稿文本回填输入框，再走统一 submit；不修改 copilot 内部实现
+  setAgenticCopilotInput(text);
+  try {
+    await sendAgenticCopilot(text);
+    // P1 接口位：turnDone → speaking（TTS 开关开启时）
+    setPhase('idle');
+  } catch (e) {
+    state.error = `语音提交失败：${String(e)}`;
+    setPhase('idle');
+  }
+}
+
+/** toggle：listening/transcribing 时 stop；其余唤醒 */
+async function toggle(source: VoiceSource = 'button'): Promise<void> {
+  if (state.phase === 'listening' || state.phase === 'transcribing') {
+    await stop();
+  } else if (state.phase === 'waking') {
+    abort();
+  } else {
+    await wake(source);
+  }
+}
+
+/**
+ * 按住说话（push-to-talk）：按下唤醒，松手 stop + confirm 一次提交。
+ * 幂等：同一轮只发送一次；无 API/无权限时 wake 自行走键盘降级，松手不崩溃。
+ */
+let releaseSeq = 0;
+async function pressToTalk(source: VoiceSource = 'push-to-talk'): Promise<void> {
+  await wake(source);
+}
+async function releaseToTalk(): Promise<void> {
+  const seq = ++releaseSeq;
+  if (state.phase === 'waking' || state.phase === 'listening' || state.phase === 'transcribing') {
+    await stop();
+  }
+  if (seq !== releaseSeq) return;
+  // 仅按住说话松手自动发送；点「说完，发送」仍停在 transcribing 等二次确认
+  if (state.pushToTalk && state.phase === 'transcribing') await confirm();
+}
+
+/** 注册到 copilot 工具桥的 adapter：start 唤醒并等待用户 stop，stop 返回 Promise<string> */
+const bridge = {
+  async start(opts?: { lang?: string; continuous?: boolean }): Promise<string> {
+    await wake('bridge', opts);
+    return stop(); // 等用户说完；resolve 定稿文本
+  },
+  async stop(): Promise<string> {
+    if (state.phase === 'listening' || state.phase === 'transcribing') return await stop();
+    return state.finalText || '';
+  },
+  abort: () => abort('桥接取消'),
+};
+
+/** P1/P2 预留接口（不实现） */
+export const voiceExtensions = {
+  /** P1：TTS 播报开关 + barge-in，当前只记录状态 */
+  tts: { enabled: false, speak: (_text: string) => Promise.resolve(), stop: () => {} },
+  /** P1：多语言切换，当前固定 zh-CN */
+  language: { current: 'zh-CN', set: (_lang: string) => {} },
+  /** P2：可替换 STT 引擎工厂（WebSocket 流式） */
+  externalEngine: null as null | ((opts: any) => any),
+};
+
+export function useVoiceAssistant() {
+  return {
+    ...exposed,
+    isActive: computed(() => state.phase === 'listening' || state.phase === 'transcribing' || state.phase === 'waking'),
+    supported: voiceSupported,
+    wake,
+    stop,
+    abort,
+    confirm,
+    retry,
+    toggle,
+    pressToTalk,
+    releaseToTalk,
+    bridge,
+    /** 测试钩子：直接注入中间/定稿文本，不改变状态机语义 */
+    __testFeed(text: string, final = false) {
+      if (final) state.finalText = text;
+      else state.interim = text;
+    },
+  };
+}
+
+/** 卸载清理：置 idle、abort 引擎、清定时器。供组件 onBeforeUnmount 调用 */
+export function disposeVoiceAssistant() {
+  abort('组件卸载');
+  clearFallbackFocus();
+}

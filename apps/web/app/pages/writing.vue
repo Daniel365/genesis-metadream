@@ -2,11 +2,18 @@
   <div class="page-stack">
     <PageHeader :title="`成稿 · ${modeLabel}`" description="选择或粘贴原稿，说明怎么改，核对结果后定稿并进入一稿多吃。">
       <template #actions>
+        <Button size="sm" variant="outline" @click="skillPickerOpen = true">
+          <Sparkles class="h-3.5 w-3.5" />
+          技能
+          <span class="font-mono text-[10.5px] opacity-70">{{ mountedSkillCount }}</span>
+        </Button>
         <Segmented v-model="mode" :options="modeOptions" aria-label="写稿模式" />
         <Button size="sm" @click="notify('按选题发起研究：先在选题页选中素材')">按选题发起研究</Button>
         <Button size="sm" @click="historyOpen = true">历史稿件</Button>
       </template>
     </PageHeader>
+
+    <SkillQuickPicker v-model="skillPickerOpen" surface="writing" />
 
     <StageNotice v-if="!stageOn" index="02" label="成稿" />
 
@@ -143,9 +150,23 @@
 </template>
 
 <script setup lang="ts">
+import { Sparkles } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 const api = useApi();
+
+/* 环节技能入口：只读当前环节已挂载且已启用的技能数 */
+const skillApi = useSkills();
+const skillPickerOpen = ref(false);
+const mountedSkillCount = ref(0);
+const loadSkillCount = async () => {
+  try {
+    mountedSkillCount.value = ((await skillApi.list('writing')).skills ?? []).filter((s) => s.enabled).length;
+  } catch {
+    mountedSkillCount.value = 0;
+  }
+};
+onMounted(loadSkillCount);
 const stageOn = computed(() => stageEnabled('writing'));
 const workspace = useWorkspace();
 const route = useRoute();

@@ -2,9 +2,16 @@
   <div class="page-stack">
     <PageHeader eyebrow="STAGE 03 · 成片" title="成片" description="把定稿口播稿交给本机流水线，自动配音、打轴、按段落拼画面，输出 9:16 竖版或 16:9 横版成片。">
       <template #actions>
-        <span class="flex items-center gap-2"><ScopeBadge scope="workspace" /><Button size="sm" @click="reload(true)">刷新列表</Button></span>
+        <Button size="sm" variant="outline" @click="skillPickerOpen = true">
+          <Sparkles class="h-3.5 w-3.5" />
+          技能
+          <span class="font-mono text-[10.5px] opacity-70">{{ mountedSkillCount }}</span>
+        </Button>
+        <ScopeBadge scope="workspace" /><Button size="sm" @click="reload(true)">刷新列表</Button>
       </template>
     </PageHeader>
+
+    <SkillQuickPicker v-model="skillPickerOpen" surface="production" />
 
     <StageNotice v-if="!stageOn" index="03" label="成片" />
 
@@ -95,12 +102,25 @@
 </template>
 
 <script setup lang="ts">
-import { Download, Trash2 } from 'lucide-vue-next';
+import { Download, Sparkles, Trash2 } from 'lucide-vue-next';
 
 useHead({ title: `成片 · ${useAppConfig().brand.name}` });
 
 const api = useApi();
 const workspace = useWorkspace();
+
+/* 环节技能入口：只读当前环节已挂载且已启用的技能数 */
+const skillApi = useSkills();
+const skillPickerOpen = ref(false);
+const mountedSkillCount = ref(0);
+const loadSkillCount = async () => {
+  try {
+    mountedSkillCount.value = ((await skillApi.list('production')).skills ?? []).filter((s) => s.enabled).length;
+  } catch {
+    mountedSkillCount.value = 0;
+  }
+};
+onMounted(loadSkillCount);
 const stageOn = computed(() => stageEnabled('production'));
 
 interface Job {

@@ -14,6 +14,9 @@
       </footer>
     </div>
 
+    <!-- 全局命令面板（⌘/Ctrl+K） -->
+    <CommandPaletteProvider />
+
     <!-- 浮动工具 -->
     <div class="fixed bottom-4 right-4 z-40 flex flex-col items-end gap-2 sm:bottom-6 sm:right-6">
       <Transition enter-active-class="transition duration-150" enter-from-class="translate-y-1 opacity-0">
@@ -30,8 +33,8 @@
       <button
         type="button"
         class="grid h-11 w-11 place-items-center rounded-full border border-border bg-card text-primary shadow-lg transition-transform hover:scale-105"
-        aria-label="打开创作助手"
-        @click="helperOpen = true"
+        aria-label="打开创作副驾"
+        @click="openCopilot('chat')"
       >
         <Sparkles class="h-4.5 w-4.5" />
       </button>
@@ -90,6 +93,7 @@
 <script setup lang="ts">
 import { ArrowUp, Compass, FileText, Images, Megaphone, PlusCircle, Sparkles } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import { openCopilot } from '~/composables/useCopilot';
 
 const brandName = useAppConfig().brand.name;
 const route = useRoute();
@@ -150,7 +154,9 @@ watch(() => route.path, () => {
   window.scrollTo({ top: 0 });
 });
 
+const onSidebarToggle = (e: Event) => { collapsed.value = Boolean((e as CustomEvent).detail?.collapsed); };
 onMounted(async () => {
+  window.addEventListener('metadream:toggle-sidebar', onSidebarToggle);
   try {
     collapsed.value = localStorage.getItem(COLLAPSE_KEY) === '1';
   } catch { /* noop */ }
@@ -185,5 +191,8 @@ watch(() => workspace.value?.id, async (id, prev) => {
   } catch { /* noop */ }
 });
 
-onBeforeUnmount(() => window.removeEventListener('scroll', onScroll));
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', onScroll);
+  window.removeEventListener('metadream:toggle-sidebar', onSidebarToggle);
+});
 </script>

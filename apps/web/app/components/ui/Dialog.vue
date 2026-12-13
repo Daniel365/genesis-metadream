@@ -33,7 +33,17 @@ import { X } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 defineOptions({ inheritAttrs: false });
-defineProps<{ modelValue: boolean; title?: string; description?: string }>();
+const props = defineProps<{ modelValue: boolean; title?: string; description?: string }>();
 defineSlots<{ default?: () => any; footer?: () => any }>();
 const emit = defineEmits<{ 'update:modelValue': [boolean] }>();
+
+/** Esc 关闭：只响应最上层的普通 Dialog；命令面板(z-100)开着时由它自己处理，避免一次 Esc 关两层 */
+const onKey = (e: KeyboardEvent) => {
+  if (!props.modelValue || e.key !== 'Escape') return;
+  if (document.querySelector('[role="dialog"][aria-label="命令面板"]')) return;
+  emit('update:modelValue', false);
+};
+onMounted(() => document.addEventListener('keydown', onKey));
+onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
+
 </script>

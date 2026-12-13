@@ -1,20 +1,29 @@
-import { Body, Controller, Delete, Get, Param, Post, Put } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Req } from '@nestjs/common';
+import { AuthService } from '../auth/auth.service';
 import { WorkspacesService } from './workspaces.service';
 
 @Controller('workspaces')
 export class WorkspacesController {
-  constructor(private readonly svc: WorkspacesService) {}
+  constructor(
+    private readonly svc: WorkspacesService,
+    private readonly auth: AuthService,
+  ) {}
+
+  /** 当前登录用户的工作台；未登录回落 DEMO_USER_ID（演示模式） */
+  private uid(req: any) {
+    return this.auth.userIdForSid(req?.cookies?.sid);
+  }
 
   @Get()
-  list() { return this.svc.list(); }
+  list(@Req() req: any) { return this.svc.list(this.uid(req)); }
 
   /** 建台向导：可选模板 */
   @Get('templates')
   templates() { return this.svc.templates(); }
 
   @Post()
-  create(@Body() body: { name: string; template?: string; theme?: string; track?: string }) {
-    return this.svc.create(body.name, body.template, { theme: body.theme, track: body.track });
+  create(@Req() req: any, @Body() body: { name: string; template?: string; theme?: string; track?: string }) {
+    return this.svc.create(body.name, body.template, { theme: body.theme, track: body.track, userId: this.uid(req) });
   }
 
   /** 一套完整规则：阶段开关 + 五组阶段规则 */
@@ -31,12 +40,12 @@ export class WorkspacesController {
   }
 
   @Post(':id/duplicate')
-  duplicate(@Param('id') id: string, @Body() body: { name?: string; with_data?: boolean; track?: string }) {
-    return this.svc.duplicate(id, body?.name, Boolean(body?.with_data), { track: body?.track });
+  duplicate(@Req() req: any, @Param('id') id: string, @Body() body: { name?: string; with_data?: boolean; track?: string }) {
+    return this.svc.duplicate(id, body?.name, Boolean(body?.with_data), { track: body?.track, userId: this.uid(req) });
   }
 
   @Delete(':id')
-  remove(@Param('id') id: string) { return this.svc.remove(id); }
+  remove(@Req() req: any, @Param('id') id: string) { return this.svc.remove(id, this.uid(req)); }
 
   @Get(':id/profile')
   profile(@Param('id') id: string) { return this.svc.profile(id); }

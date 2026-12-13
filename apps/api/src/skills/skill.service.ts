@@ -1,0 +1,551 @@
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import {
+  GithubRepoItem,
+  GithubSearchResult,
+  InstallGithubResult,
+  MarketSkill,
+  Skill,
+  SkillContextItem,
+  SkillMount,
+  SkillSource,
+  SkillSurface,
+  isSkillSurface,
+} from './skill.entity';
+import { InstallGithubDto, InstallSkillDto } from './dto/skill.dto';
+
+const ALLOWED_HOSTS = new Set(['github.com', 'raw.githubusercontent.com']);
+const PRIVATE_HOST_RE =
+  /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[::1\])/i;
+
+/** 只接受 github.com / raw.githubusercontent.com，拒绝私网/回环/文件协议，防 SSRF。 */
+export function assertAllowedUrl(input: string): void {
+  let url: URL;
+  try {
+    url = new URL(input);
+  } catch {
+    throw new BadRequestException('非法的来源 URL');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new BadRequestException('仅允许 http/https 来源');
+  }
+  const host = url.hostname.toLowerCase();
+  if (PRIVATE_HOST_RE.test(host) || !ALLOWED_HOSTS.has(host)) {
+    throw new BadRequestException(`来源域名不在白名单：${host}`);
+  }
+}
+
+const now = () => new Date().toISOString();
+const sha = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 16);
+const fullSha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/** GitHub 匿名搜索的超时；超时当成失败返回空列表，不向上抛。 */
+const GITHUB_TIMEOUT_MS = 8000;
+/** 搜索缓存 60 秒，避免前端防抖 + 翻页把匿名限额打满（未认证 10 req/min）。 */
+const SEARCH_CACHE_TTL_MS = 60_000;
+/** SKILL.md 体积上限 512KB，只接受文本。 */
+const MAX_MANIFEST_BYTES = 512 * 1024;
+
+const GITHUB_API = 'https://api.github.com/search/repositories';
+const RAW_BASE = 'https://raw.githubusercontent.com';
+
+/** 内置示例技能：开箱即可在「已安装」看到，并默认挂到对应环节。 */
+const BUILTIN: Array<{ id: string; name: string; description: string; surfaces: SkillSurface[] }> = [
+  {
+    id: 'builtin-script-polish',
+    name: '口播稿润色',
+    description: '把口播稿按短视频节奏润色，突出结论与钩子；触发词：润色、口播、脚本。',
+    surfaces: ['writing', 'global'],
+  },
+  {
+    id: 'builtin-source-digest',
+    name: '素材摘要提炼',
+    description: '把采集到的长素材压成三句话摘要与可复用观点；触发词：摘要、提炼、素材。',
+    surfaces: ['sources'],
+  },
+  {
+    id: 'builtin-cover-title',
+    name: '封面标题生成',
+    description: '按反常识/数字钩子生成封面标题候选；触发词：标题、封面、钩子。',
+    surfaces: ['production', 'cover'],
+  },
+];
+
+/**
+ * 精选目录（人工维护，不联网）：市场页「精选」区展示。
+ * 这里只做策展提示，真实排序与最新数据请走 GET /skills/github/search。
+ */
+const MARKET: MarketSkill[] = [
+  {
+    owner: 'anthropics',
+    repo: 'skills',
+    description: 'Anthropic 官方 Agent Skills 规范与示例，含文档处理、写作与数据分析 skill。',
+    stars: 58000,
+    tags: ['官方', 'SKILL.md', '规范'],
+    curated: true,
+  },
+  {
+    owner: 'vercel-labs',
+    repo: 'skills',
+    description: 'skills.sh 命令行与 skills-lock 管理，支持 owner/repo、tag pin、子目录安装。',
+    stars: 12000,
+    tags: ['CLI', '版本锁', 'GitHub'],
+    curated: true,
+  },
+  {
+    owner: 'openai',
+    repo: 'codex',
+    description: 'Codex CLI 的 skills 约定与本机 agent 接入示例，适合本地执行通道。',
+    stars: 52000,
+    tags: ['Codex', '本地 Agent'],
+    curated: true,
+  },
+  {
+    owner: 'sst',
+    repo: 'opencode',
+    description: 'OpenCode 的 Skills 运行时：HTTP catalog、多源发现与渐进披露权限控制。',
+    stars: 31000,
+    tags: ['OpenCode', 'Catalog'],
+    curated: true,
+  },
+  {
+    owner: 'langgenius',
+    repo: 'dify',
+    description: 'Dify 插件/Skill 市场与 manifest.yaml 规范，含 GitHub Release 分发实践。',
+    stars: 41000,
+    tags: ['Plugin', 'Manifest'],
+    curated: true,
+  },
+  {
+    owner: 'coze-dev',
+    repo: 'coze-studio',
+    description: 'Coze Studio 开源 Agent 平台，资源化挂载 Plugin / Workflow / Knowledge。',
+    stars: 16000,
+    tags: ['Agent', '资源挂载'],
+    curated: true,
+  },
+  {
+    owner: 'ltdrdata',
+    repo: 'ComfyUI-Manager',
+    description: 'ComfyUI 社区节点管理器，custom-node-list 索引与安装安全分级参考。',
+    stars: 14000,
+    tags: ['ComfyUI', '节点'],
+    curated: true,
+  },
+  {
+    owner: 'anthropics',
+    repo: 'claude-code',
+    description: 'Claude Code 官方 skills 与插件市场示例，SKILL.md 与子目录安装范式。',
+    stars: 34000,
+    tags: ['Claude', '官方'],
+    curated: true,
+  },
+];
+
+/** 模拟从 GitHub 目录拉到的 SKILL.md frontmatter（纯本地，不联网）。 */
+function mockManifest(owner: string, repo: string, subdir?: string) {
+  const key = [owner, repo, subdir].filter(Boolean).join('/');
+  const label = subdir ? subdir.split('/').filter(Boolean).pop()! : repo;
+  return {
+    name: label.replace(/[^A-Za-z0-9-]+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'skill',
+    description: `${label} 技能包（来自 ${owner}/${repo}${subdir ? `/${subdir}` : ''}）：按 SKILL.md 约定提供可渐进披露的指令与知识。`,
+    sha256: sha(key),
+  };
+}
+
+/** 解析 SKILL.md 的 YAML frontmatter（只取 name/description，不引依赖）。 */
+export function parseFrontmatter(raw: string): { name?: string; description?: string; body: string } {
+  const text = raw.replace(/^\uFEFF/, '');
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (!m) return { body: text };
+  const out: { name?: string; description?: string } = {};
+  const lines = m[1].split(/\r?\n/);
+
+  for (let i = 0; i < lines.length; i++) {
+    const kv = lines[i].match(/^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$/);
+    if (!kv) continue;
+    const key = kv[1].toLowerCase();
+    if (key !== 'name' && key !== 'description') continue;
+
+    let val = kv[2].trim();
+    // YAML block scalar：description: | 或 > ，后续缩进行都属于该字段
+    if (/^[|>][+-]?$/.test(val)) {
+      const buf: string[] = [];
+      let j = i + 1;
+      while (j < lines.length) {
+        const next = lines[j];
+        if (next.trim() && !/^\s/.test(next)) break; // 回到同层，字段结束
+        if (/^[A-Za-z_][A-Za-z0-9_-]*\s*:/.test(next)) break;
+        buf.push(next.trim());
+        j++;
+      }
+      i = j - 1;
+      val = buf.filter(Boolean).join(' ');
+    } else {
+      val = val.replace(/\s+#.*$/, '').replace(/^['"]|['"]$/g, '').trim();
+    }
+    if (val) out[key as 'name' | 'description'] = val;
+  }
+  return { ...out, body: (m[2] ?? '').trim() };
+}
+
+/** 按 description 关键词猜环节建议：返回一个或多个 surface。 */
+export function suggestSurfaces(description: string, name = ''): SkillSurface[] {
+  const t = `${name} ${description}`.toLowerCase();
+  const hit: SkillSurface[] = [];
+  const rules: Array<[SkillSurface, RegExp]> = [
+    ['sources', /选题|热点|采集|素材|摘要|提炼|source|digest|trend|research/],
+    ['writing', /润色|口播|文案|写稿|成稿|改写|脚本|writing|copy|script|polish/],
+    ['production', /成片|分镜|配音|字幕|production|storyboard|voiceover/],
+    ['cover', /封面|标题|配图|缩略图|cover|thumbnail|title/],
+    ['repurpose', /一稿多吃|分发|多平台|切片|repurpose|reuse|cross-post/],
+    ['publish', /发布|复盘|数据|运营|publish|analytics|review|retro/],
+  ];
+  for (const [surface, re] of rules) if (re.test(t)) hit.push(surface);
+  return hit.length ? hit : ['global'];
+}
+
+@Injectable()
+export class SkillService {
+  private readonly logger = new Logger(SkillService.name);
+  private readonly skills = new Map<string, Skill>();
+  private readonly mountStore = new Map<string, SkillMount>();
+  /** 搜索缓存：key = query|sort|page，value = 结果 + 写入时间戳 */
+  private readonly searchCache = new Map<string, { at: number; value: GithubSearchResult }>();
+
+  constructor() {
+    this.seed();
+  }
+
+  /** 内存 store，进程重启即回到初始内置技能；挂载态随 uninstall 清理。 */
+  private seed() {
+    for (const b of BUILTIN) {
+      const skill: Skill = {
+        id: b.id,
+        name: b.name,
+        description: b.description,
+        source: 'builtin',
+        enabled: true,
+        mountedSurfaces: [...b.surfaces],
+        installedAt: now(),
+      };
+      this.skills.set(skill.id, skill);
+      for (const surface of b.surfaces) {
+        this.mountStore.set(`${skill.id}::${surface}`, { skillId: skill.id, surface, enabled: true });
+      }
+    }
+  }
+
+  /** ?surface= 过滤：只返回已启用且挂在该环节（含 global）的技能。 */
+  list(surface?: string): Skill[] {
+    const all = Array.from(this.skills.values()).map((s) => ({ ...s, mountedSurfaces: [...s.mountedSurfaces] }));
+    if (!isSkillSurface(surface)) return all;
+    return all.filter(
+      (s) => s.enabled && (s.mountedSurfaces.includes(surface) || s.mountedSurfaces.includes('global')),
+    );
+  }
+
+  detail(id: string): Skill | null {
+    const s = this.skills.get(id);
+    return s ? { ...s, mountedSurfaces: [...s.mountedSurfaces] } : null;
+  }
+
+  /** 人工精选目录（curated 标记），与 GitHub 实时搜索区分。 */
+  market(): MarketSkill[] {
+    return MARKET.map((m) => ({ ...m, tags: [...m.tags] }));
+  }
+
+  // ───────────────────────────── GitHub 搜索 ─────────────────────────────
+
+  /** 空输入时的默认检索：仓库搜索不解析 code 语法，这里只用 topic + 仓库名字段。 */
+  static DEFAULT_QUERY = 'topic:agent-skills OR topic:claude-skills OR skill in:name';
+
+  /**
+   * 仓库搜索对 `OR` 的支持不稳定（同一条 OR 串经常返回 total_count=0），
+   * 因此 0 命中时退回等价的 AND 组合，保证精选列表不空。
+   */
+  static FALLBACK_QUERY = 'topic:agent-skills topic:claude-skills skill in:name';
+
+  /** 用户输入 → GitHub 查询串；空输入走默认主题检索。 */
+  static buildQuery(q?: string): string {
+    const term = (q ?? '').trim();
+    if (!term) return SkillService.DEFAULT_QUERY;
+    return `${term} skill`;
+  }
+
+  /**
+   * GET /skills/github/search
+   * - 无 token 时走匿名限额（10 req/min），失败一律返回 { items: [], error }，不抛 500。
+   * - 60 秒内存缓存，命中直接回放（cached: true）。
+   * - 默认检索 0 命中时退回 FALLBACK_QUERY（OR 语法不稳定），仍为 0 才返回空。
+   */
+  async searchGithub(q?: string, sort: 'stars' | 'updated' = 'stars', page = 1): Promise<GithubSearchResult> {
+    const query = SkillService.buildQuery(q);
+    const p = Math.max(1, Math.min(20, Math.floor(Number(page) || 1)));
+    const key = `${query}|${sort}|${p}`;
+    const hit = this.searchCache.get(key);
+    if (hit && Date.now() - hit.at < SEARCH_CACHE_TTL_MS) {
+      return { ...hit.value, cached: true };
+    }
+
+    let value = await this.requestSearch(query, sort, p);
+    if (!value.error && !value.items.length && query === SkillService.DEFAULT_QUERY) {
+      const alt = await this.requestSearch(SkillService.FALLBACK_QUERY, sort, p);
+      if (!alt.error && alt.items.length) value = alt;
+    }
+    this.searchCache.set(key, { at: Date.now(), value });
+    return value;
+  }
+
+  /** 单次 GitHub 仓库搜索；任何异常都折叠成 { items: [], error }。 */
+  private async requestSearch(query: string, sort: 'stars' | 'updated', p: number): Promise<GithubSearchResult> {
+    const url =
+      `${GITHUB_API}?q=${encodeURIComponent(query)}` +
+      `&sort=${sort === 'updated' ? 'updated' : 'stars'}&order=desc&per_page=20&page=${p}`;
+
+    const headers: Record<string, string> = {
+      accept: 'application/vnd.github+json',
+      'user-agent': 'metadream-skill-market',
+    };
+    // 有 GITHUB_TOKEN 就用；没有就走匿名限额（10 req/min），不阻塞。
+    if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), GITHUB_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, { headers, signal: ctl.signal });
+      if (!res.ok) {
+        const detail =
+          res.status === 403 || res.status === 429 ? 'GitHub 匿名搜索限额已用尽，稍后再试' : `GitHub 返回 ${res.status}`;
+        this.logger.warn(`搜索失败：${detail} (${url})`);
+        return { items: [], total: 0, query, cached: false, error: detail };
+      }
+      const json: any = await res.json();
+      const items: GithubRepoItem[] = (Array.isArray(json?.items) ? json.items : []).map((it: any) => {
+        const fullName = String(it?.full_name ?? '');
+        const [owner, repo] = fullName.split('/');
+        return {
+          fullName,
+          owner: it?.owner?.login ?? owner ?? '',
+          repo: repo ?? '',
+          description: String(it?.description ?? ''),
+          stars: Number(it?.stargazers_count ?? 0),
+          updatedAt: String(it?.updated_at ?? it?.pushed_at ?? ''),
+          topics: Array.isArray(it?.topics) ? it.topics.slice(0, 8).map(String) : [],
+          htmlUrl: String(it?.html_url ?? ''),
+          defaultBranch: String(it?.default_branch ?? 'main'),
+        };
+      });
+      return { items, total: Number(json?.total_count ?? items.length), query, cached: false };
+    } catch (e: any) {
+      const msg = e?.name === 'AbortError' ? 'GitHub 搜索超时（8s）' : `GitHub 搜索失败：${e?.message ?? '未知错误'}`;
+      this.logger.warn(msg);
+      return { items: [], total: 0, query, cached: false, error: msg };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // ───────────────────────────── 安装（模拟） ─────────────────────────────
+
+  /** 校验来源：repo 必须 owner/repo；ref/subdir 若写成 URL 也走白名单，禁止路径穿越。 */
+  private validateInput(dto: InstallSkillDto) {
+    if (dto.source !== 'github') throw new BadRequestException('仅支持 GitHub 来源');
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(dto.repo ?? '')) {
+      throw new BadRequestException('repo 必须是 owner/repo 格式');
+    }
+    for (const field of [dto.ref, dto.subdir]) {
+      if (!field) continue;
+      if (/^https?:\/\//i.test(field)) assertAllowedUrl(field);
+      if (field.includes('..') || field.startsWith('/')) {
+        throw new BadRequestException('ref/subdir 不允许绝对路径或路径穿越');
+      }
+    }
+  }
+
+  /** 保留原有模拟安装：不上网、不改变其它调用方行为。真实拉取走 installFromGithub。 */
+  install(dto: InstallSkillDto): Skill {
+    this.validateInput(dto);
+    const [owner, repo] = dto.repo.split('/');
+    const m = mockManifest(owner, repo, dto.subdir);
+    const sub = dto.subdir?.replace(/[^A-Za-z0-9-]+/g, '-').toLowerCase();
+    const id = `gh-${owner}-${repo}${sub ? `-${sub}` : ''}`.toLowerCase();
+    const skill: Skill = {
+      id,
+      name: m.name,
+      description: m.description,
+      source: 'github' as SkillSource,
+      owner,
+      repo,
+      ref: dto.ref || 'main',
+      subdir: dto.subdir || '',
+      enabled: true,
+      mountedSurfaces: [],
+      sha256: m.sha256,
+      installedAt: now(),
+    };
+    this.skills.set(id, skill);
+    return { ...skill, mountedSurfaces: [] };
+  }
+
+  // ─────────────────────── 真实安装：拉 raw SKILL.md ───────────────────────
+
+  /** 拉一份文本 manifest；非文本、超 512KB、超时一律返回 null。 */
+  private async fetchManifest(url: string): Promise<string | null> {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), GITHUB_TIMEOUT_MS);
+    try {
+      const res = await fetch(url, {
+        headers: { accept: 'text/plain', 'user-agent': 'metadream-skill-market' },
+        signal: ctl.signal,
+      });
+      if (!res.ok) return null;
+      const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (ct && !/text\/|application\/octet-stream|application\/text/.test(ct)) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength > MAX_MANIFEST_BYTES) return null;
+      return buf.toString('utf8');
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * POST /skills/install-github
+   * 真实联网：白名单 → 逐路径探测 SKILL.md → 解析 frontmatter → sha256 落库。
+   * 失败返回 { ok:false, message }，不抛 500。安装后默认 enabled:false（用户自己启用）。
+   */
+  async installFromGithub(dto: InstallGithubDto): Promise<InstallGithubResult> {
+    const repoStr = (dto?.repo ?? '').trim();
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoStr)) {
+      return { ok: false, message: 'repo 必须是 owner/repo 格式' };
+    }
+    const ref = (dto.ref ?? '').trim();
+    const subdir = (dto.subdir ?? '').trim();
+    for (const field of [ref, subdir]) {
+      if (!field) continue;
+      if (field.includes('..') || field.startsWith('/')) {
+        return { ok: false, message: 'ref/subdir 不允许绝对路径或路径穿越' };
+      }
+    }
+
+    const [owner, repo] = repoStr.split('/');
+    const cleanSub = subdir.replace(/^\/+|\/+$/g, '');
+    // 顺序：{ref||main} → {ref||master} → 指定 subdir → 仓库根目录
+    const refs = ref ? [ref, ref === 'main' ? 'master' : 'main'] : ['main', 'master'];
+    const subs = cleanSub ? [cleanSub, ''] : [''];
+
+    let manifest: { raw: string; path: string; ref: string; subdir: string } | null = null;
+    let sawBodyWithoutFrontmatter = false;
+    for (const r of refs) {
+      if (manifest) break;
+      for (const s of subs) {
+        const path = `${RAW_BASE}/${owner}/${repo}/${r}/${s ? `${s}/` : ''}SKILL.md`;
+        assertAllowedUrl(path); // 白名单兜底（当前恒为 raw.githubusercontent.com）
+        const raw = await this.fetchManifest(path);
+        if (!raw) continue;
+        const probe = parseFrontmatter(raw);
+        if (probe.name || probe.description) {
+          manifest = { raw, path, ref: r, subdir: s };
+          break;
+        }
+        sawBodyWithoutFrontmatter = true;
+      }
+    }
+
+    if (!manifest) {
+      return {
+        ok: false,
+        message: sawBodyWithoutFrontmatter
+          ? 'SKILL.md 缺少 frontmatter（name / description）'
+          : '该仓库根目录没有 SKILL.md',
+      };
+    }
+
+    const fm = parseFrontmatter(manifest.raw);
+    const firstPara = (fm.body || '').split(/\n{2,}/).map((p) => p.trim()).find((p) => p && !p.startsWith('#'));
+    const name = (fm.name || (manifest.subdir ? manifest.subdir.split('/').pop()! : repo) || repo).trim().slice(0, 80);
+    const description = (fm.description || firstPara || `${owner}/${repo} 技能包`).replace(/\s+/g, ' ').trim().slice(0, 400);
+    const digest = fullSha(manifest.raw);
+    const surfaces = suggestSurfaces(description, name);
+    const subSlug = manifest.subdir ? `-${manifest.subdir.replace(/[^A-Za-z0-9-]+/g, '-').toLowerCase()}` : '';
+    const id = `gh-${owner}-${repo}${subSlug}`.toLowerCase();
+
+    const skill: Skill = {
+      id,
+      name,
+      description,
+      source: 'github',
+      owner,
+      repo,
+      ref: manifest.ref,
+      subdir: manifest.subdir,
+      enabled: false, // 「灵活选用」：装完不自动生效
+      mountedSurfaces: [],
+      sha256: digest,
+      installedAt: now(),
+      manifestPath: manifest.path,
+    };
+    this.skills.set(id, skill);
+    this.logger.log(`已安装 ${id} ← ${manifest.path} (${digest.slice(0, 8)})`);
+
+    return {
+      ok: true,
+      skill: { ...skill, mountedSurfaces: [] },
+      surfaces,
+      manifestPath: manifest.path,
+      sha256: digest,
+    };
+  }
+
+  // ───────────────────────────── 状态变更 ─────────────────────────────
+
+  setEnabled(id: string, enabled: boolean): Skill | null {
+    const s = this.skills.get(id);
+    if (!s) return null;
+    s.enabled = !!enabled;
+    return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
+  }
+
+  remove(id: string): Skill | null {
+    const s = this.skills.get(id);
+    if (!s) return null;
+    this.skills.delete(id);
+    for (const [key, m] of this.mountStore) if (m.skillId === id) this.mountStore.delete(key);
+    return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
+  }
+
+  setMount(id: string, surface: SkillSurface, enabled: boolean): Skill | null {
+    const s = this.skills.get(id);
+    if (!s) return null;
+    if (!isSkillSurface(surface)) throw new BadRequestException(`未知环节：${surface}`);
+    const key = `${id}::${surface}`;
+    if (enabled) this.mountStore.set(key, { skillId: id, surface, enabled: true });
+    else this.mountStore.delete(key);
+    s.mountedSurfaces = Array.from(this.mountStore.values())
+      .filter((m) => m.skillId === id && m.enabled)
+      .map((m) => m.surface);
+    return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
+  }
+
+  mounts(): SkillMount[] {
+    return Array.from(this.mountStore.values()).map((m) => ({ ...m }));
+  }
+
+  /** 渐进披露第一步：只给 name + description，不注入正文。global 对所有环节生效。 */
+  context(surface?: string): SkillContextItem[] {
+    const out: SkillContextItem[] = [];
+    const seen = new Set<string>();
+    for (const m of this.mountStore.values()) {
+      if (!m.enabled) continue;
+      if (surface && m.surface !== surface && m.surface !== 'global') continue;
+      const s = this.skills.get(m.skillId);
+      if (!s || !s.enabled || seen.has(s.id)) continue;
+      seen.add(s.id);
+      out.push({ name: s.name, description: s.description });
+    }
+    return out;
+  }
+}

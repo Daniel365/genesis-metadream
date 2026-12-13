@@ -338,9 +338,17 @@ export class SourcesService {
   async topics(workspaceId: string) {
     const profile: any = this.db.get('SELECT * FROM profiles WHERE workspace_id = ?', workspaceId);
     const track = profile?.track || 'AI自媒体';
-    const rows = (await this.realRows(workspaceId))
-      .filter((r) => r.platform === 'douyin' && r.cover_url)
-      .sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0))
+    const all = await this.realRows(workspaceId);
+    // 主赛道优先取抖音；工作台里没有抖音素材时退回全平台，避免「有素材但推荐为空」
+    const pool = all.filter((r) => r.platform === 'douyin').length
+      ? all.filter((r) => r.platform === 'douyin')
+      : all;
+    const rows = [...pool]
+      .sort((a, b) => {
+        // 有封面的优先（前端展示需要），其余仍按热度排，不因为缺封面被整条丢弃
+        const cover = (x: any) => (x.cover_url ? 1 : 0);
+        return cover(b) - cover(a) || (b.likes ?? 0) - (a.likes ?? 0);
+      })
       .slice(0, 4);
     return {
       date: new Date().toISOString().slice(0, 10),

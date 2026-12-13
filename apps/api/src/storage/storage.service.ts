@@ -10,6 +10,7 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT,
+  password_hash TEXT,
   name TEXT,
   wechat_openid TEXT,
   created_at TEXT
@@ -379,6 +380,16 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
+    }
+    // 老库补 users.password_hash：登录即注册要存密码摘要
+    try {
+      const userCols = cols('users').map((c) => c.name);
+      if (userCols.length && !userCols.includes('password_hash')) {
+        this.db.exec('ALTER TABLE users ADD COLUMN password_hash TEXT');
+        this.logger.log('migrate: users.password_hash added');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate users failed: ${(e as Error).message}`);
     }
   }
 

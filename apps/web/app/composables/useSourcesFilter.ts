@@ -1,0 +1,195 @@
+import type { Ref } from 'vue';
+
+/** 参考站 sources 页的平铺筛选状态；平台为多选，空数组代表「全部」。 */
+export interface SourcesFilterState {
+  platforms: string[];
+  keyword: string;
+  angle: string;
+  source: string;
+  kind: string;
+  days: string;
+  sort: 'heat' | 'ratio' | 'new';
+  /** 采集规则（原 Dialog 内容，改为平铺展开） */
+  keywords: string;
+  limit: number;
+}
+
+export const SOURCE_PLATFORMS = [
+  { key: 'douyin', label: '抖音' },
+  { key: 'xiaohongshu', label: '小红书' },
+  { key: 'wechat', label: '微信公众号' },
+  { key: 'x', label: 'X' },
+  { key: 'youtube', label: 'YouTube' },
+  { key: 'other', label: '其他来源' },
+  { key: 'saved', label: '我的收藏' },
+] as const;
+
+export const ANGLE_OPTIONS = ['全部', '低粉爆款', '上升热点', '今日热搜'] as const;
+export const SOURCE_OPTIONS = ['全部', '已采榜单', '我的收藏'] as const;
+export const KIND_OPTIONS = ['全部', '视频', '图文'] as const;
+export const DAYS_OPTIONS = ['全部', '近 24 小时', '近 7 天', '近 30 天'] as const;
+
+export const createSourcesFilters = (): SourcesFilterState => ({
+  platforms: [],
+  keyword: '',
+  angle: '全部',
+  source: '全部',
+  kind: '全部',
+  days: '全部',
+  sort: 'heat',
+  keywords: 'AI 写作, 自媒体',
+  limit: 10,
+});
+
+const normalized = (v: unknown) => String(v ?? '').toLowerCase();
+
+/** Copilot 注入的 setFilter 参数；字段名与服务端 tool schema 一致。 */
+export interface SourcesFilterBridgeParams {
+  platforms?: string[] | string;
+  keyword?: string;
+  days?: string;
+  angle?: string;
+  sort?: string;
+}
+
+type SourcesFilterBridge = (params: SourcesFilterBridgeParams) => void;
+let sourcesFilterBridge: SourcesFilterBridge | null = null;
+
+/** sources.vue 在 setup 内注册；copilot 在 setup 外也能安全调用。 */
+export function registerSourcesFilterBridge(bridge: SourcesFilterBridge | null) {
+  sourcesFilterBridge = bridge;
+}
+export function unregisterSourcesFilterBridge(bridge?: SourcesFilterBridge) {
+  if (!bridge || sourcesFilterBridge === bridge) sourcesFilterBridge = null;
+}
+export function applySourcesFilterFromCopilot(params: SourcesFilterBridgeParams): boolean {
+  if (!sourcesFilterBridge) return false;
+  sourcesFilterBridge(params);
+  return true;
+}
+
+/**
+ * 把 Copilot 的结构化参数归一化为 SourcesFilterState。
+ * 兼容中文平台别名 / 中文时间别名 / sort 别名；未知值忽略，不破坏现有 UI。
+ */
+export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): Partial<SourcesFilterState> {
+  const patch: Partial<SourcesFilterState> = {};
+  const rawPlatforms = Array.isArray(params.platforms)
+    ? params.platforms
+    : typeof params.platforms === 'string'
+      ? params.platforms.split(/[,，\s]+/)
+      : [];
+  const platformMap: Record<string, string> = {
+    douyin: 'douyin', 抖音: 'douyin',
+    xiaohongshu: 'xiaohongshu', 小红书: 'xiaohongshu', redbook: 'xiaohongshu',
+    wechat: 'wechat', 微信: 'wechat', 微信公众号: 'wechat', weixin: 'wechat',
+    x: 'x', 推特: 'x', twitter: 'x',
+    youtube: 'youtube', yt: 'youtube',
+    other: 'other', 其他: 'other', 其他来源: 'other',
+    saved: 'saved', 收藏: 'saved', 我的收藏: 'saved',
+  };
+  const platforms = Array.from(new Set(
+    rawPlatforms
+      .map((p) => platformMap[String(p ?? '').trim()] ?? platformMap[String(p ?? '').trim().toLowerCase()])
+      .filter(Boolean),
+  ));
+  if (platforms.length) patch.platforms = platforms;
+
+  if (typeof params.keyword === 'string') patch.keyword = params.keyword.trim();
+
+  if (typeof params.days === 'string') {
+    const d = params.days.trim();
+    if ((DAYS_OPTIONS as readonly string[]).includes(d)) patch.days = d;
+    else if (/最近|近期|近一周|7/.test(d)) patch.days = '近 7 天';
+    else if (/今天|今日|24/.test(d)) patch.days = '近 24 小时';
+    else if (/30/.test(d)) patch.days = '近 30 天';
+    else if (/全部|所有/.test(d)) patch.days = '全部';
+  }
+
+  if (typeof params.angle === 'string') {
+    const a = params.angle.trim();
+    if ((ANGLE_OPTIONS as readonly string[]).includes(a)) patch.angle = a;
+    else if (/低粉|爆款/.test(a)) patch.angle = '低粉爆款';
+    else if (/上升|涨/.test(a)) patch.angle = '上升热点';
+    else if (/热搜|今日/.test(a)) patch.angle = '今日热搜';
+    else if (/全部|所有/.test(a)) patch.angle = '全部';
+  }
+
+  if (typeof params.sort === 'string') {
+    const s = params.sort.trim().toLowerCase();
+    if (s === 'heat' || s === 'ratio' || s === 'new') patch.sort = s;
+    else if (/热|热度/.test(s)) patch.sort = 'heat';
+    else if (/比|爆款比/.test(s)) patch.sort = 'ratio';
+    else if (/新|最新/.test(s)) patch.sort = 'new';
+  }
+
+  return patch;
+}
+
+/**
+ * 参考站 sources 页的平铺筛选状态；平台为多选，空数组代表「全部」。 */
+export function useSourcesFilter(items: Ref<any[]>) {
+  const filters = ref<SourcesFilterState>(createSourcesFilters());
+
+  const platformLabel = (key: string) =>
+    key === 'all' ? '全部' : SOURCE_PLATFORMS.find((p) => p.key === key)?.label ?? key;
+
+  const countByPlatform = (key: string) =>
+    key === 'saved'
+      ? items.value.filter((i) => i.saved).length
+      : items.value.filter((i) => i.platform === key).length;
+
+  const filtered = computed(() => {
+    const f = filters.value;
+    let list = [...items.value];
+
+    if (f.platforms.length) {
+      list = list.filter((i) => f.platforms.some((p) => (p === 'saved' ? !!i.saved : i.platform === p)));
+    }
+
+    if (f.angle === '低粉爆款') list = list.filter((i) => i.low_fans || (i.fans < 10000 && i.likes >= 1000 && i.likes >= i.fans));
+    else if (f.angle === '上升热点') list = list.filter((i) => i.kind === 'hot' || Number(i.growth) > 0);
+    else if (f.angle === '今日热搜') list = list.filter((i) => i.kind === 'hot' || i.today_hot || Boolean(i.is_today));
+
+    if (f.source === '我的收藏') list = list.filter((i) => i.saved);
+    else if (f.source === '已采榜单') list = list.filter((i) => !i.saved && !i.imported);
+
+    if (f.kind === '视频') list = list.filter((i) => i.kind !== 'image');
+    else if (f.kind === '图文') list = list.filter((i) => i.kind === 'image');
+
+    if (f.days === '近 24 小时') list = list.filter((i) => (i.hours ?? 9999) <= 24);
+    else if (f.days === '近 7 天') list = list.filter((i) => (i.hours ?? 9999) <= 168);
+    else if (f.days === '近 30 天') list = list.filter((i) => (i.hours ?? 9999) <= 720);
+
+    const q = normalized(f.keyword).trim();
+    if (q) {
+      list = list.filter((i) => {
+        const history = Array.isArray(i.keywords) ? i.keywords.join(' ') : (i.history ?? '');
+        return normalized(`${i.title ?? ''} ${i.author ?? ''} ${i.fulltext ?? ''} ${history}`).includes(q);
+      });
+    }
+
+    if (f.sort === 'heat') list.sort((a, b) => (b.likes ?? 0) + (b.comments ?? 0) - ((a.likes ?? 0) + (a.comments ?? 0)));
+    else if (f.sort === 'ratio') list.sort((a, b) => (b.likes ?? 0) / Math.max(1, b.fans ?? 0) - (a.likes ?? 0) / Math.max(1, a.fans ?? 0));
+    else list.sort((a, b) => (a.hours ?? 9999) - (b.hours ?? 9999));
+
+    return list;
+  });
+
+  const activeFilters = computed(() => {
+    const f = filters.value;
+    const out: string[] = f.platforms.map(platformLabel);
+    if (f.angle !== '全部') out.push(f.angle);
+    if (f.source !== '全部') out.push(f.source);
+    if (f.kind !== '全部') out.push(f.kind);
+    if (f.days !== '全部') out.push(f.days);
+    if (f.keyword.trim()) out.push(`“${f.keyword.trim()}”`);
+    return out;
+  });
+
+  const activeCount = computed(() => activeFilters.value.length);
+
+  const reset = () => { filters.value = createSourcesFilters(); };
+
+  return { filters, filtered, activeFilters, activeCount, platformLabel, countByPlatform, reset };
+}

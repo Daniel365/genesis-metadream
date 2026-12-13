@@ -8,7 +8,7 @@
   "capabilities": ["ai.completion", "local.agent", "offline"],
   "uiSlots": [
     {
-      "section": "studio",
+      "section": "resources",
       "label": "本地 Agent 桥",
       "path": "/plugins/local-agent-bridge",
       "order": 15,

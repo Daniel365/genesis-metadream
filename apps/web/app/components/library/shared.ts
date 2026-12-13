@@ -1,0 +1,100 @@
+export interface LibraryItem {
+  id: number;
+  title: string;
+  url: string;
+  source: string;
+  type?: string;
+  author?: string;
+  cover?: string;
+  favorite: boolean;
+  createdAt: string;
+}
+
+export type RangeFilter = 'all' | '7d' | '30d';
+export type FavoriteFilter = 'all' | 'true' | 'false';
+export interface LibraryFilters {
+  sources: string[];
+  favorite: FavoriteFilter;
+  range: RangeFilter;
+  types: string[];
+}
+
+export const sourceOptions = [
+  { value: 'douyin', label: '抖音' },
+  { value: 'xiaohongshu', label: '小红书' },
+  { value: 'wechat', label: '微信公众号' },
+  { value: 'bilibili', label: 'B站' },
+  { value: 'youtube', label: 'YouTube' },
+  { value: 'x', label: 'X' },
+  { value: 'other', label: '其他' },
+];
+
+export const sourceLabel = (s: string) => sourceOptions.find((o) => o.value === s)?.label ?? s ?? '—';
+
+export const sourceColor = (s: string) => ({
+  douyin: 'bg-rose-400', xiaohongshu: 'bg-red-400', wechat: 'bg-emerald-400',
+  bilibili: 'bg-sky-400', youtube: 'bg-red-500', x: 'bg-foreground', other: 'bg-muted-foreground',
+}[s] ?? 'bg-muted-foreground');
+
+export const formatTime = (value?: string) => {
+  if (!value) return '—';
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  });
+};
+
+export interface SideTreeGroup {
+  value: string;
+  label: string;
+  count: number;
+}
+
+export interface TimelineGroup {
+  key: string;
+  label: string;
+  sublabel?: string;
+  items: LibraryItem[];
+}
+
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+
+/** createdAt 倒序分组：今天 / 昨天 / 近 7 天（按日） / 更早（按月）。 */
+export const groupByTimeline = (items: LibraryItem[], now = new Date()): TimelineGroup[] => {
+  const sorted = [...items].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  const today = startOfDay(now);
+  const groups: TimelineGroup[] = [];
+  const byKey = new Map<string, TimelineGroup>();
+
+  for (const item of sorted) {
+    const date = new Date(item.createdAt);
+    if (Number.isNaN(date.getTime())) continue;
+    const dayStart = startOfDay(date);
+    const diffDays = Math.round((today - dayStart) / 86400000);
+
+    let key: string;
+    let label: string;
+    let sublabel: string | undefined;
+    if (diffDays <= 0) {
+      key = 'today'; label = '今天';
+    } else if (diffDays === 1) {
+      key = 'yesterday'; label = '昨天';
+    } else if (diffDays < 7) {
+      key = `day-${dayStart}`;
+      label = date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' });
+    } else {
+      key = `month-${date.getFullYear()}-${date.getMonth()}`;
+      label = date.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long' });
+      sublabel = '更早';
+    }
+
+    let group = byKey.get(key);
+    if (!group) {
+      group = { key, label, sublabel, items: [] };
+      byKey.set(key, group);
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
+  return groups;
+};

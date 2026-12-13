@@ -9,8 +9,8 @@ const now = () => new Date().toISOString();
 export class WorkspacesService {
   constructor(private readonly db: StorageService) {}
 
-  /** 工作台列表：带统计与模板，供切换器与建台向导使用 */
-  list() {
+  /** 工作台列表：带统计与模板，供切换器与建台向导使用。按真实登录用户过滤，未登录回落演示账号 */
+  list(userId: string = DEMO_USER_ID) {
     return this.db
       .all(
         `SELECT w.id, w.name, w.track, w.theme, w.created_at, m.role,
@@ -20,7 +20,7 @@ export class WorkspacesService {
            LEFT JOIN workspace_settings s ON s.workspace_id = w.id
           WHERE m.user_id = ?
           ORDER BY w.created_at`,
-        DEMO_USER_ID,
+        userId,
       )
       .map((w) => ({
         id: w.id,
@@ -76,7 +76,8 @@ export class WorkspacesService {
   }
 
   /** 新建工作台：按模板一次性铺好规则，这就是「一份新的工具台」 */
-  create(name: string, templateKey?: string, options: { theme?: string; track?: string } = {}) {
+  create(name: string, templateKey?: string, options: { theme?: string; track?: string; userId?: string } = {}) {
+    const ownerId = options.userId || DEMO_USER_ID;
     const clean = String(name ?? '').trim();
     if (!clean) throw new BadRequestException('请填写工作台名称');
     const tpl: WorkspaceTemplate = getTemplate(templateKey);
@@ -91,14 +92,14 @@ export class WorkspacesService {
         clean,
         track,
         options.theme ?? tpl.repurpose.theme ?? 'plum',
-        DEMO_USER_ID,
+        ownerId,
         ts,
       );
       this.db.run(
         'INSERT INTO members (id,workspace_id,user_id,role) VALUES (?,?,?,?)',
         uid(),
         id,
-        DEMO_USER_ID,
+        ownerId,
         'owner',
       );
       this.db.run(
@@ -227,8 +228,9 @@ export class WorkspacesService {
   }
 
   /** 复制工作台：规则 + 素材/稿件可选，方便「同赛道再来一个」 */
-  duplicate(id: string, name?: string, withData = false, options: { track?: string } = {}) {
+  duplicate(id: string, name?: string, withData = false, options: { track?: string; userId?: string } = {}) {
     const src = this.assert(id);
+    const ownerId = options.userId || DEMO_USER_ID;
     const s = this.settings(id);
     const newName = String(name ?? `${src.name} 副本`).trim();
     const newTrack = String(options.track ?? '').trim() || src.track || s.template_label;
@@ -241,10 +243,10 @@ export class WorkspacesService {
         newName,
         newTrack,
         src.theme ?? 'plum',
-        DEMO_USER_ID,
+        ownerId,
         ts,
       );
-      this.db.run('INSERT INTO members (id,workspace_id,user_id,role) VALUES (?,?,?,?)', uid(), nid, DEMO_USER_ID, 'owner');
+      this.db.run('INSERT INTO members (id,workspace_id,user_id,role) VALUES (?,?,?,?)', uid(), nid, ownerId, 'owner');
       this.db.run(
         'INSERT INTO profiles (workspace_id,track,theme,keywords,minimum,days) VALUES (?,?,?,?,?,?)',
         nid,
@@ -300,9 +302,11 @@ export class WorkspacesService {
   }
 
   /** 删除工作台：连同该工作台的全部数据，至少保留一个 */
-  remove(id: string) {
+  remove(id: string, userId: string = DEMO_USER_ID) {
     const ws = this.assert(id);
-    const total = this.db.all('SELECT id FROM workspaces WHERE owner_id = ?', DEMO_USER_ID).length;
+    const total = this.db
+      .all('SELECT w.id FROM workspaces w JOIN members m ON m.workspace_id = w.id WHERE m.user_id = ?', userId)
+      .length;
     if (total <= 1) throw new BadRequestException('至少保留一个工作台');
     const tables = [
       'sources', 'contents', 'jobs', 'review_accounts', 'review_posts', 'cover_projects',

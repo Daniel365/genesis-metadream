@@ -1,0 +1,423 @@
+/**
+ * Agentic Copilot 前端 Action Registry（唯一动作真源）
+ *
+ * 设计约束：
+ * - 只执行这里注册过的原子动作；模型/后端返回的未知动作一律拒绝。
+ * - executor 在调用时才取桥接与 API，避免模块初始化触碰 Nuxt setup 上下文。
+ * - write/danger 动作通过 confirmRequired 标记，由 UI 二次确认后执行。
+ */
+import {
+  allCommands,
+  getCommandBridge,
+  type AppCommand,
+  type CommandBridge,
+} from './useCommands';
+import {
+  applySourcesFilterFromCopilot,
+  SOURCE_PLATFORMS,
+  type SourcesFilterBridgeParams,
+} from './useSourcesFilter';
+
+/**
+ * 文档 §4.2 首批 16 个原子动作（这里含 saveSource 扩展，共 17 个；
+ * 前端只认本注册表内的动作名，未知 tool_call 一律忽略）。
+ * confirmRequired=true：collect、generateDraft（写操作/消耗额度）。
+ */
+export type AgentActionType =
+  | 'navigate'
+  | 'setFilter'
+  | 'searchTopics'
+  | 'selectTopic'
+  | 'collect'
+  | 'saveSource'
+  | 'generateDraft'
+  | 'saveDraft'
+  | 'newDraft'
+  | 'importMaterials'
+  | 'refresh'
+  | 'toggleTheme'
+  | 'copyUrl'
+  | 'voiceStart'
+  | 'voiceStop'
+  | 'clarify'
+  | 'notify';
+
+export interface ClarifyOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface CopilotActionContext {
+  api: ReturnType<typeof useApi>;
+  workspaceId?: string;
+  routePath: string;
+  [key: string]: unknown;
+}
+
+export interface CopilotActionResult {
+  ok: boolean;
+  data?: Record<string, any>;
+  error?: string;
+  /** 交给 UI：澄清选项卡片 */
+  clarify?: { question: string; context?: string; options: ClarifyOption[] };
+  /** 交给 UI：需要二次确认的动作描述 */
+  confirm?: { title: string; detail: string };
+  /** 等待用户补充/确认，不回填 tool_result */
+  deferred?: boolean;
+}
+
+export interface CopilotActionDefinition {
+  name: AgentActionType;
+  confirmRequired: boolean;
+  run: (params: Record<string, any>, ctx: CopilotActionContext) => Promise<CopilotActionResult> | CopilotActionResult;
+}
+
+export interface CopilotVoiceBridge {
+  start: (opts?: { lang?: string; continuous?: boolean }) => Promise<string> | string;
+  stop: () => Promise<string> | string;
+}
+let voiceBridge: CopilotVoiceBridge | null = null;
+export function registerCopilotVoiceBridge(bridge: CopilotVoiceBridge | null) {
+  voiceBridge = bridge;
+}
+/** 语音桥接统一收敛为 Promise<string>，避免 void/undefined 进入 tool_result */
+const voiceText = async (value: Promise<string> | string | void | null | undefined): Promise<string> => {
+  const text = await Promise.resolve(value);
+  return typeof text === 'string' ? text.trim() : '';
+};
+
+const value = (v: unknown): string => String(v ?? '').trim();
+const bool = (v: unknown, fallback = false): boolean => {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'string') return /^(1|true|yes)$/i.test(v.trim());
+  return fallback;
+};
+const num = (v: unknown, fallback: number): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
+const arrayOfStrings = (v: unknown): string[] => {
+  if (Array.isArray(v)) return v.map((item) => value(item)).filter(Boolean);
+  if (typeof v === 'string') return v.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean);
+  return [];
+};
+
+/** 从「AI 或用户」的描述中提取一组话题候选（统一 tool_result 结构） */
+function topicsFromPayload(payload: any): any[] {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.topics)) return payload.topics;
+  if (Array.isArray(payload?.items)) return payload.items;
+  if (Array.isArray(payload?.data)) return payload.data;
+  return [];
+}
+
+function topicsFromCurrentPage(ctx: CopilotActionContext, params: Record<string, any>): any[] {
+  const raw = (window as any).__METADREAM_COPILOT_TOPICS__;
+  let topics = topicsFromPayload(raw);
+  if (!topics.length) {
+    try {
+      topics = topicsFromPayload(JSON.parse(sessionStorage.getItem('metadream:copilot:topics') ?? '[]'));
+    } catch {
+      topics = [];
+    }
+  }
+  const keyword = value(params.keyword).toLowerCase();
+  if (keyword) {
+    const filtered = topics.filter((t: any) =>
+      `${t.title ?? ''} ${t.reason ?? ''} ${t.author ?? ''}`.toLowerCase().includes(keyword),
+    );
+    if (filtered.length) topics = filtered;
+  }
+  const platforms = arrayOfStrings(params.platforms);
+  if (platforms.length) {
+    const allowed = new Set(platforms.map((p) => {
+      const found = SOURCE_PLATFORMS.find((x) => x.key === p || x.label === p);
+      return found?.key ?? p;
+    }));
+    const filtered = topics.filter((t: any) => allowed.has(t.platform ?? t.source));
+    if (filtered.length) topics = filtered;
+  }
+  return topics.slice(0, Math.max(1, Math.min(20, num(params.limit, 5))));
+}
+
+function setSelectedTopic(topic: any) {
+  if (typeof window === 'undefined') return;
+  (window as any).__METADREAM_COPILOT_SELECTED_TOPIC__ = topic;
+  try {
+    sessionStorage.setItem('metadream:copilot:selected-topic', JSON.stringify(topic));
+  } catch {
+    /* noop */
+  }
+  window.dispatchEvent(new CustomEvent('metadream:copilot:topic-selected', { detail: topic }));
+}
+
+function getSelectedTopic(): any {
+  if (typeof window !== 'undefined') {
+    const live = (window as any).__METADREAM_COPILOT_SELECTED_TOPIC__;
+    if (live) return live;
+    try {
+      const saved = sessionStorage.getItem('metadream:copilot:selected-topic');
+      if (saved) return JSON.parse(saved);
+    } catch {
+      /* noop */
+    }
+  }
+  return null;
+}
+
+function findCommand(id: string): AppCommand | undefined {
+  return allCommands.value.find((cmd) => cmd.id === id);
+}
+
+function bridge(): CommandBridge {
+  return getCommandBridge();
+}
+
+/** 16 动作注册表（服务端 schema 与前端执行器一一对应；saveSource 为第 6 项） */
+export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> = {
+  navigate: {
+    name: 'navigate',
+    confirmRequired: false,
+    async run(params) {
+      const path = value(params.path);
+      if (!path.startsWith('/')) return { ok: false, error: 'navigate.path 必须是应用内路径' };
+      await bridge().navigate(path);
+      return { ok: true, data: { path } };
+    },
+  },
+  setFilter: {
+    name: 'setFilter',
+    confirmRequired: false,
+    async run(params) {
+      const patch = params as SourcesFilterBridgeParams;
+      // navigate→setFilter 组合里，sources.vue 挂载注册 bridge 是异步的；短轮询等待。
+      let applied = applySourcesFilterFromCopilot(patch);
+      if (!applied) {
+        for (let i = 0; i < 20 && !applied; i++) {
+          await new Promise((r) => setTimeout(r, 50));
+          applied = applySourcesFilterFromCopilot(patch);
+        }
+      }
+      if (!applied) {
+        return { ok: false, error: '当前页尚未注册筛选桥接，请先打开选题页' };
+      }
+      return { ok: true, data: { applied: true, params: patch } };
+    },
+  },
+  searchTopics: {
+    name: 'searchTopics',
+    confirmRequired: false,
+    async run(params, ctx) {
+      const keyword = value(params.keyword);
+      const limit = Math.max(1, Math.min(20, num(params.limit, 5)));
+      let topics = topicsFromCurrentPage(ctx, { ...params, limit });
+      if (!topics.length && ctx.workspaceId) {
+        try {
+          const res = await ctx.api.post(`/workspaces/${ctx.workspaceId}/sources/topics`, { keyword });
+          topics = topicsFromPayload(res);
+        } catch {
+          topics = [];
+        }
+      }
+      if (!topics.length && ctx.workspaceId) {
+        const sources = await ctx.api.get(`/workspaces/${ctx.workspaceId}/sources`);
+        topics = topicsFromPayload(sources)
+          .map((s: any) => ({ id: s.id, sourceId: s.id, title: s.title, reason: s.reason ?? `${s.author ?? ''} · ${s.likes ?? 0} 赞`, platform: s.platform, url: s.url, cover_url: s.cover_url }))
+          .filter((t: any) => !keyword || `${t.title ?? ''} ${t.reason ?? ''}`.toLowerCase().includes(keyword.toLowerCase()));
+      }
+      topics = topics.slice(0, limit);
+      if (typeof window !== 'undefined') {
+        (window as any).__METADREAM_COPILOT_TOPICS__ = topics;
+        try { sessionStorage.setItem('metadream:copilot:topics', JSON.stringify(topics)); } catch { /* noop */ }
+      }
+      return { ok: true, data: { topics, count: topics.length, keyword } };
+    },
+  },
+  selectTopic: {
+    name: 'selectTopic',
+    confirmRequired: false,
+    async run(params, ctx) {
+      const sourceId = value(params.sourceId) || value(params.topicId);
+      if (!sourceId) return { ok: false, error: 'selectTopic.sourceId 缺失' };
+      let topics = topicsFromCurrentPage(ctx, { keyword: '', limit: 20 });
+      const topic = topics.find((t: any) => String(t.id ?? t.sourceId) === sourceId)
+        ?? { id: sourceId, sourceId, title: value(params.title) || sourceId, reason: value(params.reason) };
+      setSelectedTopic(topic);
+      return { ok: true, data: { selected: topic, reason: value(params.reason) } };
+    },
+  },
+  collect: {
+    name: 'collect',
+    confirmRequired: true,
+    async run(params, ctx) {
+      const keywords = arrayOfStrings(params.keywords).join(', ');
+      // 采集入口：复用命令桥接（page.collect → /sources?action=collect），保留现有页面表单与积分校验。
+      bridge().startCollect();
+      // 可选直连 API：显式指定 apiOnly 且 workspace 就绪时调用后端采集接口。
+      if (bool(params.apiOnly) && ctx.workspaceId) {
+        const result = await ctx.api.post(`/workspaces/${ctx.workspaceId}/sources/collect`, {
+          keywords,
+          limit: Math.max(1, Math.min(100, num(params.limit, 10))),
+        });
+        return { ok: true, data: { started: true, keywords, result } };
+      }
+      return { ok: true, data: { opened: true, keywords } };
+    },
+  },
+  saveSource: {
+    name: 'saveSource',
+    confirmRequired: false,
+    async run(params, ctx) {
+      const sourceId = value(params.sourceId);
+      if (!sourceId) return { ok: false, error: 'saveSource.sourceId 缺失' };
+      if (!ctx.workspaceId) return { ok: false, error: '工作区未就绪' };
+      const result = await ctx.api.post(`/workspaces/${ctx.workspaceId}/sources/${encodeURIComponent(sourceId)}/save`, {});
+      return { ok: true, data: { sourceId, result } };
+    },
+  },
+  generateDraft: {
+    name: 'generateDraft',
+    confirmRequired: true,
+    async run(params, ctx) {
+      const topic = getSelectedTopic();
+      const mode = ['rewrite', 'original', 'continuation'].includes(value(params.mode)) ? value(params.mode) : 'original';
+      const title = value(params.title) || value(topic?.title) || value(params.topicId) || 'AI 选题成稿';
+      const goals = arrayOfStrings(params.goals);
+      const query = new URLSearchParams({ mode, topic: title });
+      if (topic?.id || params.topicId) query.set('source', value(topic?.id ?? params.topicId));
+      if (goals.length) query.set('pkg', encodeURIComponent(JSON.stringify({ goals, styleProfileId: value(params.styleProfileId) })));
+      await bridge().navigate(`/writing?${query.toString()}`);
+      // 保留直接 API 通道：workspace 就绪且调用方明确指定 apiOnly 时走 writing API。
+      if (bool(params.apiOnly) && ctx.workspaceId) {
+        const created = await ctx.api.post(`/workspaces/${ctx.workspaceId}/writing`, {
+          mode,
+          title,
+          topic: title,
+          goals,
+          styleProfileId: value(params.styleProfileId) || undefined,
+        });
+        return { ok: true, data: { created, contentId: created?.content_id ?? created?.id } };
+      }
+      return { ok: true, data: { navigated: true, mode, title, topicId: value(params.topicId) || topic?.id } };
+    },
+  },
+  saveDraft: {
+    name: 'saveDraft',
+    confirmRequired: false,
+    async run(params, ctx) {
+      const contentId = value(params.contentId);
+      const body = value(params.body);
+      if (!contentId || !body) return { ok: false, error: 'saveDraft 需要 contentId 与 body' };
+      if (!ctx.workspaceId) return { ok: false, error: '工作区未就绪' };
+      const res = await ctx.api.post(`/workspaces/${ctx.workspaceId}/contents/${encodeURIComponent(contentId)}/revisions`, { body });
+      return { ok: true, data: { contentId, saved: res } };
+    },
+  },
+  newDraft: {
+    name: 'newDraft',
+    confirmRequired: false,
+    async run() {
+      await bridge().newDraft();
+      return { ok: true, data: { opened: true } };
+    },
+  },
+  importMaterials: {
+    name: 'importMaterials',
+    confirmRequired: false,
+    async run(params, ctx) {
+      const urls = arrayOfStrings(params.urls);
+      if (urls.length && ctx.workspaceId) {
+        const res = await ctx.api.post(`/workspaces/${ctx.workspaceId}/sources/import`, { urls });
+        return { ok: true, data: { imported: urls.length, result: res } };
+      }
+      bridge().openImport();
+      return { ok: true, data: { opened: true, urls } };
+    },
+  },
+  refresh: {
+    name: 'refresh',
+    confirmRequired: false,
+    async run() {
+      bridge().refresh();
+      return { ok: true, data: { refreshed: true } };
+    },
+  },
+  toggleTheme: {
+    name: 'toggleTheme',
+    confirmRequired: false,
+    async run() {
+      bridge().toggleTheme();
+      return { ok: true, data: { toggled: true } };
+    },
+  },
+  copyUrl: {
+    name: 'copyUrl',
+    confirmRequired: false,
+    async run() {
+      await bridge().copyUrl();
+      return { ok: true, data: { copied: true } };
+    },
+  },
+  voiceStart: {
+    name: 'voiceStart',
+    confirmRequired: false,
+    async run(params) {
+      if (!voiceBridge) {
+        return { ok: false, error: '当前环境未注册语音桥接，可直接输入文本' };
+      }
+      const text = await voiceText(voiceBridge.start({ lang: value(params.lang) || 'zh-CN', continuous: bool(params.continuous, false) }));
+      return { ok: true, data: { text, voice: 'started' } };
+    },
+  },
+  voiceStop: {
+    name: 'voiceStop',
+    confirmRequired: false,
+    async run() {
+      if (!voiceBridge) return { ok: false, error: '当前环境未注册语音桥接' };
+      const text = await voiceText(voiceBridge.stop());
+      return { ok: true, data: { text, voice: 'stopped' } };
+    },
+  },
+  clarify: {
+    name: 'clarify',
+    confirmRequired: false,
+    async run(params) {
+      const options = (Array.isArray(params.options) ? params.options : [])
+        .map((o: any) => ({
+          id: value(o?.id),
+          label: value(o?.label),
+          description: value(o?.description) || undefined,
+        }))
+        .filter((o: ClarifyOption) => o.id && o.label);
+      if (options.length < 2) return { ok: false, error: 'clarify.options 至少需要 2 个选项' };
+      return {
+        ok: true,
+        deferred: true,
+        clarify: {
+          question: value(params.question) || '请选择一个选项继续',
+          context: value(params.context) || undefined,
+          options: options.slice(0, 4),
+        },
+        data: { options: options.slice(0, 4) },
+      };
+    },
+  },
+  notify: {
+    name: 'notify',
+    confirmRequired: false,
+    async run(params, ctx) {
+      const message = value(params.message) || value(params.content) || value(params.text);
+      if (message) {
+        try { (ctx.ui?.notify as (s: string) => void)?.(message); } catch { /* noop */ }
+      }
+      return { ok: true, data: { message } };
+    },
+  },
+};
+
+export const COPILOT_ACTION_NAMES = Object.keys(COPILOT_ACTIONS) as AgentActionType[];
+
+export function isAgentActionType(name: unknown): name is AgentActionType {
+  return typeof name === 'string' && Object.prototype.hasOwnProperty.call(COPILOT_ACTIONS, name);
+}
