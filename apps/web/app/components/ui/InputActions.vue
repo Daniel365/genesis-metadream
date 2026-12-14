@@ -4,19 +4,13 @@
     :class="position === 'textarea' ? 'absolute bottom-1.5 right-1.5' : 'absolute right-1 top-1/2 -translate-y-1/2'"
     @pointerdown.stop
   >
-    <!-- 语音输入：点击开始 / 再点结束，回填到本输入框，绝不自动发送 -->
-    <button
-      type="button"
-      class="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-selected hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-      :class="recordingHere ? 'bg-selected text-accent' : ''"
-      :aria-label="recordingHere ? '停止语音输入' : '语音输入'"
-      :title="recordingHere ? '停止语音输入' : '语音输入：点一下开始，再点一下结束；文字回填到输入框'"
-      :aria-pressed="recordingHere"
-      @click.stop="onVoice"
-    >
-      <Loader2 v-if="recordingHere" class="h-3.5 w-3.5 animate-spin" />
-      <Mic v-else class="h-3.5 w-3.5" />
-    </button>
+    <!-- 语音输入：独立组件，长按持续识别并实时回填本输入框；松手定稿，上滑取消，绝不自动发送 -->
+    <VoiceInput
+      :target-id="targetId"
+      :anchor="position"
+      test-id="input-voice-btn"
+      insert-mode="at-cursor"
+    />
 
     <!-- AI 文案优化：有选区优化选区，无选区优化全文；可撤销 -->
     <button
@@ -32,8 +26,6 @@
       <Loader2 v-if="busy" class="h-3.5 w-3.5 animate-spin" />
       <Sparkles v-else class="h-3.5 w-3.5" />
     </button>
-
-    <span v-if="recordingHere" class="sr-only" role="status" aria-live="polite">正在语音输入，再点一下麦克风结束</span>
   </span>
 
   <!-- 优化完成后的撤销条：浮在工具条下方 -->
@@ -51,11 +43,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
-import { Loader2, Mic, Sparkles, Undo2 } from 'lucide-vue-next';
-import { useVoiceAssistant } from '~/composables/useVoiceAssistant';
-import { getActiveSmartInputId, getSmartInput, setActiveSmartInput } from '~/composables/useSmartInputTargets';
-import type { PolishMode } from '~/composables/useSmartInputTargets';
+import { onBeforeUnmount, ref } from 'vue';
+import { Loader2, Sparkles, Undo2 } from 'lucide-vue-next';
+import { getSmartInput, setActiveSmartInput, type PolishMode } from '~/composables/useSmartInputTargets';
 import { notify, useWorkspace } from '~/composables/useSession';
 
 const props = withDefaults(
@@ -69,30 +59,11 @@ const props = withDefaults(
   { supportsAi: true, aiMode: 'polish', position: 'input' },
 );
 
-const voice = useVoiceAssistant();
 const busy = ref(false);
 const undoAvailable = ref(false);
 const undoNote = ref('已优化文案');
 let undoStack: Array<{ value: string; start: number; end: number }> = [];
 let undoTimer: ReturnType<typeof setTimeout> | null = null;
-
-const recordingHere = computed(() => voice.isActive.value && getActiveSmartInputId() === props.targetId);
-
-function focusTarget(): HTMLElement | null {
-  const t = getSmartInput(props.targetId);
-  if (!t) return null;
-  setActiveSmartInput(props.targetId);
-  const el = t.el;
-  if (el instanceof HTMLElement) {
-    try { el.focus({ preventScroll: true }); } catch { el.focus(); }
-  }
-  return el;
-}
-
-async function onVoice() {
-  focusTarget();
-  await voice.toggle('button');
-}
 
 function getEl(): HTMLInputElement | HTMLTextAreaElement | null {
   const t = getSmartInput(props.targetId);

@@ -7,16 +7,16 @@
  * 用法：node e2e/offline-asr-spec.mjs
  * 前置：web 3100 + api 3101 在跑（改动后须 pnpm --filter @metadream/api build 并重启 API）
  */
-import { launch, makeRunner, ensureLogin, EVIDENCE } from './harness.mjs';
+import { launch, makeRunner, ensureLogin, EVIDENCE, API, BASE } from 'file:///Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 
-const API = process.env.E2E_API || 'http://127.0.0.1:3101';
-const WEB = process.env.E2E_BASE || 'http://127.0.0.1:3100';
+const WEB = process.env.E2E_BASE || BASE;
 const PY = process.env.TRANSCRIBE_PY || 'python3';
-const SCRIPT = resolve('apps/api/scripts/transcribe_upload.py');
+const ROOT = '/Applications/MyMedia/project/media-work/metadream-media';
+const SCRIPT = `${ROOT}/apps/api/scripts/transcribe_upload.py`;
 // 真实中文语音 ~2.4s（实测 faster-whisper small →「四个设置建议跟着过一遍。」），只读资产。
 const SPEECH_WAV = process.env.ASR_SPEECH_WAV
   || '/Applications/MyMedia/project/auto-media/production/antigravity-3chap-20261211/media/edit/audio_tmp/e1-1.8_u1.wav';
@@ -47,16 +47,18 @@ function runScript(file) {
   return { raw: out, json: JSON.parse(lines[lines.length - 1]), lines };
 }
 
-async function postTranscribe(request, audioBuf, mime = 'audio/wav') {
-  return request.post(`${API}/api/ai/transcribe`, {
-    data: { audio: audioBuf.toString('base64'), mime },
-    headers: { 'content-type': 'application/json' },
+async function postTranscribe(audioBuf, sid, mime = 'audio/wav') {
+  return fetch(`${API}/api/ai/transcribe`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(sid ? { cookie: `sid=${sid}` } : {}) },
+    body: JSON.stringify({ audio: audioBuf.toString('base64'), mime }),
   });
 }
 
-const { browser, ctx, page } = await launch();
+const { browser, page } = await launch('offline-asr-spec');
+let sid = '';
 try {
-  await ensureLogin(page); // 同时给 ctx 注入 demo sid，后续带登录接口用
+  sid = await ensureLogin(page); // 拿 demo sid，后续用 fetch 带 cookie 调接口
 
   await run('S1', 'Python stdout 严格单行 JSON（无 ctranslate2 warning 污染）', () => {
     const { json, lines } = runScript(SPEECH_WAV);
@@ -90,21 +92,16 @@ try {
   });
 
   await run('S5', '匿名请求 /api/ai/transcribe → 401（音频是用户隐私）', async () => {
-    const anonymous = await browser.newContext();
-    try {
-      const tone = await readFile(resolve(EVIDENCE, 'asr-tone.wav'));
-      const r = await postTranscribe(anonymous.request, tone);
-      if (r.status() !== 401) throw new Error(`匿名请求返回 ${r.status()}，期望 401`);
-    } finally {
-      await anonymous.close();
-    }
+    const tone = await readFile(resolve(EVIDENCE, 'asr-tone.wav'));
+    const r = await postTranscribe(tone, '');
+    if (r.status !== 401) throw new Error(`匿名请求返回 ${r.status}，期望 401`);
   });
 
   await run('S6', '登录后合法音频 → 200 + ok=true', async () => {
     const audio = await readFile(SPEECH_WAV);
-    const r = await postTranscribe(ctx.request, audio);
+    const r = await postTranscribe(audio, sid);
     // Nest @Post 默认 201；断言非错误态即可，不绑死具体 2xx 码
-    if (r.status() < 200 || r.status() >= 300) throw new Error(`登录态请求返回 ${r.status()}`);
+    if (r.status < 200 || r.status >= 300) throw new Error(`登录态请求返回 ${r.status}`);
     const body = await r.json();
     if (!body.ok || !body.text.trim()) throw new Error(`返回体异常: ${JSON.stringify(body)}`);
     if (body.provider !== 'faster-whisper') throw new Error(`provider=${body.provider}`);
@@ -113,7 +110,7 @@ try {
   await run('E1', '页面存在且能加载（无 SSR 报错）', async () => {
     await page.goto(`${WEB}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForTimeout(1000);
-    if (page.url().includes('/login')) throw new Error('被登录页拦截');
+    if ((await page.url()).includes('/login')) throw new Error('被登录页拦截');
     const title = await page.title();
     if (!title) throw new Error('页面无标题');
   });

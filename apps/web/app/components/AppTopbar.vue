@@ -181,7 +181,9 @@ const voice = useVoiceAssistant();
 const onVoiceConfirm = async () => {
   const phase = voice.phase.value;
   if (phase === 'listening') {
-    await voice.stop();
+    // 浮层「说完，发送」= 停止录音并停在 transcribing 让用户核对定稿；
+    // stop() 默认回 idle 是给输入框长按用的，这里必须 keepConfirm=true。
+    await voice.stop(true);
     // stop 完成后进入 transcribing，等待用户二次确认；无文本则已回 idle
   } else if (phase === 'transcribing') {
     await voice.confirm();

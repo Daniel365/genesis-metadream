@@ -25,6 +25,18 @@
 
       <div class="flex items-center justify-between gap-3 px-2 pb-1 pt-0.5">
         <div class="flex min-w-0 items-center gap-2">
+          <!-- 语音输入：独立组件，实时转写填入草稿；松手定稿不自动发送 -->
+          <div class="relative shrink-0">
+            <VoiceInput
+              v-model="draft"
+              insert-mode="append"
+              anchor="textarea"
+              aria-label="语音输入指令"
+              anchor-selector="#copilot-composer-input"
+              test-id="copilot-voice-btn"
+              @error="(msg: string) => notify(msg)"
+            />
+          </div>
           <span class="truncate font-mono text-[10px] text-muted-foreground/75">
             <template v-if="running">Enter 停止排队中的新消息 · ⇧↵ 换行</template>
             <template v-else>Enter 发送 · ⇧↵ 换行 · ⌘J 聚焦</template>
@@ -66,6 +78,7 @@
 <script setup lang="ts">
 import { ArrowUp, Loader2, Square } from 'lucide-vue-next';
 import { useAgenticCopilot } from '~/composables/useAgenticCopilot';
+import { notify } from '~/composables/useSession';
 
 const props = withDefaults(defineProps<{
   placeholder?: string;

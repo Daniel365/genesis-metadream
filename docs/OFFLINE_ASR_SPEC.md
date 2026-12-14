@@ -61,7 +61,7 @@
 - **S4 真语音转写**：含中文语音的 wav → 返回非空中文文本，provider=`faster-whisper`。
 - **S5 未登录访问受控**：未带 cookie 调 `/api/ai/transcribe` 返回 401/403；带 demo sid 正常转写。
 
-### 5.2 前端 e2e（ego/playwright）
+### 5.2 前端 e2e（ego lite，禁止 Chrome 直连）
 
 - **E1 权限拒绝降级**：`navigator.permissions.query` 返回 denied → 点击语音只 toast 提示、不弹副驾、不发送（`voice-ptt-spec.mjs` V-D1 已覆盖）。
 - **E2 无引擎降级**：删除 SpeechRecognition + MediaRecorder → 键盘降级、不崩溃（`voice-ptt-spec.mjs` V-C1 大部分覆盖，新增双禁断言）。
@@ -71,8 +71,8 @@
 - **E6 真机端到端（ego lite）**：真 WAV → MediaRecorder → 真 POST 到本地 faster-whisper →「识别完成」→ 确认发送 → 副驾 turn+1；见 `e2e/offline-asr-ego.mjs`（6/6 PASS），含 E2 错误透传、E3 匿名 401。关键语义：`voice-overlay` 的 `data-phase="transcribing"` 表示「已识别完成、等确认」的确认态（UI 文案「识别完成」+ `voice-confirm`/`voice-retry` 按钮），不是卡在识别中；e2e 应等 `[data-testid="voice-final"]`，而不是等 phase 跳走。
 
 ### 5.3 全量回归
-- `node e2e/offline-asr-spec.mjs` 7/7 PASS（脚本探针 + HTTP 401）；`ego-browser nodejs < e2e/offline-asr-ego.mjs` 6/6 PASS（真机全链）。
-- `pnpm --filter @metadream/api build`、`pnpm --filter @metadream/web build` 均通过；`offline-asr-spec.mjs` 已纳入 `e2e/run-all.mjs`。
+- `ego-browser nodejs < e2e/offline-asr-spec.mjs` 7/7 PASS（脚本探针 + HTTP 401）；`ego-browser nodejs < e2e/offline-asr-ego.mjs` 6/6 PASS（真机全链）。
+- `pnpm --filter @metadream/api build`、`pnpm --filter @metadream/web build` 均通过；`offline-asr-spec.mjs` 已纳入 `e2e/run-all.mjs`（该 runner 所有 suite 一律走 ego lite）。
 
 ## 6. 修复方案（按 §4 差距）
 
@@ -92,7 +92,7 @@
 | 脚本 stdout 纯 JSON + 非语音过滤 | 已修已验 | `offline-asr-spec.mjs` S1-S4（os.dup2 隔离 + `no_speech_prob>=0.6` 过滤，幻听/静音零文字） |
 | 接口鉴权 401 | 已修已验 | `TranscribeGuard`（`auth.status().authenticated`，未登录 401）；S5 + ego E3 |
 | 错误语义透传 | 已修已验 | `useRemoteTranscribe.stop()` 抛错 + `userStop` 走 catch；ego E2（后端 reason 原样 toast） |
-| 全量 spec/e2e 回归 | 已跑 | 专项 7/7 + ego 6/6 + api/web build 双绿；全量 `run-all.mjs` 其余套件有历史遗留失败（见 §7.1） |
+| 全量 spec/e2e 回归 | 已跑 | 全部 9 套套件走 ego lite：`node e2e/run-all.mjs` 0/9 失败（smoke 2/2、dock 8/8、filter 8/8、pipeline 10/10、voice-siri 6/6、voice-ptt 9/9、live 6/6、component 7/7、offline-asr 7/7） |
 
 ### 7.1 全量回归里的已知遗留失败（与本 ASR 改动无关）
 - `filter-sidebar.mjs` F7：抽屉遮罩 `fixed inset-0 z-[120]` 拦截 pill 点击（用例自身未关闭前序 Drawer），截图时间戳为旧图，非本次改动引入。
@@ -126,3 +126,33 @@
 
 **教训**：涉及浏览器原生 API（MediaRecorder/getUserMedia/SpeechRecognition）的链路，
 e2e 必须至少有一条不 mock 设备、走真实 API 的用例，否则 mock 会掩盖真实启动期 bug。
+
+## 10. 常驻 Worker：从「每段 2.86s 重载」到真·增量转写（2026-12-14，用户「为啥要加载模型」追问）
+
+**用户质疑**：m01294「为啥要加载模型？那市面上有一遍说一边翻译的都有，有办法解决的」。
+结论：市面「零感知」产品的真相是**引擎常驻**——模型在启动时加载一次，之后每段音频只跑推理。
+我们原实现每次 partial 都 spawn 一个新 `python3` + `WhisperModel(...)`，把加载开销重复叠在每个字上，不可能边说边出字。
+
+**实测基准**（本机 small/int8）：`import faster_whisper` 0.28s / **模型加载 2.86s** / 纯转写 5s 音频 0.12s。
+瓶颈是重复加载，不是识别本身。
+
+**方案（已落地）**：
+- 新增 `apps/api/scripts/transcribe_worker.py`：进程启动预热 `WhisperModel` 一次；
+  stdin 每行请求 `{id,file,model}`，stdout 每行响应 `{id,ok,text,error,provider}`（协议与旧脚本完全一致，前端/接口零改动）；
+  模型按名称缓存在 `_MODELS`；底层 warning 全部导 stderr。
+- 改写 `apps/api/src/common/transcribe.service.ts`：模块初始化时后台拉起 worker 并预热；
+  请求用 `nextId` + `pending Map` 按 id 分发;worker 崩溃/超时自动重启并把在途请求以明确错误结清；
+  `TRANSCRIBE_WORKER=0` 可回退旧的一次性 spawn 路径；接口/响应结构不变，e2e 全兼容。
+
+**实测**：worker 启动预热 2.62s（一次性），之后每请求 **0.85–1.19s**（含 ffmpeg 转码 + 两遍转写）。
+诚实口径：之前口头说的「0.12s」是纯推理裸耗时，真实请求含转码约 1s，仍需继续优化（见下）。
+
+**双引擎路线（m01294 追问的下一步）**：
+1. 首选浏览器 Web Speech `interimResults=true`（逐字 interim、Chrome/Edge 体验好、零加载）——真实「边说边出字」;
+2. 离线/隐私兜底仍用本地 faster-whisper 常驻 worker（分段转写、音频不出本机）。
+Web Speech 是有限可用能力（Firefox 缺位、无头静默卡死），必须保留现有非 mock 真机回归铁律（§9）。
+
+**验证**：`npm run build`（api tsc + web nuxt build）EXIT=0；worker 多次请求加载只发生一次（stderr 仅一条 `model small ready`）;
+全量 `node e2e/run-all.mjs` 8 套件（dock/filter/pipeline/voice-siri/voice-ptt/live-transcript/input-component/offline-asr）**全绿 0 失败**。
+
+**后续优化点**：VAD 分段独立转写（B 档）替代当前累积式重转（O(n²)）；Apple Silicon MPS 后端（`device="mps"` 实测提示 2x+）可做降级开关。

@@ -105,6 +105,9 @@ if (typeof window !== 'undefined') {
  */
 const fallbackToKeyboard = (reason: string, opts?: { notify?: boolean }) => {
   clearAutoConfirm();
+  // 降级=本轮没产生文本：必须兑现 stop() 的等待 Promise（传空串），
+  // 否则等待 stop() 返回值的调用方（如输入框长按松手）会永久挂起。
+  settleStop('');
   bindingCleanup?.();
   bindingCleanup = null;
   recognition.value = null;
@@ -327,7 +330,11 @@ async function wake(source: VoiceSource = 'button', opts?: { lang?: string; cont
     const remote = useRemoteTranscribe();
     try {
       // 先请求麦克风权限并起录音，再进入 listening（跳过 2500ms 的引擎事件超时）。
-      await remote.start();
+      // onPartial：录音期间每 ~3s 的增量转写结果写进 state.interim，全局浮层实时上屏。
+      await remote.start((text) => {
+        if (seq !== wakeSeq) return;
+        state.interim = text;
+      });
       if (seq !== wakeSeq) { remote.cancel(); return; }
       setPhase('listening');
       // 绑定一次性的 stop/abort：由 stop()/abort() 调用。
@@ -392,8 +399,11 @@ async function wake(source: VoiceSource = 'button', opts?: { lang?: string; cont
   }
 }
 
-/** 用户主动提交：调用 recognition.stop()（保留结果），返回转写文本 */
-async function stop(): Promise<string> {
+/**
+ * 用户主动提交：调用 recognition.stop()（保留结果），返回转写文本。
+ * @param keepConfirm 全局 PTT 松手要停在 transcribing 等二次确认；输入框长按回填则直接回 idle。
+ */
+async function stop(keepConfirm = false): Promise<string> {
   if (state.phase !== 'listening' && state.phase !== 'transcribing') return state.finalText || '';
   if (!recognition.value && !engineHandle) return settleStop(state.finalText || state.interim || '');
   const textPromise = new Promise<string>((resolve) => { stopResolve = resolve; });
@@ -401,6 +411,9 @@ async function stop(): Promise<string> {
   const text = await textPromise;
   state.finalText = text;
   state.interim = '';
+  // 输入框长按等调用方不走 confirm()：直接回 idle，避免按钮一直转。
+  // 全局 PTT 传 keepConfirm=true 停在 transcribing，由 releaseToTalk 判断是否 confirm。
+  if (!keepConfirm) setPhase('idle');
   return text;
 }
 
@@ -528,7 +541,7 @@ async function releaseToTalk(): Promise<void> {
   // tap 模式：松手不停止，继续听；由用户再点一次或说完停顿收尾
   if (!state.pushToTalk && state.phase === 'listening') return;
   if (state.phase === 'waking' || state.phase === 'listening' || state.phase === 'transcribing') {
-    await stop();
+    await stop(true); // 全局 PTT 松手保留 transcribing，供下方确认
   }
   if (seq !== releaseSeq) return;
   // 仅按住说话松手自动发送；点「说完，发送」仍停在 transcribing 等二次确认

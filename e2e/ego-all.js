@@ -147,7 +147,7 @@ try {
     ok(b, '无语音按钮');
   });
   await run('V2', '点语音不崩溃', async () => {
-    await page.click('button[aria-label="开始全局语音"]');
+    await page.click('[data-testid="voice-toggle"]');
     await page.waitForTimeout(600);
     const alive = await page.evaluate(() => !!document.body);
     ok(alive, '页面崩溃');

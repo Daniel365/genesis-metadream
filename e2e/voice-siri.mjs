@@ -6,10 +6,10 @@
  * 结束（含断言失败）一律 finally 复位 hotkey，避免前序用例污染后续。
  */
 import assert from 'node:assert/strict';
-import { launch, gotoApp, makeRunner } from './harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
 
 const { run, done, shot } = makeRunner('voice-siri');
-const { browser, page } = await launch();
+const { browser, page } = await launch('voice-siri');
 
 async function openDock() {
   if (await page.locator('[data-state="open"]').count()) return;
@@ -38,6 +38,15 @@ async function injectFake(globalKey = '__fakeRecognition', hotkey = true) {
     window.SpeechRecognition = FakeRecognition;
     window.webkitSpeechRecognition = FakeRecognition;
     if (window.__mdVoiceEngineFactory) window.__mdVoiceEngineFactory.value = FakeRecognition;
+    // 隔离：headless 下前序用例（如 V2 拒绝录音）会把 microphone 权限污染成 denied，
+    // preflight() 直接 fallback，FakeRecognition 永远不构造。这里强制回 prompt。
+    if (navigator.permissions?.query) {
+      const orig = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = (desc) =>
+        desc?.name === 'microphone'
+          ? Promise.resolve({ state: 'prompt', onchange: null })
+          : orig(desc);
+    }
     if (hotkey) window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, shiftKey: true, bubbles: true }));
   }, { globalKey, hotkey });
 }
@@ -45,8 +54,11 @@ async function injectFake(globalKey = '__fakeRecognition', hotkey = true) {
 /** 复位全局热键按住状态（AppTopbar.hotkeyHeld），避免连锁污染。 */
 async function releaseHotkey() {
   await page.evaluate(() => {
-    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'k', bubbles: true }));
-    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'K', bubbles: true }));
+    // hotkeyHeld 由 ⌘/Ctrl+Shift+K keydown 置位；keyup 必须带同样的修饰键，
+    // 否则 AppTopbar 的捕获阶段 keyup 监听不触发 releaseToTalk（V6 挂起）。
+    for (const key of ['k', 'K']) {
+      window.dispatchEvent(new KeyboardEvent('keyup', { key, metaKey: true, shiftKey: true, bubbles: true }));
+    }
   });
 }
 

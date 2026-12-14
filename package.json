@@ -10,8 +10,5 @@
     "test:e2e": "node e2e/run-all.mjs",
     "build": "pnpm --filter @metadream/api build && pnpm --filter @metadream/web build",
     "start": "pnpm --parallel --filter \"./apps/*\" start"
-  },
-  "devDependencies": {
-    "playwright-core": "^1.66.0"
   }
 }

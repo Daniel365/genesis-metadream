@@ -3,10 +3,10 @@
  * 核心红线：共享 useSourcesFilter 单一状态源 + 副驾 setFilter 回显/副作用不回退。
  */
 import assert from 'node:assert/strict';
-import { launch, gotoApp, makeRunner } from './harness.mjs';
+import { launch, gotoApp, makeRunner } from 'file:///Applications/MyMedia/project/media-work/metadream-media/e2e/ego-harness.mjs';
 
 const { run, done, shot } = makeRunner('filter-sidebar');
-const { browser, page } = await launch();
+const { browser, page } = await launch('filter-sidebar');
 
 async function openDrawer() {
   const btn = page.locator('button, [role="button"]').filter({ hasText: /筛选/ }).first();
@@ -81,16 +81,23 @@ try {
     const ta = page.locator('[data-copilot-surface] textarea').first();
     await ta.fill('只看抖音最近7天的低粉爆款');
     await ta.press('Enter');
-    await page.waitForTimeout(1800);
-    const d = await drawer();
-    const text = await d.count() ? await d.innerText() : '';
-    // Drawer 可能自动关闭，则重新打开验证回显
-    if (!/抖音|低粉爆款|近7天/.test(text)) {
-      const btn = page.locator('button, [role="button"]').filter({ hasText: /筛选/ }).first();
-      if (await btn.count()) await btn.click({ force: true }); // Copilot 面板遮罩可能拦截，强制点击
-      await page.waitForTimeout(300);
-    }
-    const finalText = await d.count() ? await d.innerText() : '';
+    // 副驾现走真实 agent（navigate→setFilter），不再命中前端 mock；固定 1.8s 太短。
+    // 主区筛选入口角标出现数字即代表 setFilter 已写入 filters（F6 已把角标清零）。
+    await page.waitForFunction(() => {
+      const badge = document.querySelector('[data-testid="filter-badge"]');
+      return !!badge && /\d/.test(badge.textContent || '');
+    }, null, { timeout: 15000 }).catch(() => {});
+    // Ctrl+J 在展开的副驾面板里只会聚焦输入框，需点收起按钮才能真正露出筛选入口。
+    await page.locator('[data-state="open"] button[aria-label*="收起"], [data-state="open"] button[aria-label*="关闭"]')
+      .first().click({ force: true }).catch(() => {});
+    await page.waitForTimeout(300);
+    // 精确定位真正的筛选抽屉：副驾面板同样是 role="dialog"，泛化 selector 会误命中它。
+    const openBtn = page.locator('[data-testid="open-filter-drawer"]').first();
+    assert.ok(await openBtn.count(), '无筛选入口');
+    await openBtn.click({ force: true });
+    const d = page.locator('[data-testid="filter-drawer-body"]').locator('xpath=ancestor::aside[1]');
+    await d.waitFor({ timeout: 6000 });
+    const finalText = await d.innerText();
     assert.ok(/抖音|低粉爆款|近7天/.test(finalText), `副驾改筛选未回显: ${finalText.slice(0,200)}`);
     await shot(page, 'F7-ai-echo');
   });

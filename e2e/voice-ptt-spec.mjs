@@ -172,7 +172,9 @@ try {
   // ===== V-S smart 输入框回填：聚焦 writing 草稿框后说话，文字回填本地而非副驾 =====
   console.log('\n===== V-S smart 输入框语音回填 =====');
   await page.goto(`${WEB}/writing`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  await page.waitForTimeout(1600);
+  // 等 smart 输入框真正挂载（back-to-back 跑 suite 时 1.6s 固定等待不够）
+  await page.waitForSelector('[data-smart-input-id="writing.draftText"]', { state: 'attached', timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(600);
   await installAndReset('语音识别的文字应回填到草稿框', 250);
   await resetSubmitCounter();
   await run('V-S1', '聚焦 smart 草稿框后 tap 语音，文字回填该框且不发副驾', async () => {
@@ -255,24 +257,56 @@ try {
   console.log('\n===== V-E 输入框语音只转文字 =====');
   await page.goto(`${WEB}/writing`, { waitUntil: 'domcontentloaded', timeout: 30000 });
   await page.waitForTimeout(1600);
-  await installAndReset('输入框语音只转文字不弹agent不发送', 120);
   await resetSubmitCounter();
   await run('V-E1', '输入框 Mic 转写只回填本框、不弹 agent、不发送', async () => {
     await page.evaluate(() => {
+      // 新 VoiceInput 走 useVoiceRecorder → MediaRecorder → /ai/transcribe。
+      // 清掉旧工厂钩子，注入 fake MediaRecorder + mock 转写端点。
+      if (window.__mdVoiceEngineFactory) window.__mdVoiceEngineFactory.value = null;
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+      });
+      class FakeMR {
+        constructor() { this.mimeType = 'audio/webm'; }
+        static isTypeSupported() { return true; }
+        start() {}
+        stop() {
+          this.ondataavailable?.({ data: new Blob([new Uint8Array([1, 2, 3])], { type: 'audio/webm' }) });
+          this.onstop?.();
+        }
+      }
+      window.MediaRecorder = FakeMR;
+      const orig = window.fetch.bind(window);
+      window.fetch = (...args) => {
+        const u = String(args[0]?.url ?? args[0] ?? '');
+        if (u.includes('/ai/transcribe')) {
+          return Promise.resolve(new Response(JSON.stringify({
+            ok: true, text: '输入框语音只转文字不弹agent不发送', provider: 'faster-whisper',
+          }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        }
+        return orig(...args);
+      };
       const el = document.querySelector('[data-smart-input-id="writing.draftText"]');
       if (el) { el.focus(); el.dispatchEvent(new FocusEvent('focusin', { bubbles: true })); }
     });
-    const clickMic = (label) => page.evaluate((lbl) => {
-      const el = document.querySelector('[data-smart-input-id="writing.draftText"]');
-      const btn = el?.closest('.relative')?.querySelector(`button[aria-label="${lbl}"]`)
-        || el?.parentElement?.querySelector(`button[aria-label="${lbl}"]`);
-      if (btn) { btn.click(); return true; }
-      return false;
-    }, label);
-    ok(await clickMic('语音输入'), '输入框 Mic 按钮不存在');
-    await page.waitForTimeout(600);
-    await clickMic('停止语音输入');
+    // 输入框 Mic 已改为长按 PTT（pointerdown/up），aria-label 也改为「长按语音输入」。
+    // 用真实 pointer 事件按住 > 250ms 再松开；短点会被当成 tap（切成持续监听不回填）。
+    const mic = await page.evaluate(() => {
+      const btn = document.querySelector('[data-testid="input-voice-btn"]');
+      if (!btn) return null;
+      const r = btn.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    ok(mic, '输入框 Mic 按钮不存在');
+    await page.mouse.move(mic.x, mic.y);
+    await page.mouse.down();
     await page.waitForTimeout(700);
+    await page.mouse.up();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-smart-input-id="writing.draftText"]');
+      return el && el.value.includes('输入框语音只转文字不弹agent不发送');
+    }, undefined, { timeout: 8000 }).catch(() => {});
     const s = await page.evaluate(() => ({
       draft: document.querySelector('[data-smart-input-id="writing.draftText"]')?.value ?? '',
       copilotVisible: (() => { const e = document.getElementById('copilot-composer-input'); return !!(e && e.getBoundingClientRect().width); })(),

@@ -36,8 +36,9 @@
             </p>
           </template>
           <template v-else-if="phase === 'transcribing'">
-            <p class="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">识别完成</p>
-            <p class="mt-0.5 text-[13.5px] leading-snug text-foreground" data-testid="voice-final">{{ finalText }}</p>
+            <p class="text-[10px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">识别完成 · 请确认</p>
+            <p class="mt-0.5 text-[13.5px] leading-snug text-foreground" data-testid="voice-final">{{ finalText || interim || '处理中…' }}</p>
+            <p v-if="finalText && interim && finalText !== interim" class="mt-1 text-[11px] leading-snug text-muted-foreground" data-testid="voice-partial-hint">刚才听到：{{ interim }}</p>
           </template>
           <template v-else-if="phase === 'submitted' || phase === 'speaking'">
             <p class="text-[13.5px] leading-snug text-foreground">已发送给副驾</p>
