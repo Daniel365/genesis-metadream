@@ -10,9 +10,28 @@ interface CopilotChatDto {
   workspace_id?: string;
 }
 
+interface PolishDto {
+  text?: string;
+  mode?: string;
+  fieldHint?: string;
+  tone?: string;
+  targetLength?: number;
+}
+
 @Controller('copilot')
 export class AiController {
   constructor(private readonly ai: AiService) {}
+
+  /** POST /api/copilot/polish — 输入框文案优化（语音转写增强语料用） */
+  @Post('polish')
+  async polish(@Body() body: PolishDto): Promise<{ text: string; source: 'model' | 'fallback'; mode: string }> {
+    return this.ai.polish(String(body?.text ?? ''), {
+      mode: body?.mode,
+      fieldHint: body?.fieldHint,
+      tone: body?.tone,
+      targetLength: body?.targetLength,
+    });
+  }
 
   @Post('chat')
   async chat(@Body() body: CopilotChatDto): Promise<{ answer: string; source: 'model' | 'fallback' }> {

@@ -1,7 +1,7 @@
 <template>
   <Teleport to="body">
     <Transition enter-active-class="transition duration-150" enter-from-class="opacity-0" leave-active-class="transition duration-100" leave-to-class="opacity-0">
-      <div v-if="modelValue" class="fixed inset-0 z-[88] bg-black/35" @click.self="close" />
+      <div v-if="modelValue" class="fixed inset-0 z-[120] bg-black/35" @click.self="close" />
     </Transition>
     <Transition
       enter-active-class="transition duration-200 ease-out"
@@ -11,7 +11,7 @@
     >
       <aside
         v-if="modelValue"
-        :class="cn('fixed inset-y-0 right-0 z-[89] flex w-full flex-col border-l border-border bg-popover text-popover-foreground shadow-2xl', widthClass)"
+        :class="cn('fixed inset-y-0 right-0 z-[121] flex w-full flex-col border-l border-border bg-popover text-popover-foreground shadow-2xl', widthClass)"
         role="dialog"
         aria-modal="true"
       >

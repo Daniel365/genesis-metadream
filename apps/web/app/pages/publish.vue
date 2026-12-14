@@ -117,8 +117,8 @@
       </Panel>
       <Panel title="复盘结论" description="基于作品证据记录值得复用与需要调整的做法。">
         <div class="grid gap-2.5">
-          <div class="grid gap-1"><strong class="text-[13px]">继续做</strong><Textarea v-model="keepDoing" rows="3" placeholder="有作品证据后，记录值得复用的做法。" /></div>
-          <div class="grid gap-1"><strong class="text-[13px]">少做</strong><Textarea v-model="stopDoing" rows="3" placeholder="有作品证据后，记录需要调整的做法。" /></div>
+          <div class="grid gap-1"><strong class="text-[13px]">继续做</strong><Textarea v-model="keepDoing" rows="3" placeholder="有作品证据后，记录值得复用的做法。" smart target-id="publish.keepDoing" field-hint="继续做复盘结论" ai-mode="polish" /></div>
+          <div class="grid gap-1"><strong class="text-[13px]">少做</strong><Textarea v-model="stopDoing" rows="3" placeholder="有作品证据后，记录需要调整的做法。" smart target-id="publish.stopDoing" field-hint="少做复盘结论" ai-mode="polish" /></div>
         </div>
       </Panel>
     </div>

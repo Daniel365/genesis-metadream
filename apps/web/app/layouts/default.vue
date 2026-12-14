@@ -4,11 +4,12 @@
     <div :class="cn('flex min-h-screen flex-col transition-[padding] duration-200', collapsed ? 'lg:pl-[60px]' : 'lg:pl-[248px]')">
       <AppTopbar :title="title" :collapsed="collapsed" @toggle="navOpen = true" @collapse="toggleCollapse" />
 
-      <main class="mx-auto w-full max-w-[1360px] flex-1 px-4 pb-20 pt-5 sm:px-6 sm:pt-7 lg:px-8">
+      <!-- 大屏不放中央 gutter：容器贴内容区弹性撑开，2560+ 超宽屏才收边 -->
+      <main class="w-full flex-1 px-4 pb-20 pt-5 sm:px-6 sm:pt-7 lg:px-8 2xl:mx-auto 2xl:max-w-[1720px]">
         <slot />
       </main>
 
-      <footer class="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-4 text-[11px] text-muted-foreground sm:px-6 lg:px-8">
+      <footer class="flex w-full flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-4 text-[11px] text-muted-foreground sm:px-6 lg:px-8 2xl:mx-auto 2xl:max-w-[1720px]">
         <span>{{ brandName }} 内容工作室</span>
         <span>本机存储 · 手工创作随时可用</span>
       </footer>

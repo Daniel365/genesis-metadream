@@ -51,30 +51,54 @@
         <kbd class="ml-auto hidden shrink-0 rounded border border-border px-1 py-0.5 font-mono text-[10px] lg:inline">⌘F</kbd>
       </button>
 
-      <button
-        type="button"
-        class="grid h-9 w-9 shrink-0 place-items-center rounded-lg border transition-colors"
-        :class="voice.isActive.value
-          ? 'border-destructive/50 bg-destructive/10 text-destructive'
-          : voice.supported()
-            ? 'border-border bg-background text-muted-foreground hover:border-ring/40 hover:text-foreground'
-            : 'border-border bg-background text-muted-foreground/50'"
-        aria-label="开始全局语音"
-        :aria-pressed="voice.isActive.value ? 'true' : 'false'"
-        data-testid="voice-toggle"
-        :title="voice.supported()
-          ? (voice.isActive.value ? '停止语音输入' : `语音输入（${isMac ? '⌘⇧K' : 'Ctrl Shift K'}）`)
-          : '当前浏览器不支持语音输入，点击改用输入框'"
-        data-voice-button
-        @click.prevent.stop="onVoiceClick"
-        @pointerdown.prevent.stop="onVoicePress"
-        @mousedown.prevent.stop="onVoicePress"
-        @pointerup.stop="onVoiceRelease"
-        @mouseup.stop="onVoiceRelease"
-      >
-        <MicOff v-if="voice.isActive.value" class="h-4 w-4" />
-        <Mic v-else class="h-4 w-4" />
-      </button>
+      <div class="group/voice relative shrink-0">
+        <button
+          type="button"
+          class="grid h-9 w-9 place-items-center rounded-lg border transition-colors"
+          :class="voice.isActive.value
+            ? 'border-destructive/50 bg-destructive/10 text-destructive'
+            : voice.supported()
+              ? 'border-border bg-background text-muted-foreground hover:border-ring/40 hover:text-foreground'
+              : 'border-border bg-background text-muted-foreground/50'"
+          :aria-label="voice.supported()
+            ? (voice.isActive.value ? '停止语音输入' : `全局语音输入（${isMac ? '⌘⇧K' : 'Ctrl Shift K'}）`)
+            : '当前浏览器不支持语音输入，点击改用输入框'"
+          :aria-pressed="voice.isActive.value ? 'true' : 'false'"
+          data-testid="voice-toggle"
+          :title="voice.supported()
+            ? (voice.isActive.value ? '停止语音输入' : `按住说话 / 轻点录音（${isMac ? '⌘⇧K' : 'Ctrl Shift K'}）`)
+            : '当前浏览器不支持语音输入，点击改用输入框'"
+          data-voice-button
+          @click.prevent.stop="onVoiceClick"
+          @pointerdown.prevent.stop="onVoicePress"
+          @mousedown.prevent.stop="onVoicePress"
+          @pointerup.stop="onVoiceRelease"
+          @mouseup.stop="onVoiceRelease"
+        >
+          <MicOff v-if="voice.isActive.value" class="h-4 w-4" />
+          <Mic v-else class="h-4 w-4" />
+        </button>
+        <!-- 悬浮提示：把触发键与两种手势说清楚，避免用户不知道怎么按 -->
+        <div
+          role="tooltip"
+          class="pointer-events-none absolute right-0 top-full z-50 mt-2 w-[252px] rounded-lg border border-border bg-background p-3 text-left opacity-0 shadow-xl transition-opacity group-hover/voice:opacity-100 group-focus-within/voice:opacity-100"
+        >
+          <div class="flex items-center gap-1.5 text-[12px] font-semibold text-foreground">
+            <Mic class="h-3.5 w-3.5" />全局语音输入
+          </div>
+          <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+            按住按钮，或按
+            <kbd class="rounded border border-border bg-secondary px-1 font-mono text-[10px] text-foreground">{{ isMac ? '⌘⇧K' : 'Ctrl Shift K' }}</kbd>
+            ，说话后松开即自动发送。
+          </p>
+          <p class="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+            轻点一下开始、再点一下停止，文字只回填到输入框、不发送。
+          </p>
+          <p v-if="!voice.supported()" class="mt-1 text-[11px] leading-relaxed text-destructive">
+            当前浏览器不支持，点击改用输入框输入。
+          </p>
+        </div>
+      </div>
 
       <ProgressCenter />
 
@@ -89,7 +113,9 @@
     <form class="grid gap-3" @submit.prevent="doSearch">
       <div class="flex items-center gap-2 rounded-lg border border-input px-3">
         <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
-        <input v-model="keyword" autofocus placeholder="标题、正文关键词或作者" class="h-10 flex-1 bg-transparent text-[13px] outline-none" />
+        <div class="min-w-0 flex-1">
+          <Input v-model="keyword" autofocus placeholder="标题、正文关键词或作者" class="h-10 bg-transparent" smart target-id="global.search" :supports-ai="false" field-hint="全局搜索" />
+        </div>
       </div>
       <div class="flex flex-wrap gap-1.5">
         <button v-for="s in suggestions" :key="s" type="button" class="rounded-full border border-border px-2.5 py-1 text-[11.5px] text-muted-foreground hover:border-ring/40 hover:text-foreground" @click="keyword = s">{{ s }}</button>

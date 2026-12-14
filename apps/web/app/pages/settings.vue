@@ -61,7 +61,7 @@
         <div class="grid gap-4">
           <div class="grid gap-3 sm:grid-cols-2">
             <Label label="项目名称"><Input :model-value="workspace?.name" readonly /></Label>
-            <Label label="内容赛道"><Input v-model="track" placeholder="例如：AI自媒体" /></Label>
+            <Label label="内容赛道"><Input v-model="track" placeholder="例如：AI自媒体" smart target-id="settings.track" field-hint="内容赛道" ai-mode="polish" /></Label>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
             <span class="text-[12px] text-muted-foreground" role="status">{{ savedHint }}</span>
@@ -73,7 +73,7 @@
       <Panel title="这套工具台本身" description="改名、复制成新的一套，或者整套删掉。复制会连同阶段开关与规则一起带走，数据可选。">
         <div class="grid gap-3">
           <div class="grid gap-3 sm:grid-cols-[1.4fr_auto] sm:items-end">
-            <Label label="工作台名称"><Input v-model="wsName" placeholder="例如：职场干货号" /></Label>
+            <Label label="工作台名称"><Input v-model="wsName" placeholder="例如：职场干货号" smart target-id="settings.workspaceName" field-hint="工作台名称" ai-mode="shorten" /></Label>
             <Button :disabled="!wsName.trim() || wsName === workspace?.name || renaming" @click="renameWorkspace">
               {{ renaming ? '保存中…' : '改名' }}
             </Button>
@@ -106,16 +106,16 @@
           <details class="rounded-[10px] border border-border px-3 py-2">
             <summary class="cursor-pointer text-[12px] font-semibold text-muted">用 AI 问答建档</summary>
             <div class="mt-2.5 grid gap-2.5">
-              <Label v-for="q in questions" :key="q.key" :label="q.label">
-                <Input v-model="answers[q.key]" :placeholder="q.hint" />
+              <Label v-for="(q, index) in questions" :key="q.key" :label="q.label">
+                <Input v-model="answers[q.key]" :placeholder="q.hint" smart :target-id="`settings.question.${index}`" :field-hint="q.label" ai-mode="polish" />
               </Label>
             </div>
           </details>
-          <Label label="账号情况"><Textarea v-model="answers.account" rows="4" maxlength="6000" placeholder="账号名、赛道、已有作品、目标受众…" /></Label>
+          <Label label="账号情况"><Textarea v-model="answers.account" rows="4" maxlength="6000" placeholder="账号名、赛道、已有作品、目标受众…" smart target-id="settings.account" field-hint="账号情况" ai-mode="polish" /></Label>
           <details class="rounded-[10px] border border-border px-3 py-2">
             <summary class="cursor-pointer text-[12px] font-semibold text-muted">逐项填写</summary>
             <div class="mt-2.5 grid gap-2.5 sm:grid-cols-2">
-              <Label v-for="f in fields" :key="f.key" :label="f.label"><Textarea v-model="editorial[f.key]" rows="3" maxlength="1200" /></Label>
+              <Label v-for="(f, index) in fields" :key="f.key" :label="f.label"><Textarea v-model="editorial[f.key]" rows="3" maxlength="1200" smart :target-id="`settings.editorial.${index}`" :field-hint="f.label" ai-mode="polish" /></Label>
             </div>
           </details>
           <div class="flex justify-end"><Button variant="primary" :disabled="savingEditorial" @click="saveEditorial">{{ savingEditorial ? '保存中…' : '保存运营档案' }}</Button></div>

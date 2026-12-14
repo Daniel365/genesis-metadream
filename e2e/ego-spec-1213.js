@@ -70,7 +70,7 @@ try {
     console.log('    [info] 设置:', JSON.stringify(cfg));
     ok(cfg.cols === 6 || cfg.cols === null, `默认列数应为 6（未设置视为 6），实得 ${cfg.cols}`);
   });
-  await run('R1.2', '看板网格应用 gridColsClass（xl:grid-cols-6）', async () => {
+  await run('R1.2', '看板网格应用 gridColsClass（动态列数）', async () => {
     await page.waitForSelector('[data-board]', { timeout: 15000 });
     const grid = await page.evaluate(() => {
       const el = document.querySelector('[data-board]');
@@ -80,25 +80,25 @@ try {
     });
     console.log('    [info] 网格:', JSON.stringify(grid));
     ok(/xl:grid-cols-[2-8]/.test(grid.cls), `看板未使用动态列数类: ${grid.cls}`);
-    if (grid.width >= 1280) ok(grid.cols === 6, `1440 视口应 6 列，实得 ${grid.cols}`);
+    if (grid.width >= 1280) ok(grid.cols === 6, `1280+ 视口应 6 列，实得 ${grid.cols}`);
   });
-  await run('R1.3', '改成 4 列后看板立即变 4 列，刷新后保留', async () => {
+  await run('R1.3', '改成 2 列后看板立即变 2 列，刷新后保留', async () => {
     const changed = await page.evaluate(async () => {
       const r = await fetch('/api/workspaces', { credentials: 'include' });
       const list = await r.json();
       const ws = (Array.isArray(list) ? list : list.items ?? [])[0];
       const res = await fetch(`/api/workspaces/${ws.id}/settings`, {
         method: 'PUT', credentials: 'include', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ display: { grid_columns: 4 } }),
+        body: JSON.stringify({ display: { grid_columns: 2 } }),
       });
       return { ok: res.ok, cols: (await res.json())?.display?.grid_columns };
     });
-    ok(changed.cols === 4, `设置未保存: ${JSON.stringify(changed)}`);
+    ok(changed.cols === 2, `设置未保存: ${JSON.stringify(changed)}`);
     await goto('sources');
     await page.waitForSelector('[data-board]', { timeout: 15000 });
     const cols = await page.evaluate(() => getComputedStyle(document.querySelector('[data-board]')).gridTemplateColumns.split(' ').filter(Boolean).length);
-    ok(cols === 4, `1440 视口应 4 列，实得 ${cols}`);
-    await shot('R1-4cols');
+    ok(cols === 2, `1440 视口应 2 列，实得 ${cols}`);
+    await shot('R1-2cols');
     // 还原默认 6
     await page.evaluate(async () => {
       const r = await fetch('/api/workspaces', { credentials: 'include' });
@@ -167,11 +167,15 @@ try {
     const has = await page.evaluate(() => !!document.querySelector('[data-library-browser]'));
     ok(has, 'query tab=library 未生效');
   });
-  await run('R3.2', '点第一张素材卡打开预览层并显示大封面', async () => {
-    // 卡片本体即预览入口（role=button），点它而不是内部勾选框
+  await run('R3.2', '点素材卡打开预览层并显示大封面或播放器', async () => {
+    // 卡片本体即预览入口（role=button），点它而不是内部勾选框。
+    // video_ready 素材走 <video poster=封面> 播放路线，纯素材走 <img> 封面路线，两者都算通过。
     const clicked = await page.evaluate(() => {
-      const card = document.querySelector('[data-library-browser] article[role="button"]')
-        || document.querySelector('[data-library-browser] article');
+      const cards = [...document.querySelectorAll('[data-library-browser] article[role="button"]')];
+      const card = cards.find((c) => {
+        const img = c.querySelector('img[src^="/api/library/"]');
+        return img && img.naturalWidth > 0;
+      }) || cards.find((c) => c.querySelector('img[src^="/api/library/"]')) || cards[0];
       if (!card) return false;
       card.click();
       return true;
@@ -179,15 +183,24 @@ try {
     ok(clicked, '未找到素材卡');
     await page.waitForTimeout(1500);
     const layer = await page.evaluate(() => {
-      const img = [...document.querySelectorAll('img')].filter((i) => {
-        const r = i.getBoundingClientRect();
-        return r.width > 240 && r.height > 160 && getComputedStyle(i).visibility !== 'hidden';
-      }).map((i) => ({ src: i.getAttribute('src'), w: Math.round(i.getBoundingClientRect().width) }));
+      const big = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 240 && r.height > 160 && getComputedStyle(el).visibility !== 'hidden';
+      };
+      const bigImages = [...document.querySelectorAll('img')].filter(big)
+        .map((i) => ({ src: i.getAttribute('src'), w: Math.round(i.getBoundingClientRect().width) }));
+      // 播放器路线：<video> 元素带 poster 且占据大画面；或 <img alt=封面>
+      const videos = [...document.querySelectorAll('[role="dialog"] video')].filter(big)
+        .map((v) => ({ poster: v.getAttribute('poster'), w: Math.round(v.getBoundingClientRect().width) }));
+      const coverImgs = [...document.querySelectorAll('[role="dialog"] img[alt="封面"]')].filter(big)
+        .map((i) => ({ src: i.getAttribute('src'), w: Math.round(i.getBoundingClientRect().width) }));
       const overlay = document.querySelector('[role="dialog"], [class*="fixed"][class*="inset-0"]');
-      return { bigImages: img, hasOverlay: !!overlay };
+      return { bigImages, videos, coverImgs, hasOverlay: !!overlay };
     });
     console.log('    [info] 预览层:', JSON.stringify(layer).slice(0, 400));
-    ok(layer.bigImages.length > 0, '预览层没有大封面图');
+    ok(layer.hasOverlay, '预览层未打开');
+    ok(layer.videos.length > 0 || layer.coverImgs.length > 0 || layer.bigImages.length > 0,
+      '预览层既没有大封面图也没有播放器');
     await shot('R3-preview');
   });
   await run('R3.3', 'Esc 关闭预览层', async () => {

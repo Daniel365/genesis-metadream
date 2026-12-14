@@ -8,6 +8,24 @@
 import { computed, reactive, shallowRef } from 'vue';
 import { notify } from './useSession';
 import { openAgenticCopilot, sendAgenticCopilot, setAgenticCopilotInput } from './useAgenticCopilot';
+import { bindSmartInputFocus, getActiveSmartInput } from './useSmartInputTargets';
+import { useRemoteTranscribe, remoteTranscribeSupported, configureRemoteTranscribe } from './useRemoteTranscribe';
+
+if (typeof window !== 'undefined') bindSmartInputFocus();
+
+/**
+ * 语音转写文本统一分发：
+ * 有聚焦的智能输入框 → 回填到该输入框（at-cursor，绝不自动发送），返回 handled=true；
+ * 没有 → 返回 handled=false，由各调用点保持旧的副驾兼容行为。
+ */
+function deliverTranscript(text: string): { handled: boolean } {
+  const target = getActiveSmartInput();
+  if (target) {
+    target.insert(text, 'at-cursor');
+    return { handled: true };
+  }
+  return { handled: false };
+}
 
 export type VoicePhase = 'idle' | 'waking' | 'listening' | 'transcribing' | 'submitted' | 'speaking' | 'abort';
 export type VoiceSource = 'hotkey' | 'button' | 'bridge' | 'voice' | 'test' | 'push-to-talk';
@@ -69,9 +87,22 @@ const getCtor = () => {
   return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
 };
 
-export const voiceSupported = () => Boolean(getCtor()) && (typeof window === 'undefined' || window.isSecureContext !== false);
+export const voiceSupported = () =>
+  (remoteTranscribeSupported() || Boolean(getCtor())) &&
+  (typeof window === 'undefined' || window.isSecureContext !== false);
 
-/** 降级：打开副驾输入 + 聚焦 textarea；reason 同步给浮层展示 */
+// setup 阶段注入 apiBase（远程转写端点），避免在事件回调中调用 useRuntimeConfig。
+if (typeof window !== 'undefined') {
+  try { configureRemoteTranscribe(String(useRuntimeConfig().public.apiBase || '/api')); }
+  catch { /* 无 Nuxt 上下文（如单测）时用默认 /api */ }
+}
+
+/**
+ * 降级：语音根本没能用 = 没产生任何文本 = 绝不弹 Agent、绝不自动发送、绝不抢焦点。
+ * 只把 reason 以 toast 提示给用户（如"麦克风权限被拒绝，请在浏览器地址栏允许后重试"），
+ * 让用户自己决定去开权限还是改用键盘，而不是在用户还没说话时自作主张弹一个 Agent 对话窗。
+ * 注：真正说完话、拿到定稿文本后的去向（回填 smart 输入框 / 回填副驾）由 confirm/toggle/onend 各自负责，与此处无关。
+ */
 const fallbackToKeyboard = (reason: string, opts?: { notify?: boolean }) => {
   clearAutoConfirm();
   bindingCleanup?.();
@@ -83,22 +114,18 @@ const fallbackToKeyboard = (reason: string, opts?: { notify?: boolean }) => {
   state.finalText = '';
   state.pushToTalk = false;
   setPhase('idle');
-  openAgenticCopilot('chat');
   clearFallbackFocus();
-  // 同步聚焦，避免“按钮抢焦点→dock 判定失焦收起”的竞态；下一帧再补焦保证面板重挂载后仍聚焦
-  try { document.getElementById('copilot-composer-input')?.focus(); } catch { /* noop */ }
-  fallbackFocusTimer = setTimeout(() => {
-    fallbackFocusTimer = null;
-    try { document.getElementById('copilot-composer-input')?.focus(); } catch { /* noop */ }
-  }, 60);
   if (opts?.notify !== false) notify(reason);
 };
 
 const preflight = async (): Promise<string | null> => {
   if (typeof window === 'undefined') return '当前环境不支持语音识别，请用键盘输入';
   if (!window.isSecureContext) return '语音识别需要 HTTPS 或 localhost，请用键盘输入';
+  // 主引擎是 MediaRecorder + 后端转写：没有 SpeechRecognition 也照样能用。
+  // 只有「测试注入引擎」或「原生兜底」才要求 Ctor 存在。
+  const canRemote = !voiceEngineFactory.value && remoteTranscribeSupported();
   const Ctor = getCtor();
-  if (!Ctor) return '当前浏览器不支持语音识别，请用键盘输入';
+  if (!canRemote && !Ctor) return '当前浏览器不支持语音识别，请用键盘输入';
   try {
     if (navigator.permissions?.query) {
       const status = await navigator.permissions.query({ name: 'microphone' as PermissionName });
@@ -234,8 +261,10 @@ function bindRecognition(r: any, seq: number, resolveReady: () => void, rejectRe
         setPhase('transcribing');
         settleStop(text);
       } else {
-        setAgenticCopilotInput(text);
-        openAgenticCopilot('chat');
+        if (!deliverTranscript(text).handled) {
+          setAgenticCopilotInput(text);
+          openAgenticCopilot('chat');
+        }
         state.finalText = '';
         state.interim = '';
         setPhase('idle');
@@ -291,7 +320,50 @@ async function wake(source: VoiceSource = 'button', opts?: { lang?: string; cont
     return;
   }
 
+  // 主引擎：MediaRecorder 录音 + 后端 faster-whisper 转写（稳定、离线可用、中文准）。
+  // 仅当没有测试注入引擎时才走主引擎；原生 SpeechRecognition 留作不支持录音时的兜底。
+  const useRemote = !voiceEngineFactory.value && remoteTranscribeSupported();
+  if (useRemote) {
+    const remote = useRemoteTranscribe();
+    try {
+      // 先请求麦克风权限并起录音，再进入 listening（跳过 2500ms 的引擎事件超时）。
+      await remote.start();
+      if (seq !== wakeSeq) { remote.cancel(); return; }
+      setPhase('listening');
+      // 绑定一次性的 stop/abort：由 stop()/abort() 调用。
+      engineHandle = {
+        userStop: () => {
+          // 松手立刻进 transcribing：转写要几秒，先给用户「识别中…」反馈，别让人以为卡死/关掉了。
+          setPhase('transcribing');
+          // 远端 stop 走异步转写；把结果交给 settleStop。
+          remote.stop().then((text) => {
+            if (seq !== wakeSeq) return;
+            state.finalText = text;
+            if (!text) {
+              // 保留 remote.error（后端明确原因）优先，避免吞成通用文案。
+              fallbackToKeyboard(remote.error.value || '没有识别到内容，请靠近麦克风再说一次');
+            } else {
+              settleStop(text);
+            }
+          }).catch((e) => {
+            // 后端明确原因（静音/麦克风没声音/识别失败）原样 toast，让用户知道下一步做什么。
+            if (seq === wakeSeq) fallbackToKeyboard(e instanceof Error ? e.message : String(e));
+          });
+        },
+        forceAbort: () => remote.cancel(),
+      };
+    } catch (e) {
+      if (seq !== wakeSeq) return;
+      fallbackToKeyboard(`语音识别启动失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+    return;
+  }
+
   const Ctor = getCtor();
+  if (!Ctor) {
+    fallbackToKeyboard('当前浏览器不支持语音识别，请用键盘输入');
+    return;
+  }
   let r: any;
   try {
     r = new Ctor();
@@ -323,9 +395,9 @@ async function wake(source: VoiceSource = 'button', opts?: { lang?: string; cont
 /** 用户主动提交：调用 recognition.stop()（保留结果），返回转写文本 */
 async function stop(): Promise<string> {
   if (state.phase !== 'listening' && state.phase !== 'transcribing') return state.finalText || '';
-  if (!recognition.value || !engineHandle) return settleStop(state.finalText || state.interim || '');
+  if (!recognition.value && !engineHandle) return settleStop(state.finalText || state.interim || '');
   const textPromise = new Promise<string>((resolve) => { stopResolve = resolve; });
-  engineHandle.userStop();
+  engineHandle?.userStop();
   const text = await textPromise;
   state.finalText = text;
   state.interim = '';
@@ -369,7 +441,12 @@ async function confirm(): Promise<void> {
   state.interim = '';
   state.pushToTalk = false;
   setPhase('submitted');
-  // 先把定稿文本回填输入框，再走统一 submit；不修改 copilot 内部实现
+  // 有聚焦的智能输入框：回填到该输入框，不自动发送
+  if (deliverTranscript(text).handled) {
+    setPhase('idle');
+    return;
+  }
+  // 否则保持旧行为：回填副驾并发送
   setAgenticCopilotInput(text);
   try {
     await sendAgenticCopilot(text);
@@ -395,8 +472,10 @@ async function toggle(source: VoiceSource = 'button'): Promise<void> {
     const text = await stop();
     // tap-to-record：点一下开始、再点一下停止，文字回填输入框但不自动发送（对齐 ChatGPT/Claude）
     if (text && !state.pushToTalk) {
-      setAgenticCopilotInput(text);
-      openAgenticCopilot('chat');
+      if (!deliverTranscript(text).handled) {
+        setAgenticCopilotInput(text);
+        openAgenticCopilot('chat');
+      }
       state.finalText = '';
       state.interim = '';
       state.pushToTalk = false;
@@ -422,8 +501,10 @@ async function finishTap(): Promise<void> {
     abort('没有识别到内容');
     return;
   }
-  setAgenticCopilotInput(final);
-  openAgenticCopilot('chat');
+  if (!deliverTranscript(final).handled) {
+    setAgenticCopilotInput(final);
+    openAgenticCopilot('chat');
+  }
   state.finalText = '';
   state.interim = '';
   state.pushToTalk = false;

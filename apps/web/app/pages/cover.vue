@@ -27,7 +27,7 @@
                 <p class="text-[11px] text-muted">基于当前选中的定稿版本生成长文；后续如重新改稿，可再生成新版。</p>
               </div>
             </details>
-            <Label label="或粘贴本期文稿"><Textarea v-model="scriptText" rows="6" maxlength="16000" placeholder="粘贴本期口播全文" /></Label>
+            <Label label="或粘贴本期文稿"><Textarea v-model="scriptText" rows="6" maxlength="16000" placeholder="粘贴本期口播全文" smart target-id="cover.script" field-hint="封面用文稿" ai-mode="shorten" /></Label>
           </div>
         </Panel>
 
@@ -42,8 +42,8 @@
                 </label>
               </div>
             </div>
-            <Label v-else label="封面主标题"><Input v-model="coverTitle" maxlength="40" placeholder="写一个 12~20 字的主标题" /></Label>
-            <Label label="指定画面重点（可选）"><Textarea v-model="focus" rows="2" maxlength="160" placeholder="例如：人物在左侧，右侧留出大字空间" /></Label>
+            <Label v-else label="封面主标题"><Input v-model="coverTitle" maxlength="40" placeholder="写一个 12~20 字的主标题" smart target-id="cover.title" field-hint="封面主标题" ai-mode="shorten" /></Label>
+            <Label label="指定画面重点（可选）"><Textarea v-model="focus" rows="2" maxlength="160" placeholder="例如：人物在左侧，右侧留出大字空间" smart target-id="cover.focus" field-hint="画面重点" ai-mode="polish" /></Label>
           </div>
         </Panel>
 

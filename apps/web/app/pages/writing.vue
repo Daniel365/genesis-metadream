@@ -36,15 +36,15 @@
                 </Select>
               </Label>
               <Label v-else label="粘贴原稿">
-                <Textarea v-model="draftText" rows="10" maxlength="8000" placeholder="粘贴原稿全文，最多 8000 字" />
+                <Textarea v-model="draftText" rows="10" maxlength="8000" placeholder="粘贴原稿全文，最多 8000 字" smart target-id="writing.draftText" field-hint="原稿全文" ai-mode="polish" />
               </Label>
             </template>
             <template v-else-if="mode === 'original'">
-              <Label label="选题或主题"><Input v-model="topic" maxlength="160" placeholder="例如：为什么你的口播留不住人" /></Label>
-              <Label label="补充要求（可选）"><Textarea v-model="draftText" rows="8" maxlength="8000" placeholder="受众、场景、必须提到的点" /></Label>
+              <Label label="选题或主题"><Input v-model="topic" maxlength="160" placeholder="例如：为什么你的口播留不住人" smart target-id="writing.topic" field-hint="选题或主题" ai-mode="expand" /></Label>
+              <Label label="补充要求（可选）"><Textarea v-model="draftText" rows="8" maxlength="8000" placeholder="受众、场景、必须提到的点" smart target-id="writing.draftText" field-hint="补充要求" ai-mode="polish" /></Label>
             </template>
             <template v-else>
-              <Label label="开头（必填）"><Textarea v-model="draftText" rows="8" maxlength="8000" placeholder="粘贴已有的开头，AI 会继续往下写" /></Label>
+              <Label label="开头（必填）"><Textarea v-model="draftText" rows="8" maxlength="8000" placeholder="粘贴已有的开头，AI 会继续往下写" smart target-id="writing.draftText" field-hint="续写开头" ai-mode="fix" /></Label>
             </template>
           </div>
         </Panel>
@@ -75,11 +75,11 @@
               <div class="mt-2.5 grid gap-2.5">
                 <div class="flex flex-wrap items-center gap-2 text-[12px] text-muted">改稿方法<Button size="sm" variant="link" @click="notify('Skill 库将随工作台逐步开放')">已选 0 个 Skill · 展开 Skill 库</Button></div>
                 <label class="flex items-center gap-1.5 text-[12px]"><input v-model="useIp" type="checkbox" class="accent-[var(--accent)]" />结合个人 IP 素材 · {{ useIp ? '已启用' : '未启用' }}</label>
-                <Label label="换案例（可选）"><Input v-model="swapCase" placeholder="例如：把健身案例换成职场案例" /></Label>
-                <Label label="指定规避词"><Input v-model="avoid" placeholder="逗号或换行分隔，可选" /></Label>
+                <Label label="换案例（可选）"><Input v-model="swapCase" placeholder="例如：把健身案例换成职场案例" smart target-id="writing.swapCase" field-hint="换案例要求" ai-mode="polish" /></Label>
+                <Label label="指定规避词"><Input v-model="avoid" placeholder="逗号或换行分隔，可选" smart target-id="writing.avoid" :supports-ai="false" field-hint="规避词表" /></Label>
               </div>
             </details>
-            <Label label="补充修改要求（可选）"><Textarea v-model="extra" rows="3" maxlength="2000" placeholder="还有别的想强调的点" /></Label>
+            <Label label="补充修改要求（可选）"><Textarea v-model="extra" rows="3" maxlength="2000" placeholder="还有别的想强调的点" smart target-id="writing.extra" field-hint="补充修改要求" ai-mode="polish" /></Label>
             <p class="text-[11.5px] text-muted" aria-live="polite">本次消耗 <b class="text-ink">{{ quote?.credits ?? 0 }}</b> 积分 · 三版 {{ variantQuote?.credits ?? 0 }} 积分</p>
             <div class="flex flex-wrap gap-2">
               <Button variant="primary" :disabled="busy" @click="start(false)">{{ busy ? '生成中…' : '开始改写' }}</Button>
@@ -114,7 +114,7 @@
           </div>
 
           <div v-else class="grid gap-3">
-            <Textarea v-if="resultView === 'edit'" v-model="result.body" rows="26" maxlength="20000" />
+            <Textarea v-if="resultView === 'edit'" v-model="result.body" rows="26" maxlength="20000" smart target-id="writing.resultBody" field-hint="定稿正文" ai-mode="polish" />
             <div v-else class="grid gap-3 sm:grid-cols-2">
               <div class="rounded-[10px] bg-selected/40 p-3">
                 <h4 class="text-[12.5px] font-semibold">原文</h4>

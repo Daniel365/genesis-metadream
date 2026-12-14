@@ -5,6 +5,7 @@ const SUITES = [
   'filter-sidebar.mjs',
   'one-shot-pipeline.mjs',
   'voice-siri.mjs',
+  'offline-asr-spec.mjs',
 ];
 let fail = 0;
 for (const s of SUITES) {

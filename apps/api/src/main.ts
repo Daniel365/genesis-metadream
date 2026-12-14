@@ -5,6 +5,7 @@ process.env.NODE_EXTRA_CA_CERTS ||= '/etc/ssl/cert.pem';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import cookieParser from 'cookie-parser';
+import express from 'express';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { AppModule } from './app.module';
@@ -23,10 +24,16 @@ loadEnv();
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     logger: ['error', 'warn', 'log'],
-    // MCP JSON-RPC 入站需对原始 body 字节验签（签名覆盖 HTTP body 原文），
-    // 保留 rawBody；普通业务路由不受影响。
-    rawBody: true,
+    // 手动注册 body parser：语音转写 base64 音频需 20mb（Nest 内置默认 100kb 会 413），
+    // 同时保留 rawBody 供 MCP JSON-RPC 验签（签名覆盖原始 HTTP body 字节）。
+    bodyParser: false,
   });
+  const httpAdapter = app.getHttpAdapter().getInstance();
+  httpAdapter.use(express.json({
+    limit: '20mb',
+    verify: (req: any, _res: any, buf: Buffer) => { req.rawBody = Buffer.from(buf); },
+  }));
+  httpAdapter.use(express.urlencoded({ extended: true, limit: '20mb' }));
   app.setGlobalPrefix('api');
   app.use(cookieParser());
   app.enableCors({

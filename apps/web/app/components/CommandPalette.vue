@@ -25,20 +25,26 @@
             <!-- 搜索输入框 -->
             <div class="flex items-center gap-3 border-b border-border px-4">
               <Search class="h-[18px] w-[18px] shrink-0 text-muted-foreground" />
-              <input
-                ref="inputRef"
-                v-model="palette.query"
-                type="text"
-                class="h-14 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-muted-foreground/70"
-                placeholder="搜索命令、导航到任意页面…"
-                role="combobox"
-                aria-expanded="true"
-                aria-controls="cmdk-listbox"
-                :aria-activedescendant="activeId"
-                autocomplete="off"
-                spellcheck="false"
-                @keydown="onKeydown"
-              />
+              <div class="min-w-0 flex-1">
+                <Input
+                  ref="inputRef"
+                  v-model="palette.query"
+                  type="text"
+                  class="h-14 bg-transparent text-[15px] placeholder:text-muted-foreground/70"
+                  placeholder="搜索命令、导航到任意页面…"
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-controls="cmdk-listbox"
+                  :aria-activedescendant="activeId"
+                  autocomplete="off"
+                  spellcheck="false"
+                  smart
+                  target-id="command.search"
+                  :supports-ai="false"
+                  field-hint="命令搜索"
+                  @keydown="onKeydown"
+                />
+              </div>
               <kbd class="hidden shrink-0 rounded border border-border bg-secondary/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline">esc</kbd>
             </div>
 
@@ -119,7 +125,7 @@ import type { AppCommand } from '~/composables/useCommands';
 import { useCommandPalette, groupedCommands } from '~/composables/useCommandPalette';
 
 const palette = useCommandPalette();
-const inputRef = ref<HTMLInputElement | null>(null);
+const inputRef = ref<{ focus: () => void } | null>(null);
 const listRef = ref<HTMLElement | null>(null);
 
 const flatCount = computed(() => groupedCommands.value.reduce((n, g) => n + g.items.length, 0));

@@ -74,6 +74,9 @@ try {
   });
 
   await run('F7', '副驾一句话改筛选→Drawer 回显（红线）', async () => {
+    // F6 结束时筛选 Drawer 仍开着（z-[120] 遮罩会拦截副驾 pill 点击），先关掉再开副驾。
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
     await openDock();
     const ta = page.locator('[data-copilot-surface] textarea').first();
     await ta.fill('只看抖音最近7天的低粉爆款');
@@ -84,7 +87,7 @@ try {
     // Drawer 可能自动关闭，则重新打开验证回显
     if (!/抖音|低粉爆款|近7天/.test(text)) {
       const btn = page.locator('button, [role="button"]').filter({ hasText: /筛选/ }).first();
-      if (await btn.count()) await btn.click();
+      if (await btn.count()) await btn.click({ force: true }); // Copilot 面板遮罩可能拦截，强制点击
       await page.waitForTimeout(300);
     }
     const finalText = await d.count() ? await d.innerText() : '';

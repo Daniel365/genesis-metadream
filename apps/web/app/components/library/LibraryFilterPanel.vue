@@ -25,6 +25,10 @@
         size="sm"
         class="pl-8"
         placeholder="搜索标题、作者或链接"
+        smart
+        target-id="library.keyword"
+        :supports-ai="false"
+        field-hint="素材库关键词过滤"
         @update:model-value="emit('update:keyword', String($event ?? ''))"
         @keyup.enter="emit('apply')"
       />

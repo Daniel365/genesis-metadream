@@ -20,10 +20,10 @@
         <Panel title="新建成片" description="口播稿按空行或换行拆段，每段单独配音并生成画面。">
           <div class="grid gap-3">
             <Label label="标题（可选）">
-              <Input v-model="form.title" maxlength="80" placeholder="留空则取口播稿第一行" />
+              <Input v-model="form.title" maxlength="80" placeholder="留空则取口播稿第一行" smart target-id="production.title" field-hint="成片标题" ai-mode="polish" />
             </Label>
             <Label label="口播稿">
-              <Textarea v-model="form.script" rows="9" maxlength="16000" placeholder="粘贴定稿口播稿，空行分段。例如：&#10;&#10;大家好，今天聊聊……&#10;&#10;第一点，……" />
+              <Textarea v-model="form.script" rows="9" maxlength="16000" placeholder="粘贴定稿口播稿，空行分段。例如：&#10;&#10;大家好，今天聊聊……&#10;&#10;第一点，……" smart target-id="production.body" field-hint="定稿口播稿" ai-mode="polish" />
             </Label>
             <div class="grid gap-3 sm:grid-cols-2">
               <Label label="画幅">

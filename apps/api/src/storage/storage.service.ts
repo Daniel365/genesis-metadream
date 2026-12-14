@@ -381,8 +381,9 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
     }
-    // 老库把默认 6 列写进了 display_rules：1600px 视口下每张卡只有 199px，
-    // 标题挤两行、指标换行，整片像表格。默认已改 4 列，存量按老默认值迁移一次。
+    // 前一轮把默认列数调成 4（1600px 视口下卡片更宽），用户复盘后要求改回 6：
+    // 大屏信息密度优先。存量库里只有上一轮迁移写入的 4，按老默认值迁移回 6。
+    // 只动恰好等于 4 的值——用户手动配置过的 3/5/7 等自定义值不碰。
     try {
       const rows = this.db
         .prepare("SELECT workspace_id, display_rules FROM workspace_settings WHERE display_rules LIKE '%grid_columns%'")
@@ -396,12 +397,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         } catch {
           continue;
         }
-        if (Number(parsed?.grid_columns) !== 6) continue;
-        parsed.grid_columns = 4;
+        if (Number(parsed?.grid_columns) !== 4) continue;
+        parsed.grid_columns = 6;
         upd.run(JSON.stringify(parsed), row.workspace_id);
         migrated += 1;
       }
-      if (migrated) this.logger.log(`migrate: display_rules grid_columns 6 -> 4 (${migrated})`);
+      if (migrated) this.logger.log(`migrate: display_rules grid_columns 4 -> 6 (${migrated})`);
     } catch (e) {
       this.logger.warn(`migrate display_rules failed: ${(e as Error).message}`);
     }

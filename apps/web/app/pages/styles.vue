@@ -8,7 +8,7 @@
 
     <Panel title="参考作品" description="粘贴 3~5 条你自己的作品，或一段风格描述；分析一次 2 积分。">
       <div class="grid gap-3">
-        <Textarea v-model="reference" rows="8" placeholder="粘贴 3~5 条你写过的口播稿，每条之间空一行。也可以直接描述：句子短、爱用数字、结尾给行动。" />
+        <Textarea v-model="reference" rows="8" placeholder="粘贴 3~5 条你写过的口播稿，每条之间空一行。也可以直接描述：句子短、爱用数字、结尾给行动。" smart target-id="styles.input" field-hint="风格描述" ai-mode="polish" />
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-[11.5px] text-muted" aria-live="polite">本次消耗 <b class="text-ink">2</b> 积分（知识库分析按条数 ×2，5~60 积分）</p>
           <Button variant="primary" :disabled="busy || !reference.trim()" @click="analyze">{{ busy ? '分析中…' : '开始分析风格' }}</Button>

@@ -185,7 +185,7 @@
             </Select>
           </Label>
           <Label label="标题条数"><Input v-model.number="cover.title_count" type="number" min="1" max="10" /></Label>
-          <Label label="风格描述"><Input v-model="cover.style" placeholder="大字标题 + 人物抠图" /></Label>
+          <Label label="风格描述"><Input v-model="cover.style" placeholder="大字标题 + 人物抠图" smart target-id="workspaceRules.coverStyle" field-hint="封面风格描述" ai-mode="polish" /></Label>
         </div>
       </div>
     </Panel>
@@ -297,7 +297,7 @@ const writing = ref<any>({ default_goal: '理顺逻辑', length: 'keep', variant
 const cover = ref<any>({ ratios: ['3:4'], focus: 'title', style: '', title_count: 3 });
 const repurpose = ref<any>({ formats: ['wechat'], image_count: 3, theme: 'plum', article_type: '' });
 const review = ref<any>({ window_days: 7, metrics: [], auto_sync: false });
-const display = ref<any>({ grid_columns: 4 });
+const display = ref<any>({ grid_columns: 6 });
 const stages = ref<Record<string, boolean>>({});
 
 const keywordsText = ref('');
