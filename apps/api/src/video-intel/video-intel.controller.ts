@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
+import { pipeMedia } from '../common/media-stream';
 import { VideoIntelService } from './video-intel.service';
 
 @Controller('workspaces/:id/video-intel')
@@ -78,50 +79,6 @@ export class VideoIntelController {
   @Get('stream/:vid')
   async stream(@Param('id') id: string, @Param('vid') vid: string, @Req() req: Request, @Res() res: Response) {
     const target = await this.svc.streamTargetUrl(id, vid);
-    const range = req.headers.range;
-
-    // 上游 stream 端点：首次遇到过期会回 502「后台刷新中」，等待后重试一次。
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const headers: Record<string, string> = {
-        'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        // 关键：不带 localhost Referer，抖音 CDN 才放行（实测带 localhost → 403，无 Referer → 206）
-      };
-      if (range) headers.range = range;
-      const upstream = await fetch(target, { headers, signal: AbortSignal.timeout(60_000) });
-      if (upstream.status === 502 && attempt === 0) {
-        await upstream.arrayBuffer().catch(() => {});
-        await new Promise((r) => setTimeout(r, 1500));
-        continue;
-      }
-      // 透传状态、Content-Type、Content-Range、Content-Length、Accept-Ranges
-      res.status(upstream.status);
-      for (const h of ['content-type', 'content-range', 'content-length', 'accept-ranges', 'etag', 'last-modified']) {
-        const val = upstream.headers.get(h);
-        if (val) res.setHeader(h, val);
-      }
-      res.setHeader('cache-control', 'no-store');
-      if (!upstream.body) {
-        res.end();
-        return;
-      }
-      const reader = (upstream.body as any).getReader?.();
-      if (reader) {
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            res.write(value);
-          }
-        } catch {
-          // 客户端断开（拖动/关闭）会中断读取，直接结束即可
-        }
-        res.end();
-      } else {
-        // Node 环境兜底：整体读为 buffer
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        res.end(buf);
-      }
-      return;
-    }
+    await pipeMedia(target, req, res);
   }
 }

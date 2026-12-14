@@ -5,7 +5,8 @@ import { JobsService } from '../tasks/jobs.service';
 import { UpstreamProxyService } from '../video-intel/upstream-proxy.service';
 import { ApifyDouyinAdapter } from '../video-intel/apify-douyin.adapter';
 import { quote } from '../common/pricing';
-import { randomUUID } from 'node:crypto';
+import { request, requestJson } from '../common/net';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -48,8 +49,17 @@ export class SourcesService {
     private readonly apify: ApifyDouyinAdapter,
   ) {}
 
-  private decorate(r: any) {
+  /**
+   * 列表行装饰：统一给前端三个字段，避免每张卡自己拼 URL。
+   * - cover      本地封面端点（服务端代理远端图 + 防盗链 Referer）
+   * - cover_url  原始封面地址（保留给预览/反查上游视频用）
+   * - video_ready 是否能从本站播放（上游情报行命中或带 aweme_id）
+   */
+  private decorate(r: any, workspaceId = '') {
     const hours = Math.max(1, Math.round((Date.now() - new Date(r.published_at).getTime()) / 36e5));
+    const coverSource = String(r.cover_url ?? '').trim();
+    const ref = this.coverRef(r);
+    const hasCover = !!(ref.upstreamId || ref.direct);
     return {
       ...r,
       saved: !!r.saved,
@@ -57,6 +67,11 @@ export class SourcesService {
       hours,
       comments: Math.max(3, Math.round(r.likes * 0.06)),
       collects: Math.max(2, Math.round(r.likes * 0.12)),
+      cover_url: coverSource,
+      cover_source_url: coverSource,
+      cover: workspaceId && hasCover ? `/api/workspaces/${workspaceId}/sources/${r.id}/cover` : '',
+      upstream_id: ref.upstreamId ?? '',
+      video_ready: Boolean(ref.upstreamId || r.aweme_id),
     };
   }
 
@@ -101,6 +116,206 @@ export class SourcesService {
 
   isLowFans(r: any) {
     return r.fans > 0 && r.fans <= 10000 && r.likes >= 1000 && r.likes / r.fans >= 1;
+  }
+
+  /**
+   * 封面统一走本地代理：浏览器不再直连会过期的抖音签名直链，
+   * 服务端优先按 aweme_id 找回上游稳定封面（/video-intel/cover/:id），
+   * 拿不到再回退原始直链，并把结果落盘缓存。
+   */
+  private readonly coverDir = path.resolve(__dirname, '../../data/covers');
+  private readonly coverCache = new Map<string, { buffer: Buffer; type: string }>();
+
+  private upstreamCoverId(url: unknown): string {
+    return String(url ?? '').match(/\/video-intel\/cover\/(\d+)/)?.[1] ?? '';
+  }
+
+  private upstreamCoverUrl(id: string) {
+    return this.upstream.coverUrl(id);
+  }
+
+  /** 同一个 aweme 在任意工作台/情报库里出现过稳定上游封面，就能复用 */
+  private findUpstreamIdByAweme(awemeId: unknown): string {
+    const key = String(awemeId ?? '');
+    if (!key) return '';
+    const rows = this.db.all(
+      `SELECT cover_url FROM sources WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
+       UNION ALL
+       SELECT cover_url FROM video_intel WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
+       LIMIT 1`,
+      key, key,
+    ) as any[];
+    for (const r of rows) {
+      const id = this.upstreamCoverId(r.cover_url);
+      if (id) return id;
+    }
+    return '';
+  }
+
+  private coverRef(row: any): { upstreamId?: string; direct?: string } {
+    const upstreamId = this.upstreamCoverId(row?.cover_url) || this.findUpstreamIdByAweme(row?.aweme_id);
+    if (upstreamId) return { upstreamId };
+    const direct = String(row?.cover_url ?? '');
+    if (/^https?:\/\//.test(direct)) return { direct };
+    return {};
+  }
+
+  /** 图片类型嗅探：平台常把 webp 标成 image/jpeg，按文件头判断更可靠 */
+  private sniffImage(buf: Buffer): string {
+    if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+    if (buf.length >= 8 && buf[0] === 0x89 && buf.toString('ascii', 1, 4) === 'PNG') return 'image/png';
+    if (buf.length >= 6 && buf.toString('ascii', 0, 3) === 'GIF') return 'image/gif';
+    if (buf.length >= 12 && buf.toString('ascii', 4, 8) === 'ftyp') return 'image/avif';
+    return '';
+  }
+
+  private coverHeaders(url: string) {
+    const headers: Record<string, string> = {
+      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+    };
+    if (/douyin|douyinpic|douyinvod|zjcdn/i.test(url)) headers.referer = 'https://www.douyin.com/';
+    else if (/bilibili|hdslb|b23/i.test(url)) headers.referer = 'https://www.bilibili.com/';
+    return headers;
+  }
+
+  async cover(workspaceId: string, sourceId: string) {
+    const row = this.detail(sourceId, workspaceId);
+    return this.coverForRow(row);
+  }
+
+  /**
+   * 不校验工作台归属的封面读取：素材库条目可能来自其它工作台（跨台复用同一批公开作品），
+   * 前端拿到的是本工作台的代理地址，后端再按 id 反查行。缺了这条，
+   * 带 sid 请求跨台封面会被 WorkspaceGuard 判 403，列表整片破图。
+   */
+  async coverBySourceId(sourceId: string) {
+    const row = this.db.get('SELECT * FROM sources WHERE id = ?', sourceId) as any;
+    if (!row) throw new NotFoundException('素材不存在');
+    return this.coverForRow(row);
+  }
+
+  private async coverForRow(row: any) {
+    const ref = this.coverRef(row);
+    const key = ref.upstreamId
+      ? `up-${ref.upstreamId}`
+      : ref.direct
+        ? `direct-${createHash('sha1').update(ref.direct).digest('hex')}`
+        : '';
+    if (!key) throw new NotFoundException('该素材暂无可用封面');
+
+    const cached = this.coverCache.get(key);
+    if (cached) return cached;
+
+    const file = path.join(this.coverDir, `${key}.bin`);
+    if (fs.existsSync(file)) {
+      try {
+        const buffer = fs.readFileSync(file);
+        const type = this.sniffImage(buffer);
+        if (type) {
+          const out = { buffer, type };
+          this.coverCache.set(key, out);
+          return out;
+        }
+      } catch { /* 缓存损坏，重新拉取 */ }
+    }
+
+    const candidates: string[] = [];
+    if (ref.upstreamId) candidates.push(this.upstreamCoverUrl(ref.upstreamId));
+    if (ref.direct) candidates.push(ref.direct);
+
+    for (const url of candidates) {
+      try {
+        const res = await request(url, {
+          headers: this.coverHeaders(url),
+          timeoutMs: 15_000,
+        });
+        if (!res.ok) {
+          this.logger.warn(`封面拉取失败 ${res.status}: ${url.slice(0, 100)}`);
+          continue;
+        }
+        const buffer = await res.buffer();
+        const type = this.sniffImage(buffer);
+        if (!type) {
+          this.logger.warn(`封面不是有效图片: ${url.slice(0, 100)}`);
+          continue;
+        }
+        try {
+          fs.mkdirSync(this.coverDir, { recursive: true });
+          fs.writeFileSync(file, buffer);
+        } catch (e) {
+          this.logger.warn(`封面缓存写入失败: ${(e as Error).message}`);
+        }
+        if (this.coverCache.size > 300) this.coverCache.clear();
+        const out = { buffer, type };
+        this.coverCache.set(key, out);
+        return out;
+      } catch (e) {
+        this.logger.warn(`封面拉取异常: ${url.slice(0, 100)} · ${(e as Error).message}`);
+      }
+    }
+    throw new NotFoundException('封面暂不可用');
+  }
+
+  /**
+   * 把视频情报里的真实作品补进选题素材表。
+   * 新工作台只铺了演示文案时，这一步让「热点与采集结果」直接出现真实封面与数据；
+   * 同时把情报行里会过期的签名封面替换成上游稳定封面，预览/播放才有稳定入口。
+   */
+  private syncFromVideoIntel(workspaceId: string) {
+    const vids = this.db.all(
+      `SELECT * FROM video_intel
+       WHERE workspace_id=? AND aweme_id IS NOT NULL AND aweme_id<>''
+       ORDER BY COALESCE(likes, 0) DESC, fetched_at DESC LIMIT 80`,
+      workspaceId,
+    ) as any[];
+    if (!vids.length) return 0;
+
+    let added = 0;
+    for (const v of vids) {
+      const upstreamId = this.upstreamCoverId(v.cover_url) || this.findUpstreamIdByAweme(v.aweme_id);
+      const stableCover = upstreamId ? this.upstreamCoverUrl(upstreamId) : '';
+      if (upstreamId && v.cover_url !== stableCover) {
+        this.db.run('UPDATE video_intel SET cover_url=? WHERE id=?', stableCover, v.id);
+      }
+
+      const exists = this.db.get('SELECT id FROM sources WHERE workspace_id=? AND aweme_id=?', workspaceId, v.aweme_id);
+      if (exists) continue;
+      const url = v.url || `https://www.douyin.com/video/${v.aweme_id}`;
+      const fans = Number(v.author_followers ?? 0);
+      const likes = Number(v.likes ?? 0);
+      this.db.run(
+        'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author_nickname || '抖音用户', url,
+        'work',
+        fans, likes, v.fetched_at ?? now(), '', 0, now(), stableCover || v.cover_url || '', v.aweme_id,
+      );
+      added++;
+    }
+    // 早期回填把低粉爆款写成了 kind=hot（热点线索），统一纠正为作品；低粉状态由低粉爆款分类规则派生
+    this.db.run(
+      `UPDATE sources SET kind='work'
+       WHERE workspace_id=? AND aweme_id IS NOT NULL AND aweme_id<>'' AND kind='hot'`,
+      workspaceId,
+    );
+    if (added) this.removeFabricatedSeeds(workspaceId);
+    return added;
+  }
+
+  /** 真实素材到位后，清掉最初为空白工作台铺的演示文案（只删可精确识别的种子行） */
+  private removeFabricatedSeeds(workspaceId: string) {
+    const titles = new Set(Object.values(SEED_TITLES).flat());
+    const rows = this.db.all(
+      `SELECT id, title FROM sources
+       WHERE workspace_id=? AND (cover_url IS NULL OR cover_url='')
+         AND (aweme_id IS NULL OR aweme_id='') AND (url IS NULL OR url='')
+         AND saved=0 AND (fulltext IS NULL OR fulltext='')`,
+      workspaceId,
+    ) as any[];
+    for (const r of rows) {
+      if (titles.has(r.title)) this.db.run('DELETE FROM sources WHERE id=?', r.id);
+    }
   }
 
   detail(id: string, workspaceId?: string) {
@@ -180,11 +395,13 @@ export class SourcesService {
       } else if (platform === 'bilibili') {
         const bv = url.match(/\/video\/(BV[0-9A-Za-z]+)/)?.[1];
         if (bv) {
-          const res = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bv)}`, {
-            headers: { referer: 'https://www.bilibili.com/', 'user-agent': 'Mozilla/5.0' },
-            signal: AbortSignal.timeout(12_000),
-          });
-          const j: any = await res.json();
+          const { data: j } = await requestJson(
+            `https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bv)}`,
+            {
+              headers: { referer: 'https://www.bilibili.com/', 'user-agent': 'Mozilla/5.0' },
+              timeoutMs: 12_000,
+            },
+          );
           const d = j?.data;
           if (d?.title) {
             meta = {
@@ -524,7 +741,13 @@ export class SourcesService {
         await this.upsertRealSources(workspaceId);
       } catch { /* 上游不可用时回退已有本地数据 */ }
     }
-    return this.ensureSeed(workspaceId).map((r) => this.decorate(r));
+    this.ensureSeed(workspaceId);
+    try {
+      this.syncFromVideoIntel(workspaceId);
+    } catch (e) {
+      this.logger.warn(`视频情报补素材失败(${workspaceId}): ${(e as Error).message}`);
+    }
+    return this.ensureSeed(workspaceId).map((r) => this.decorate(r, workspaceId));
   }
 
   private ensureSeed(workspaceId: string, force = false) {

@@ -6,6 +6,12 @@ export interface LibraryItem {
   type?: string;
   author?: string;
   cover?: string;
+  /** 原始封面直链：本地代理失败时的二级回退 */
+  cover_source_url?: string;
+  /** 对应 sources 行 id：有值说明这条素材能反查到原视频，预览可走视频情报 */
+  source_id?: string;
+  /** 是否有可播在线源：签名直链过期后不可播，只有上游稳定封面才可播 */
+  video_ready?: boolean;
   favorite: boolean;
   createdAt: string;
 }

@@ -1,20 +1,29 @@
 <template>
   <article
     :class="cn(
-      'group relative flex flex-col overflow-hidden rounded-xl border bg-card text-left transition-colors',
-      selected ? 'border-primary ring-1 ring-primary/40' : 'border-border hover:border-ring/60',
+      'group relative flex cursor-pointer flex-col overflow-hidden rounded-xl border bg-card text-left transition duration-200',
+      'hover:-translate-y-0.5 hover:border-ring/60 hover:shadow-md',
+      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+      selected ? 'border-primary ring-1 ring-primary/40' : 'border-border',
     )"
+    tabindex="0"
+    role="button"
+    :aria-label="`预览 ${item.title}`"
+    @click="emit('open', item)"
+    @keydown.enter.prevent="emit('open', item)"
+    @keydown.space.prevent="emit('open', item)"
   >
-    <!-- 封面区 -->
-    <div class="relative aspect-video w-full overflow-hidden bg-secondary">
+    <!-- 封面：3:4 竖版，素材多为竖屏作品，比 16:9 少裁两成画面 -->
+    <div class="relative aspect-[3/4] w-full overflow-hidden bg-secondary">
       <img
-        v-if="item.cover && !imageFailed"
-        :src="item.cover"
+        v-if="coverSrc && !imageFailed"
+        :src="coverSrc"
         :alt="item.title"
-        class="absolute inset-0 h-full w-full object-cover"
+        class="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
         loading="lazy"
+        decoding="async"
         referrerpolicy="no-referrer"
-        @error="imageFailed = true"
+        @error="onCoverError"
       />
       <div
         v-else
@@ -22,17 +31,15 @@
         :style="{ background: placeholderBg }"
         aria-hidden="true"
       >
-        <span class="select-none font-serif text-[26px] font-bold leading-none text-white/85 drop-shadow-sm">{{ initial }}</span>
+        <span class="select-none font-serif text-[30px] font-bold leading-none text-white/85 drop-shadow-sm">{{ initial }}</span>
       </div>
 
-      <!-- 左上：平台徽标（单一中性 chip） -->
-      <div class="absolute left-1.5 top-1.5 flex max-w-[70%] items-center gap-1">
-        <span class="truncate rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-[14px] text-white backdrop-blur-sm">
-          {{ sourceLabel(item.source) }}
-        </span>
-      </div>
+      <!-- 左上只留平台一个角标 -->
+      <span class="absolute left-2 top-2 truncate rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium leading-[14px] text-white backdrop-blur-sm">
+        {{ sourceLabel(item.source) }}
+      </span>
 
-      <!-- 右上：选中勾 + 收藏星 -->
+      <!-- 右上：批选 + 收藏，静止时半透明，hover 全显 -->
       <div class="absolute right-1.5 top-1.5 flex items-center gap-1">
         <button
           type="button"
@@ -40,10 +47,10 @@
           :aria-checked="selected"
           :aria-label="`选择 ${item.title}`"
           :class="cn(
-            'grid h-[18px] w-[18px] place-items-center rounded-[5px] border transition-colors',
+            'grid h-5 w-5 place-items-center rounded-[5px] border transition',
             selected
               ? 'border-primary bg-primary text-primary-foreground'
-              : 'border-white/70 bg-black/40 text-transparent hover:bg-black/60',
+              : 'border-white/60 bg-black/40 text-transparent hover:bg-black/60 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100',
           )"
           @click.stop="emit('update:selected', !selected)"
         >
@@ -53,7 +60,10 @@
           type="button"
           :aria-label="item.favorite ? '取消收藏' : '收藏'"
           :aria-pressed="item.favorite"
-          class="grid h-[18px] w-[18px] place-items-center rounded-[5px] border border-white/50 bg-black/40 backdrop-blur-sm transition-colors hover:bg-black/60"
+          :class="cn(
+            'grid h-5 w-5 place-items-center rounded-[5px] border border-white/50 bg-black/40 backdrop-blur-sm transition hover:bg-black/60',
+            item.favorite ? 'opacity-100' : 'sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100',
+          )"
           @click.stop="emit('toggle-favorite', item)"
         >
           <Star class="h-3 w-3" :class="item.favorite ? 'fill-primary text-primary' : 'text-white'" />
@@ -63,79 +73,47 @@
       <div v-if="selected" class="pointer-events-none absolute inset-0 bg-primary/[0.06]" aria-hidden="true" />
     </div>
 
-    <!-- 文案区 -->
-    <div class="flex min-w-0 flex-1 flex-col gap-1.5 px-2.5 pb-2.5 pt-2">
-      <h3 class="line-clamp-2 text-[13px] font-semibold leading-snug" :title="item.title">{{ item.title }}</h3>
+    <!-- 正文：标题 13.5 / 一行元信息 / 一行动作，不再有全「—」指标表和折叠说明 -->
+    <div class="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5">
+      <h3 class="line-clamp-2 min-h-[2.45em] text-[13.5px] font-semibold leading-[1.3]" :title="item.title">{{ item.title }}</h3>
 
-      <p class="flex min-w-0 items-center gap-1 text-[10.5px] text-muted-foreground">
-        <span class="truncate">{{ item.author || '未知作者' }}</span>
-        <span aria-hidden="true">·</span>
-        <span class="shrink-0">{{ sourceLabel(item.source) }}</span>
-        <span aria-hidden="true">·</span>
+      <p class="flex min-w-0 items-center gap-1 text-[11px] leading-none text-muted-foreground">
+        <span class="truncate text-foreground/75">{{ item.author || '未知作者' }}</span>
+        <span aria-hidden="true" class="text-muted-foreground/40">·</span>
         <span class="shrink-0 font-mono">{{ formatTime(item.createdAt) }}</span>
       </p>
 
-      <p class="flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
-        <span class="truncate">原文线索</span>
-        <span
-          v-if="isHttp"
-          class="shrink-0 rounded border border-border/70 bg-secondary/60 px-1 py-[1px] text-[9.5px] leading-[13px] text-muted-foreground"
-          title="链接可解析正文，导入后可提取全文"
-        >可提取全文</span>
-      </p>
-
-      <!-- 指标行：后端 LibraryItem 无互动字段，一律显示 — -->
-      <dl class="grid grid-cols-3 gap-1 rounded-md border border-border/60 bg-secondary/30 py-1">
-        <div v-for="m in metrics" :key="m.key" class="grid place-items-center gap-0.5" :title="m.hint">
-          <dt class="text-[9.5px] leading-none text-muted-foreground">{{ m.label }}</dt>
-          <dd class="font-mono text-[11.5px] leading-none text-foreground/80">{{ m.value }}</dd>
-        </div>
-      </dl>
-
       <div class="mt-auto flex items-center gap-1 pt-0.5">
-        <Button size="sm" variant="outline" class="h-6 px-2 text-[11px]" @click="emit('open', item)">
-          <ExternalLink class="h-3 w-3" />打开
-        </Button>
-        <Button size="sm" variant="ghost" class="h-6 px-2 text-[11px]" @click="emit('toggle-favorite', item)">
-          <Star class="h-3 w-3" :class="item.favorite ? 'fill-primary text-primary' : ''" />{{ item.favorite ? '已收藏' : '收藏' }}
-        </Button>
-        <Button
-          size="sm"
-          variant="ghost"
-          class="ml-auto h-6 px-1.5 text-[11px]"
-          aria-label="删除"
-          @click="emit('remove', item.id)"
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] text-foreground transition-colors hover:bg-secondary"
+          @click.stop="emit('open', item)"
         >
-          <Trash2 class="h-3 w-3 text-muted-foreground hover:text-destructive" />
-        </Button>
+          <ExternalLink class="h-3 w-3" />打开
+        </button>
+        <a
+          v-if="isHttp"
+          :href="item.url"
+          target="_blank"
+          rel="noreferrer"
+          class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          @click.stop
+        >原作 ↗</a>
+        <button
+          type="button"
+          class="ml-auto grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-destructive"
+          aria-label="删除"
+          @click.stop="emit('remove', item.id)"
+        >
+          <Trash2 class="h-3.5 w-3.5" />
+        </button>
       </div>
-
-      <details class="group/detail rounded-md border border-border/50 bg-background/40 px-1.5 py-1 text-[10.5px]">
-        <summary class="flex cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground">
-          <ChevronRight class="h-3 w-3 transition-transform group-open/detail:rotate-90" />数据说明
-        </summary>
-        <div class="mt-1 grid gap-0.5">
-          <p class="text-muted-foreground">入库：<span class="font-mono text-foreground/80">{{ item.createdAt || '—' }}</span></p>
-          <p class="break-all text-muted-foreground">
-            链接：<a
-              v-if="isHttp"
-              :href="item.url"
-              target="_blank"
-              rel="noreferrer"
-              class="font-mono text-foreground/80 underline decoration-border underline-offset-2 hover:text-primary"
-            >{{ item.url }}</a>
-            <span v-else class="font-mono text-foreground/80">{{ item.url || '—' }}</span>
-          </p>
-          <p class="text-muted-foreground">类型：{{ item.type || '—' }} · ID {{ item.id }}</p>
-          <p class="text-muted-foreground">点赞 / 收藏数 / 评论：接口未提供（LibraryItem 无互动字段）</p>
-        </div>
-      </details>
     </div>
   </article>
 </template>
 
 <script setup lang="ts">
-import { Check, ChevronRight, ExternalLink, Star, Trash2 } from 'lucide-vue-next';
+import { Check, ExternalLink, Star, Trash2 } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import type { LibraryItem } from './shared';
 import { formatTime, sourceLabel } from './shared';
@@ -149,7 +127,23 @@ const emit = defineEmits<{
 }>();
 
 const imageFailed = ref(false);
-watch(() => props.item.cover, () => { imageFailed.value = false; });
+/** 代理封面失败后退原始直链，两者都失败才落占位 */
+const proxyFailed = ref(false);
+watch(() => props.item.id, () => { imageFailed.value = false; proxyFailed.value = false; });
+
+const coverSrc = computed(() => {
+  const cover = String(props.item.cover ?? '').trim();
+  if (cover && !proxyFailed.value) return cover;
+  return String((props.item as any).cover_source_url ?? (props.item as any).cover_url ?? '').trim();
+});
+const onCoverError = () => {
+  const fallback = String((props.item as any).cover_source_url ?? (props.item as any).cover_url ?? '').trim();
+  if (!proxyFailed.value && fallback && fallback !== props.item.cover) {
+    proxyFailed.value = true;
+    return;
+  }
+  imageFailed.value = true;
+};
 
 const isHttp = computed(() => /^https?:\/\//i.test(props.item.url ?? ''));
 
@@ -164,10 +158,4 @@ const placeholderBg = computed(() => {
   return `linear-gradient(135deg, hsl(${h} 42% 58%), hsl(${(h + 42) % 360} 46% 36%))`;
 });
 const initial = computed(() => (props.item.title ?? '素').trim().slice(0, 1) || '素');
-
-const metrics = computed(() => [
-  { key: 'like', label: '点赞', value: '—', hint: '接口未提供（LibraryItem 无点赞字段）' },
-  { key: 'fav', label: '收藏', value: '—', hint: '接口未提供（LibraryItem 无收藏数字段）' },
-  { key: 'comment', label: '评论', value: '—', hint: '接口未提供（LibraryItem 无评论字段）' },
-]);
 </script>

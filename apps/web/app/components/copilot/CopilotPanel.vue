@@ -11,7 +11,7 @@
     >
       <div
         v-if="copilot.isOpen.value"
-        class="fixed inset-0 z-[110] flex items-end justify-center bg-black/60 px-0 backdrop-blur-[2px] sm:items-start sm:px-4 sm:pt-[8vh]"
+        class="fixed inset-0 z-[120] flex items-end justify-center bg-black/60 px-0 backdrop-blur-[2px] sm:items-start sm:px-4 sm:pt-[8vh]"
         :class="voice.isActive.value ? 'pointer-events-none' : 'pointer-events-auto'"
         @click.self="copilot.close()"
       >

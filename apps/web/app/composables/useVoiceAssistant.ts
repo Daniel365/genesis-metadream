@@ -226,11 +226,20 @@ function bindRecognition(r: any, seq: number, resolveReady: () => void, rejectRe
       settleStop(text);
       return;
     }
-    // 非用户 end（Chrome 强制 end）：绝不自动提交；有内容只进入待确认
+    // 非用户 end（Chrome 强制 end / 用户说完停顿）：绝不自动提交。
+    // 按住说话 → 进 transcribing 等松手 confirm；轻点（tap）→ 直接回填输入框可编辑，不发送。
     if (text) {
       state.finalText = text;
-      setPhase('transcribing');
-      settleStop(text);
+      if (state.pushToTalk) {
+        setPhase('transcribing');
+        settleStop(text);
+      } else {
+        setAgenticCopilotInput(text);
+        openAgenticCopilot('chat');
+        state.finalText = '';
+        state.interim = '';
+        setPhase('idle');
+      }
     } else {
       // 0 结果：abort 清理实例，不提交、不残留
       bindingCleanup = null;
@@ -372,10 +381,27 @@ async function confirm(): Promise<void> {
   }
 }
 
+/** 等待引擎从 waking 真正进入 listening；PTT 快速按放时 wake 还在跑 preflight/start */
+async function waitForListening(timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (state.phase === 'waking' && Date.now() - start < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 30));
+  }
+}
+
 /** toggle：listening/transcribing 时 stop；其余唤醒 */
 async function toggle(source: VoiceSource = 'button'): Promise<void> {
   if (state.phase === 'listening' || state.phase === 'transcribing') {
-    await stop();
+    const text = await stop();
+    // tap-to-record：点一下开始、再点一下停止，文字回填输入框但不自动发送（对齐 ChatGPT/Claude）
+    if (text && !state.pushToTalk) {
+      setAgenticCopilotInput(text);
+      openAgenticCopilot('chat');
+      state.finalText = '';
+      state.interim = '';
+      state.pushToTalk = false;
+      setPhase('idle');
+    }
   } else if (state.phase === 'waking') {
     abort();
   } else {
@@ -383,9 +409,32 @@ async function toggle(source: VoiceSource = 'button'): Promise<void> {
   }
 }
 
+/** 轻点：把这一轮从「按住说话」切成「持续监听」，松手不 stop、不提交 */
+function setTapMode(): void {
+  if (state.phase === 'waking' || state.phase === 'listening') state.pushToTalk = false;
+}
+
+/** 轻点停止：stop 后把文本回填输入框（可编辑），不自动发送 */
+async function finishTap(): Promise<void> {
+  const text = await stop();
+  const final = String(text ?? '').trim();
+  if (!final) {
+    abort('没有识别到内容');
+    return;
+  }
+  setAgenticCopilotInput(final);
+  openAgenticCopilot('chat');
+  state.finalText = '';
+  state.interim = '';
+  state.pushToTalk = false;
+  setPhase('idle');
+}
+
 /**
  * 按住说话（push-to-talk）：按下唤醒，松手 stop + confirm 一次提交。
  * 幂等：同一轮只发送一次；无 API/无权限时 wake 自行走键盘降级，松手不崩溃。
+ * 快速按放：若松手时还在 waking（preflight/start 未完成），先等引擎进入 listening 再 stop，
+ * 否则 stop() 在 waking 阶段直接返回空文本，phase 停在 waking → 丢字且不发送。
  */
 let releaseSeq = 0;
 async function pressToTalk(source: VoiceSource = 'push-to-talk'): Promise<void> {
@@ -393,6 +442,10 @@ async function pressToTalk(source: VoiceSource = 'push-to-talk'): Promise<void> 
 }
 async function releaseToTalk(): Promise<void> {
   const seq = ++releaseSeq;
+  if (state.phase === 'waking') await waitForListening();
+  if (seq !== releaseSeq) return;
+  // tap 模式：松手不停止，继续听；由用户再点一次或说完停顿收尾
+  if (!state.pushToTalk && state.phase === 'listening') return;
   if (state.phase === 'waking' || state.phase === 'listening' || state.phase === 'transcribing') {
     await stop();
   }
@@ -437,6 +490,8 @@ export function useVoiceAssistant() {
     toggle,
     pressToTalk,
     releaseToTalk,
+    setTapMode,
+    finishTap,
     bridge,
     /** 测试钩子：直接注入中间/定稿文本，不改变状态机语义 */
     __testFeed(text: string, final = false) {

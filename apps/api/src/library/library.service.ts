@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { StorageService } from '../storage/storage.service';
 
 const now = () => new Date().toISOString();
 
@@ -17,6 +18,12 @@ export interface LibraryItem {
   cover: string;
   favorite: boolean;
   createdAt: string;
+  /** 真实语料行的 sources.id（TEXT 主键）：有值说明这条素材能反查到原视频，预览层可走视频情报 */
+  source_id?: string;
+  /** 原始封面直链：本地代理失败时的二级回退 */
+  cover_source_url?: string;
+  /** 是否接入了可播放的在线源：只有走上游稳定封面的作品才能实时重签播放 */
+  video_ready?: boolean;
 }
 
 export interface LibraryTask {
@@ -32,15 +39,119 @@ export interface LibraryTask {
 }
 
 @Injectable()
-export class LibraryService {
+export class LibraryService implements OnModuleInit {
   private items = new Map<number, LibraryItem>();
   private taskMap = new Map<number, LibraryTask>();
   private itemSeq = 0;
   private taskSeq = 0;
   private timers = new Map<number, ReturnType<typeof setTimeout>>();
 
-  constructor() {
+  constructor(private readonly db: StorageService) {}
+
+  /**
+   * 依赖 StorageService 的 onModuleInit 先把 sqlite 打开，
+   * 构造函数里查库会拿到 undefined（Cannot read properties of undefined (reading 'prepare')）。
+   */
+  onModuleInit() {
     this.seed();
+    this.seedFromCorpus();
+  }
+
+  /**
+   * 从已采集语料补真实素材：素材库的封面只能来自真实资产，
+   * 演示文案没有封面时卡片只能落占位色块。这里把 sources / video_intel 里
+   * 已有真实封面的作品收进素材库，列表与预览就能直接出封面。
+   */
+  private seedFromCorpus() {
+    if (!this.db?.db) return;
+    const rows = this.db.all(
+      `SELECT id, workspace_id, title, url, platform, author, cover_url, aweme_id, created_at FROM sources
+       WHERE cover_url IS NOT NULL AND cover_url <> ''
+       ORDER BY (cover_url LIKE '%/video-intel/cover/%') DESC, COALESCE(likes, 0) DESC
+       LIMIT 14`,
+    ) as any[];
+    if (!rows.length) return;
+    const seen = new Set([...this.items.values()].map((i) => i.url));
+    for (const r of rows) {
+      const url = String(r.url ?? '').trim();
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const item: LibraryItem = {
+        id: ++this.itemSeq,
+        title: String(r.title ?? '').slice(0, 80) || this.titleFromUrl(url),
+        url,
+        source: this.sourceFromUrl(url) || String(r.platform ?? 'other'),
+        author: String(r.author ?? ''),
+        // 走素材库自己的封面代理（不挂工作台、跨台可读），
+        // 直连上游签名直链在浏览器里会 401/过期
+        cover: `/api/library/${r.id}/cover`,
+        source_id: String(r.id),
+        cover_source_url: String(r.cover_url ?? ''),
+        video_ready: this.hasPlayableSource(r),
+        type: this.typeFromUrl(url, r.platform),
+        favorite: false,
+        createdAt: String(r.created_at ?? now()),
+      };
+      this.items.set(item.id, item);
+    }
+  }
+
+  /**
+   * 能否在线播放：只有封面来自上游 `/video-intel/cover/:id` 的作品，
+   * 播放时才能让上游按 aweme 实时重签 CDN 地址。Apify 采集的 douyinvod 直链
+   * 带签名有效期，几小时后就 403，不能当作可播源，否则预览层必然报「无法播放」。
+   */
+  private hasPlayableSource(row: any): boolean {
+    if (/\/video-intel\/cover\/\d+/.test(String(row?.cover_url ?? ''))) return true;
+    const aweme = String(row?.aweme_id ?? '').trim();
+    if (!aweme || !this.db?.db) return false;
+    const hit = this.db.get(
+      `SELECT 1 FROM video_intel WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%' LIMIT 1`,
+      aweme,
+    );
+    return Boolean(hit);
+  }
+
+  /**
+   * 导入/列表补封面：按 aweme_id 或原始 URL 在语料里找回真实封面。
+   * 命中 sources 行时返回同源封面代理地址（浏览器可用），否则回退原始直链。
+   */
+  private resolveCover(url: string, awemeId?: string): { cover: string; sourceId?: string; coverSourceUrl: string } {
+    const empty = { cover: '', coverSourceUrl: '' };
+    if (!this.db?.db) return empty;
+    const key = String(awemeId ?? '').trim() || (url.match(/\/video\/(\d{6,})/)?.[1] ?? '');
+    if (key) {
+      const hit = this.db.get(
+        `SELECT id, cover_url FROM sources
+         WHERE aweme_id=? AND cover_url IS NOT NULL AND cover_url<>'' LIMIT 1`,
+        key,
+      ) as any;
+      if (hit?.cover_url) {
+        return {
+          cover: `/api/library/${hit.id}/cover`,
+          sourceId: String(hit.id),
+          coverSourceUrl: String(hit.cover_url),
+        };
+      }
+      const intel = this.db.get(
+        `SELECT cover_url FROM video_intel WHERE aweme_id=? AND cover_url IS NOT NULL AND cover_url<>'' LIMIT 1`,
+        key,
+      ) as any;
+      if (intel?.cover_url) return { cover: '', coverSourceUrl: String(intel.cover_url) };
+    }
+    const byUrl = this.db.get(
+      `SELECT id, cover_url FROM sources
+       WHERE url=? AND cover_url IS NOT NULL AND cover_url<>'' LIMIT 1`,
+      url,
+    ) as any;
+    if (byUrl?.cover_url) {
+      return {
+        cover: `/api/library/${byUrl.id}/cover`,
+        sourceId: String(byUrl.id),
+        coverSourceUrl: String(byUrl.cover_url),
+      };
+    }
+    return empty;
   }
 
   private seed() {
@@ -56,13 +167,16 @@ export class LibraryService {
       { title: '一条 X Thread 如何拆成 10 条内容', url: 'https://x.com/demo/status/10001', source: 'x', author: 'Content Ops', favorite: false, at: daysAgo(42) },
     ];
     samples.forEach((s) => {
+      const resolved = this.resolveCover(s.url);
       const item: LibraryItem = {
         id: ++this.itemSeq,
         title: s.title,
         url: s.url,
         source: s.source,
         author: s.author,
-        cover: '',
+        cover: resolved.cover,
+        source_id: resolved.sourceId,
+        cover_source_url: resolved.coverSourceUrl,
         type: this.typeFromUrl(s.url, s.source),
         favorite: s.favorite,
         createdAt: s.at,
@@ -103,7 +217,12 @@ export class LibraryService {
     const page = Math.max(1, Number(query?.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(query?.pageSize) || 12));
 
-    let list = [...this.items.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id);
+    // 排序：可播的真实素材 > 有封面 > 新。
+    // 演示文案没有封面、签名直链作品不能播，都压在后面，首屏才不会全是色块或死链。
+    const score = (i: LibraryItem) => (i.video_ready ? 2 : 0) + (i.cover ? 1 : 0);
+    let list = [...this.items.values()].sort(
+      (a, b) => score(b) - score(a) || b.createdAt.localeCompare(a.createdAt) || b.id - a.id,
+    );
     if (q) list = list.filter((item) =>
       item.title.toLowerCase().includes(q) ||
       item.author.toLowerCase().includes(q) ||
@@ -127,13 +246,16 @@ export class LibraryService {
     const clean = [...new Set((urls ?? []).map((u) => String(u ?? '').trim()).filter(Boolean))];
     if (!clean.length) throw new BadRequestException('urls 不能为空');
     const results = clean.map((url) => {
+      const resolved = this.resolveCover(url);
       const item: LibraryItem = {
         id: ++this.itemSeq,
         title: this.titleFromUrl(url),
         url,
         source: this.sourceFromUrl(url),
         author: '',
-        cover: '',
+        cover: resolved.cover,
+        source_id: resolved.sourceId,
+        cover_source_url: resolved.coverSourceUrl,
         type: this.typeFromUrl(url),
         favorite: false,
         createdAt: now(),

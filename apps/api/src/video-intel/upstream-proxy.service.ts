@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { requestJson } from '../common/net';
 
 /**
  * 直接代理 ai.shunchi.vip 的视频情报接口。
@@ -29,21 +30,17 @@ export class UpstreamProxyService {
   }
 
   async get(path: string) {
-    const res = await fetch(`${this.base}${path}`, { headers: this.headers() });
-    const body: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`上游 GET ${path} 返回 ${res.status}: ${body?.detail ?? ''}`);
-    return body;
+    const { data } = await requestJson(`${this.base}${path}`, { headers: this.headers() });
+    return data;
   }
 
   async post(path: string, payload: any) {
-    const res = await fetch(`${this.base}${path}`, {
+    const { data } = await requestJson(`${this.base}${path}`, {
       method: 'POST',
       headers: this.headers(),
       body: JSON.stringify(payload),
     });
-    const body: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`上游 POST ${path} 返回 ${res.status}: ${body?.detail ?? ''}`);
-    return body;
+    return data;
   }
 
   /** 发起抓取并轮询 job，结果与上游一致（含 added/total/error） */

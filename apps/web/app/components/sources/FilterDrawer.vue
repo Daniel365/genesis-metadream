@@ -2,12 +2,12 @@
   <Sheet
     :model-value="open"
     title="筛选选题"
-    description="按平台、角度与详细条件收窄选题；列表实时更新。"
+    description="选题、内容来源、类型与平台都收在这里；列表实时更新。"
     wide
     @update:model-value="emit('update:open', $event)"
   >
-    <div class="grid gap-3.5" data-testid="filter-drawer-body">
-      <!-- 顶部：激活数 + 一键清除（红线：只操作共享 filters） -->
+    <div class="grid gap-4" data-testid="filter-drawer-body">
+      <!-- 顶部：激活数 + 一键清除（只操作共享 filters） -->
       <div class="flex items-center justify-between rounded-lg border border-border bg-background/50 px-3 py-2">
         <span class="text-[12px] text-muted-foreground">
           已选 <b class="font-mono text-foreground" data-testid="drawer-active-count">{{ activeCount }}</b> 项筛选条件
@@ -32,7 +32,38 @@
         </div>
       </section>
 
-      <!-- 平台多选（统一表达：全部 + 7 平台，替代旧下拉 + 胶囊双源） -->
+      <!-- 选题 / 内容来源 / 类型：原分类树三组，收编进抽屉 -->
+      <section
+        v-for="group in FACET_GROUPS"
+        :key="group.key"
+        class="grid gap-1.5"
+        :data-testid="`facet-${group.key}`"
+      >
+        <Label :label="group.label" />
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            :data-testid="`facet-${group.key}-all`"
+            :aria-pressed="groupValues(group.key).length === 0"
+            :class="chipClass(groupValues(group.key).length === 0)"
+            @click="clearGroup(group.key)"
+          >{{ group.allLabel }}</button>
+          <button
+            v-for="item in group.items"
+            :key="item.key"
+            type="button"
+            :data-testid="`facet-${group.key}-${item.key}`"
+            :aria-pressed="groupValues(group.key).includes(item.key)"
+            :class="chipClass(groupValues(group.key).includes(item.key))"
+            :title="item.hint"
+            @click="toggleFacet(group.key, item.key)"
+          >
+            {{ item.label }}<span class="ml-1 font-mono text-[9.5px] opacity-70">{{ countByTaxonomy(group.key, item.key) }}</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 平台多选（统一表达：全部 + 各平台，替代旧下拉 + 胶囊双源） -->
       <section class="grid gap-1.5">
         <Label label="平台" />
         <div class="flex flex-wrap items-center gap-1.5">
@@ -57,18 +88,18 @@
         </div>
       </section>
 
-      <!-- 选题角度（含低粉爆款快捷） -->
+      <!-- 发布时间 -->
       <section class="grid gap-1.5">
-        <Label label="选题角度" />
+        <Label label="发布时间" />
         <div class="flex flex-wrap items-center gap-1.5">
           <button
-            v-for="opt in ANGLE_OPTIONS"
+            v-for="opt in DAYS_OPTIONS"
             :key="opt"
             type="button"
-            :data-testid="`angle-${opt}`"
-            :aria-pressed="filters.angle === opt"
-            :class="pillClass(filters.angle === opt)"
-            @click="setField('angle', opt)"
+            :data-testid="`days-${opt}`"
+            :aria-pressed="filters.days === opt"
+            :class="chipClass(filters.days === opt)"
+            @click="setField('days', opt)"
           >{{ opt }}</button>
         </div>
       </section>
@@ -83,59 +114,29 @@
             type="button"
             :data-testid="`sort-${opt.key}`"
             :aria-pressed="filters.sort === opt.key"
-            :class="pillClass(filters.sort === opt.key)"
+            :class="chipClass(filters.sort === opt.key)"
             @click="setField('sort', opt.key)"
           >{{ opt.label }}</button>
         </div>
       </section>
 
-      <!-- 已选条件回显（只读 chips，P1 升级为逐项移除） -->
+      <!-- 已选条件回显 -->
       <section class="grid gap-1.5 rounded-lg border border-border bg-background/40 p-2.5">
         <p class="text-[10.5px] font-medium text-muted-foreground">已选条件</p>
         <div class="flex flex-wrap items-center gap-1.5">
-          <span v-for="a in activeFilters" :key="a" class="rounded-full bg-secondary px-2 py-0.5 text-[10.5px] text-foreground">{{ a }}</span>
+          <button
+            v-for="chip in activeChips"
+            :key="chip.id"
+            type="button"
+            class="group inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-[10.5px] text-foreground"
+            :aria-label="`移除筛选 ${chip.label}`"
+            @click="emit('remove', chip)"
+          >
+            {{ chip.label }}<X class="h-3 w-3 text-muted-foreground group-hover:text-foreground" />
+          </button>
           <span v-if="!activeCount" class="text-[10.5px] text-muted-foreground/70">当前无附加筛选</span>
         </div>
       </section>
-
-      <!-- 详细筛选（可折叠） -->
-      <CollapsibleModule title="详细筛选" description="内容来源、类型与发布时间" :default-collapsed="true">
-        <div class="grid gap-2 sm:grid-cols-3">
-          <label class="text-[10.5px] font-medium text-muted-foreground">
-            内容来源
-            <select
-              :value="filters.source"
-              data-testid="detail-source"
-              class="mt-1 h-8 w-full rounded-lg border border-input bg-card px-2 text-[12px] outline-none focus:border-ring"
-              @change="setField('source', ($event.target as HTMLSelectElement).value as SourcesFilterState['source'])"
-            >
-              <option v-for="opt in SOURCE_OPTIONS" :key="opt" :value="opt">{{ opt }}</option>
-            </select>
-          </label>
-          <label class="text-[10.5px] font-medium text-muted-foreground">
-            类型
-            <select
-              :value="filters.kind"
-              data-testid="detail-kind"
-              class="mt-1 h-8 w-full rounded-lg border border-input bg-card px-2 text-[12px] outline-none focus:border-ring"
-              @change="setField('kind', ($event.target as HTMLSelectElement).value as SourcesFilterState['kind'])"
-            >
-              <option v-for="opt in KIND_OPTIONS" :key="opt" :value="opt">{{ opt }}</option>
-            </select>
-          </label>
-          <label class="text-[10.5px] font-medium text-muted-foreground">
-            发布时间
-            <select
-              :value="filters.days"
-              data-testid="detail-days"
-              class="mt-1 h-8 w-full rounded-lg border border-input bg-card px-2 text-[12px] outline-none focus:border-ring"
-              @change="setField('days', ($event.target as HTMLSelectElement).value as SourcesFilterState['days'])"
-            >
-              <option v-for="opt in DAYS_OPTIONS" :key="opt" :value="opt">{{ opt }}</option>
-            </select>
-          </label>
-        </div>
-      </CollapsibleModule>
 
       <!-- 采集触点（可折叠） -->
       <CollapsibleModule title="采集触点" description="采集关键词、每平台条数与采集动作" :default-collapsed="true">
@@ -188,31 +189,32 @@
 </template>
 
 <script setup lang="ts">
-import { RotateCcw, Search, Zap } from 'lucide-vue-next';
+import { RotateCcw, Search, X, Zap } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import {
-  ANGLE_OPTIONS,
   DAYS_OPTIONS,
-  KIND_OPTIONS,
+  FACET_GROUPS,
   SOURCE_PLATFORMS,
-  SOURCE_OPTIONS,
+  type SourcesChip,
   type SourcesFilterState,
 } from '~/composables/useSourcesFilter';
+
+type FacetKey = 'topic' | 'source' | 'kind';
 
 const props = defineProps<{
   open: boolean;
   filters: SourcesFilterState;
-  activeFilters: string[];
+  activeChips: SourcesChip[];
   activeCount: number;
   countByPlatform: (key: string) => number;
-  platformLabel: (key: string) => string;
+  countByTaxonomy: (groupKey: FacetKey, itemKey: string) => number;
   collecting?: boolean;
 }>();
 
 const emit = defineEmits<{
   'update:open': [value: boolean];
   'update:filters': [value: SourcesFilterState];
-  'close': [];
+  'remove': [chip: SourcesChip];
   'reset': [];
   'collect': [mode: 'rules' | 'hot'];
 }>();
@@ -223,10 +225,29 @@ const sortOptions = [
   { key: 'new' as const, label: '最新发布' },
 ];
 
+const FIELD: Record<FacetKey, 'topics' | 'contents' | 'kinds'> = {
+  topic: 'topics',
+  source: 'contents',
+  kind: 'kinds',
+};
+
 /** 单一状态源：控件通过 emit 写回父层共享 filters ref，不建本地副本；副驾 bridge 写入即实时回显。 */
 const setField = <K extends keyof SourcesFilterState>(field: K, value: SourcesFilterState[K]) => {
   emit('update:filters', { ...props.filters, [field]: value });
 };
+
+const groupValues = (key: FacetKey) => props.filters[FIELD[key]];
+
+const toggleFacet = (group: FacetKey, itemKey: string) => {
+  const field = FIELD[group];
+  const current = props.filters[field];
+  const next = current.includes(itemKey)
+    ? current.filter((v) => v !== itemKey)
+    : [...current, itemKey];
+  setField(field, next);
+};
+
+const clearGroup = (group: FacetKey) => setField(FIELD[group], []);
 
 const togglePlatform = (key: string) => {
   const platforms = key === 'all'
@@ -240,9 +261,5 @@ const togglePlatform = (key: string) => {
 const chipClass = (active: boolean) => cn(
   'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors',
   active ? 'border-foreground bg-foreground font-semibold text-background' : 'border-border text-muted-foreground hover:border-ring',
-);
-const pillClass = (active: boolean) => cn(
-  'rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors',
-  active ? 'bg-foreground font-semibold text-background' : 'bg-secondary text-muted-foreground hover:text-foreground',
 );
 </script>

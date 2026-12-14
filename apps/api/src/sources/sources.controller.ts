@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { SourcesService } from './sources.service';
 
 @Controller('workspaces/:id/sources')
@@ -20,6 +21,16 @@ export class SourcesController {
   @Post('import')
   importUrls(@Param('id') id: string, @Body() body: { urls: string[] }) {
     return this.svc.importUrls(id, Array.isArray(body?.urls) ? body.urls : []);
+  }
+
+  /** 封面代理：服务端拉取并缓存，浏览器不直连会过期的平台签名直链 */
+  @Get(':sid/cover')
+  async cover(@Param('id') id: string, @Param('sid') sid: string, @Res() res: Response) {
+    const { buffer, type } = await this.svc.cover(id, sid);
+    res.setHeader('content-type', type);
+    res.setHeader('content-length', String(buffer.length));
+    res.setHeader('cache-control', 'public, max-age=604800');
+    res.end(buffer);
   }
 
   @Get(':sid')

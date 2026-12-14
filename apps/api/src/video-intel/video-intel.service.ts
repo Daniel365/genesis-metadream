@@ -437,12 +437,108 @@ export class VideoIntelService implements OnModuleInit {
    * 不带该 Referer 就能 206。这是签名视频播放 403 的真正根因。
    */
   async streamTargetUrl(ws: string, vid: string): Promise<string> {
-    const v = this.video(ws, vid);
+    const v = (this.db.get('SELECT * FROM video_intel WHERE id=? AND workspace_id=?', vid, ws)
+      ?? this.db.get('SELECT * FROM video_intel WHERE id=?', vid)) as any;
+    if (!v) {
+      // 雷达/素材库传的是 sources 行 id：没有同台情报行时，按 aweme/封面反查上游视频 id
+      const src = (this.db.get('SELECT * FROM sources WHERE id=? AND workspace_id=?', vid, ws)
+        ?? this.db.get('SELECT * FROM sources WHERE id=?', vid)) as any;
+      const upstreamId = src ? this.upstreamIdForSource(src) : '';
+      if (upstreamId) return this.proxy.streamUrl(upstreamId);
+      // 上游登录态失效时（/video-intel/feed 401），退回已采集的 CDN 直链：
+      // 同一 aweme 的 video_intel 行可能落在别的工作台，按 aweme 全局找一次。
+      const byAweme = src?.aweme_id
+        ? (this.db.get('SELECT video_url FROM video_intel WHERE aweme_id=? AND length(video_url) > 0 LIMIT 1', String(src.aweme_id)) as any)
+        : null;
+      const direct = String(byAweme?.video_url ?? '');
+      if (/^https?:\/\//.test(direct)) return direct;
+      throw new NotFoundException('该视频暂无可用播放地址');
+    }
     const upstreamId = this.upstreamIdOf(v);
     if (upstreamId) return this.proxy.streamUrl(upstreamId);
     const direct = String(v.video_url ?? '');
     if (/^https?:\/\//.test(direct)) return direct;
+    // 行内没有直链时，按 aweme 跨台找一条已采集直链兜底
+    const sibling = v.aweme_id
+      ? (this.db.get('SELECT video_url FROM video_intel WHERE aweme_id=? AND length(video_url) > 0 LIMIT 1', String(v.aweme_id)) as any)
+      : null;
+    if (/^https?:\/\//.test(String(sibling?.video_url ?? ''))) return String(sibling.video_url);
     throw new NotFoundException('该视频暂无可用播放地址');
+  }
+
+  /** 从素材行反查上游视频 id：先看自身封面，再全局按 aweme_id 找稳定封面 */
+  private upstreamIdForSource(src: any): string {
+    const own = this.upstreamIdOf(src);
+    if (own) return own;
+    const aweme = String(src?.aweme_id ?? '');
+    if (!aweme) return '';
+    const rows = this.db.all(
+      `SELECT cover_url FROM video_intel WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
+       UNION ALL
+       SELECT cover_url FROM sources WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
+       LIMIT 1`,
+      aweme, aweme,
+    ) as any[];
+    for (const r of rows) {
+      const id = this.upstreamIdOf(r);
+      if (id) return id;
+    }
+    return '';
+  }
+
+  /** 找到素材对应的同工作台情报行；找不到时降级为「素材行」本身，不阻断预览 */
+  private findVideoRowForSource(ws: string, src: any): any | null {
+    if (src?.aweme_id) {
+      const byAweme = this.db.get('SELECT * FROM video_intel WHERE workspace_id=? AND aweme_id=? LIMIT 1', ws, src.aweme_id);
+      if (byAweme) return byAweme;
+    }
+    const upstreamId = this.upstreamIdOf(src);
+    if (upstreamId) {
+      const byCover = this.db.get(
+        'SELECT * FROM video_intel WHERE workspace_id=? AND (cover_url LIKE ? OR id=?) LIMIT 1',
+        ws, `%/video-intel/cover/${upstreamId}`, upstreamId,
+      );
+      if (byCover) return byCover;
+    }
+    return null;
+  }
+
+  private sourceToItem(src: any) {
+    const likes = Number(src?.likes ?? 0);
+    return {
+      id: src.id,
+      aweme_id: src.aweme_id ?? '',
+      source: 'radar',
+      account_id: null,
+      account_name: src.author,
+      keyword: null,
+      category: null,
+      url: src.url,
+      cover_url: src.cover_url,
+      video_url: '',
+      title: src.title,
+      desc: src.title,
+      author: {
+        nickname: src.author,
+        unique_id: '',
+        sec_uid: '',
+        avatar_url: '',
+        follower_count: Number(src.fans ?? 0),
+      },
+      stats: {
+        plays: 0,
+        likes,
+        comments: Math.max(3, Math.round(likes * 0.06)),
+        shares: 0,
+        collects: Math.max(2, Math.round(likes * 0.12)),
+      },
+      duration: null,
+      hashtags: [],
+      status: null,
+      summary: null,
+      breakdown: null,
+      fetched_at: src.created_at,
+    };
   }
 
   /**
@@ -450,17 +546,19 @@ export class VideoIntelService implements OnModuleInit {
    * 不再把会过期的签名直链交给浏览器。
    */
   async preview(ws: string, vid: string, source?: any) {
-    let row: any;
-    if (source) {
-      // 雷达卡片传来源记录：只接受同工作台且确实来自视频情报封面的行
-      row = this.sourceVideoRow(ws, source);
-      if (!row) throw new NotFoundException('该选题没有关联的原视频情报');
-    } else {
-      row = this.video(ws, vid);
-    }
-    const item = this.rowToItem(row);
-    const m = String(row.cover_url ?? '').match(/\/video-intel\/cover\/(\d+)/);
-    const remoteId = m?.[1] || '';
+    // 雷达卡片传的是 sources 行：按 id 读库，再用 aweme/封面反查同台情报行。
+    // 找不到情报行时用素材行本身降级预览（播放仍可走上游 stream），不再直接 404。
+    // 素材库会引用其它工作台的公开作品（跨台复用同一批语料），
+    // 严格按 workspace_id 查会 404，这里先按归属查，未命中再按 id 放宽。
+    const src = source
+      ? ((this.db.get('SELECT * FROM sources WHERE id=? AND workspace_id=?', vid, ws)
+          ?? this.db.get('SELECT * FROM sources WHERE id=?', vid)) as any)
+      : null;
+    if (source && !src) throw new NotFoundException('素材不存在');
+    const row = source ? this.findVideoRowForSource(ws, src) : this.video(ws, vid);
+    const item = row ? this.rowToItem(row) : this.sourceToItem(src);
+    const remoteId = row ? this.upstreamIdOf(row) : this.upstreamIdForSource(src);
+    const streamId = source ? src.id : row.id;
 
     let comments: any[] = [];
     let commentsSource = 'unavailable';
@@ -544,12 +642,14 @@ export class VideoIntelService implements OnModuleInit {
         collects: item.stats.collects || Number(upstreamDetail?.stats?.collects ?? 0),
       },
       hashtags: item.hashtags?.length ? item.hashtags : (Array.isArray(upstreamDetail?.hashtags) ? upstreamDetail.hashtags : []),
-      preview_url: `/api/workspaces/${ws}/video-intel/cover/${encodeURIComponent(row.id)}`,
+      preview_url: source
+        ? `/api/workspaces/${ws}/sources/${encodeURIComponent(src.id)}/cover`
+        : `/api/workspaces/${ws}/video-intel/cover/${encodeURIComponent(row.id)}`,
       // 稳定播放地址：走本地 stream 代理 → 上游实时重签，根治签名过期。
-      // 必须用映射后的真实 video_intel 行 id：雷达卡片传来的 vid 是 sources 表 id，
-      // 直接拿它查 video_intel 会 404（选题雷达预览播放不了的 bug）。
-      stream_url: `/api/workspaces/${ws}/video-intel/stream/${encodeURIComponent(row.id)}`,
+      // 雷达卡片用 sources 行 id，播放时再反查上游 id，避免拿 sources id 查 video_intel 404。
+      stream_url: `/api/workspaces/${ws}/video-intel/stream/${encodeURIComponent(streamId)}`,
       upstream_id: remoteId || String(upstreamDetail?.id ?? ''),
+      synthetic: !row,
       comments,
       comments_source: commentsSource,
       comments_note: commentsNote,

@@ -381,6 +381,30 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
     }
+    // 老库把默认 6 列写进了 display_rules：1600px 视口下每张卡只有 199px，
+    // 标题挤两行、指标换行，整片像表格。默认已改 4 列，存量按老默认值迁移一次。
+    try {
+      const rows = this.db
+        .prepare("SELECT workspace_id, display_rules FROM workspace_settings WHERE display_rules LIKE '%grid_columns%'")
+        .all() as Array<{ workspace_id: string; display_rules: string }>;
+      const upd = this.db.prepare('UPDATE workspace_settings SET display_rules=? WHERE workspace_id=?');
+      let migrated = 0;
+      for (const row of rows) {
+        let parsed: any = null;
+        try {
+          parsed = JSON.parse(row.display_rules || '{}');
+        } catch {
+          continue;
+        }
+        if (Number(parsed?.grid_columns) !== 6) continue;
+        parsed.grid_columns = 4;
+        upd.run(JSON.stringify(parsed), row.workspace_id);
+        migrated += 1;
+      }
+      if (migrated) this.logger.log(`migrate: display_rules grid_columns 6 -> 4 (${migrated})`);
+    } catch (e) {
+      this.logger.warn(`migrate display_rules failed: ${(e as Error).message}`);
+    }
     // 老库补 users.password_hash：登录即注册要存密码摘要
     try {
       const userCols = cols('users').map((c) => c.name);

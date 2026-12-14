@@ -34,6 +34,8 @@ export type AgentActionType =
   | 'saveDraft'
   | 'newDraft'
   | 'importMaterials'
+  | 'produceVideo'
+  | 'cancelProduction'
   | 'refresh'
   | 'toggleTheme'
   | 'copyUrl'
@@ -288,18 +290,42 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
       if (topic?.id || params.topicId) query.set('source', value(topic?.id ?? params.topicId));
       if (goals.length) query.set('pkg', encodeURIComponent(JSON.stringify({ goals, styleProfileId: value(params.styleProfileId) })));
       await bridge().navigate(`/writing?${query.toString()}`);
-      // 保留直接 API 通道：workspace 就绪且调用方明确指定 apiOnly 时走 writing API。
-      if (bool(params.apiOnly) && ctx.workspaceId) {
+      // 成片链需要真实正文：显式 apiOnly（或后续 produceVideo 要 script）时直连写作接口并回填 body。
+      const needBody = bool(params.apiOnly) || bool(params.returnBody);
+      if (needBody && ctx.workspaceId) {
         const created = await ctx.api.post(`/workspaces/${ctx.workspaceId}/writing`, {
           mode,
           title,
           topic: title,
-          goals,
+          goal: goals.join('；') || '更适合口播',
+          text: '',
+          source_id: value(topic?.id ?? params.topicId) || undefined,
           styleProfileId: value(params.styleProfileId) || undefined,
         });
-        return { ok: true, data: { created, contentId: created?.content_id ?? created?.id } };
+        // 写作接口异步：先拿 job_id，短轮询到正文；失败则回退成仅导航。
+        let body = String(created?.body ?? '');
+        let contentId = value(created?.content_id ?? created?.id);
+        if (!body && created?.job_id && ctx.workspaceId) {
+          for (let i = 0; i < 60 && !body; i++) {
+            await new Promise((r) => setTimeout(r, 500));
+            try {
+              const job = await ctx.api.get(`/workspaces/${ctx.workspaceId}/jobs/${created.job_id}`);
+              if (job?.status === 'success') {
+                const res = job.result ?? {};
+                body = String(res?.content?.body ?? res?.body ?? '');
+                contentId = value(res?.content?.content_id ?? res?.content_id ?? contentId);
+              } else if (job?.status === 'failed' || job?.status === 'cancelled') {
+                break;
+              }
+            } catch { /* 继续轮询 */ }
+          }
+        }
+        return {
+          ok: true,
+          data: { navigated: true, mode, title, topicId: value(params.topicId) || topic?.id, body, contentId, hasBody: Boolean(body) },
+        };
       }
-      return { ok: true, data: { navigated: true, mode, title, topicId: value(params.topicId) || topic?.id } };
+      return { ok: true, data: { navigated: true, mode, title, topicId: value(params.topicId) || topic?.id, body: '', hasBody: false } };
     },
   },
   saveDraft: {
@@ -333,6 +359,46 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
       }
       bridge().openImport();
       return { ok: true, data: { opened: true, urls } };
+    },
+  },
+  produceVideo: {
+    name: 'produceVideo',
+    confirmRequired: true,
+    async run(params, ctx) {
+      if (!ctx.workspaceId) return { ok: false, error: '工作区未就绪' };
+      const topic = getSelectedTopic();
+      const script = value(params.script);
+      // script 允许 {{generateDraft.body}} 模板：执行器已把真实正文回填进 params，这里再兜一层。
+      const cleanScript = script.replace(/\{\{[^}]+\}\}/g, '').trim();
+      if (!cleanScript) {
+        return { ok: false, error: '缺少口播稿正文，请先生成稿件再成片' };
+      }
+      const ratio = value(params.ratio) === '16:9' ? '16:9' : '9:16';
+      const title = value(params.title).replace(/\{\{[^}]+\}\}/g, '').trim() || value(topic?.title) || '一句话成片';
+      const res = await ctx.api.post(`/workspaces/${ctx.workspaceId}/production/jobs`, {
+        script: cleanScript,
+        title,
+        ratio,
+        voice: value(params.voice) || 'Tingting',
+        source_id: value(params.contentId) || value(params.topicId) || undefined,
+      });
+      const jobId = value(res?.id ?? res?.job_id);
+      if (typeof window !== 'undefined') {
+        (window as any).__METADREAM_COPILOT_LAST_JOB__ = jobId;
+      }
+      await bridge().navigate('/production');
+      return { ok: true, data: { jobId, ratio, title, chars: cleanScript.length } };
+    },
+  },
+  cancelProduction: {
+    name: 'cancelProduction',
+    confirmRequired: false,
+    async run(params, ctx) {
+      const jobId = value(params.jobId);
+      if (!jobId) return { ok: false, error: 'cancelProduction.jobId 缺失' };
+      if (!ctx.workspaceId) return { ok: false, error: '工作区未就绪' };
+      await ctx.api.del(`/workspaces/${ctx.workspaceId}/production/jobs/${encodeURIComponent(jobId)}`);
+      return { ok: true, data: { jobId, cancelled: true } };
     },
   },
   refresh: {

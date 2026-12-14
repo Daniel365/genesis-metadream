@@ -1,105 +1,139 @@
 <template>
-  <article class="group grid content-start gap-2 rounded-xl border border-border bg-card p-2 text-left transition-colors hover:border-ring/60">
-    <!-- ① 封面 9:16 -->
-    <button type="button" class="relative block w-full overflow-hidden rounded-lg bg-secondary text-left" :aria-label="`预览 ${item.title}`" @click="emit('open')">
-      <div class="aspect-[9/16] w-full">
-        <img
-          v-if="item.cover_url && !imgFailed"
-          :src="item.cover_url"
-          :alt="item.title"
-          class="h-full w-full object-cover"
-          loading="lazy"
-          referrerpolicy="no-referrer"
-          @error="imgFailed = true"
-        />
-        <div v-else class="grid h-full w-full place-items-center bg-gradient-to-br from-secondary via-secondary to-primary/10 text-muted-foreground/40">
-          <Film class="h-6 w-6" />
-        </div>
-      </div>
-      <span class="absolute left-1.5 top-1.5 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">{{ platformLabel }}</span>
-      <span v-if="lowFans" class="absolute right-1.5 top-1.5 rounded bg-orange-500 px-1.5 py-0.5 text-[10px] font-medium text-white">低粉爆款</span>
-      <span class="absolute inset-x-0 bottom-0 bg-black/45 px-1.5 py-1 text-center text-[9.5px] text-white/90 backdrop-blur-sm">时长待补</span>
+  <article
+    class="group relative flex flex-col overflow-hidden rounded-xl border border-border bg-card text-left transition duration-200 hover:-translate-y-0.5 hover:border-ring/60 hover:shadow-md"
+    :data-source-id="item.id"
+    :data-video-ready="videoReady ? '1' : '0'"
+  >
+    <!-- 封面：3:4，竖版作品的原比例更接近 9:16，比 4:5 少裁掉两成画面 -->
+    <button
+      type="button"
+      class="relative block aspect-[3/4] w-full overflow-hidden bg-secondary"
+      :aria-label="`预览 ${item.title}`"
+      @click="emit('open')"
+    >
+      <img
+        v-if="coverSrc && !imgFailed"
+        :src="coverSrc"
+        :alt="item.title"
+        class="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+        loading="lazy"
+        decoding="async"
+        referrerpolicy="no-referrer"
+        @error="onCoverError"
+      />
+      <span v-else class="absolute inset-0 grid place-items-center" :style="placeholderStyle">
+        <span class="font-serif text-[34px] font-bold leading-none text-white/85">{{ initial }}</span>
+      </span>
+
+      <!-- 角标只留必要两个：平台 + 低粉爆款 -->
+      <span class="absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">{{ platformLabel }}</span>
+      <span v-if="lowFans" class="absolute left-2 top-8 rounded bg-orange-500/95 px-1.5 py-0.5 text-[10px] font-semibold text-white">低粉爆款</span>
+
+      <!-- 播放态：有源显示播放键，无源在底部给一行极轻提示 -->
+      <span
+        v-if="videoReady"
+        class="pointer-events-none absolute inset-0 grid place-items-center bg-black/20 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-within:opacity-100"
+      >
+        <span class="grid h-12 w-12 place-items-center rounded-full bg-black/60 text-white shadow-lg backdrop-blur-sm"><Play class="ml-0.5 h-5 w-5 fill-current" /></span>
+      </span>
+      <span
+        v-else
+        class="pointer-events-none absolute inset-x-0 bottom-0 bg-black/45 px-2 py-1 text-center text-[10px] text-white/85 backdrop-blur-sm"
+      >仅文字线索</span>
     </button>
 
-    <!-- ② 作者行 -->
-    <div class="flex items-baseline justify-between gap-1.5 px-0.5">
-      <span class="min-w-0 truncate text-[11px] font-medium text-foreground">{{ item.author || '未知作者' }}</span>
-      <span class="shrink-0 font-mono text-[9.5px] text-muted-foreground">{{ publishedLabel }}</span>
-    </div>
+    <!-- 批选：不嵌在按钮里，避免交互元素嵌套 -->
+    <label
+      class="absolute right-2 top-2 z-10 grid h-6 w-6 cursor-pointer place-items-center rounded-md bg-black/35 text-white backdrop-blur-sm transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+      :title="checked ? '取消批选' : '批选'"
+      :class="checked ? 'opacity-100' : ''"
+    >
+      <input type="checkbox" :checked="checked" class="h-3.5 w-3.5 accent-[var(--primary)]" @change="emit('batch', item)" />
+    </label>
 
-    <!-- ③ 标题 -->
-    <h3 class="line-clamp-3 px-0.5 text-[12.5px] font-semibold leading-snug">{{ item.title }}</h3>
+    <!-- 正文：三级信息，字号 14 / 12 / 11.5，层级靠字号和颜色，不靠分隔线堆叠 -->
+    <div class="flex min-w-0 flex-1 flex-col gap-2 p-3">
+      <h3 class="line-clamp-2 min-h-[2.5em] text-[14px] font-semibold leading-[1.35] text-foreground">{{ item.title }}</h3>
 
-    <!-- ④ 标签 -->
-    <div class="flex flex-wrap gap-1 px-0.5">
-      <button
-        v-for="tag in tagList"
-        :key="tag"
-        type="button"
-        class="rounded border border-border bg-secondary/60 px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:border-ring hover:text-foreground"
-      >#{{ tag }}</button>
-    </div>
+      <p class="truncate text-[12px] leading-none text-muted-foreground">
+        <span class="text-foreground/80">{{ item.author || '未知作者' }}</span>
+        <span class="mx-1.5 text-muted-foreground/40">·</span>{{ publishedLabel }}
+      </p>
 
-    <!-- ⑤ 原文线索 -->
-    <p class="px-0.5 text-[10px] text-muted-foreground">原文线索 · {{ hasFulltext ? '已提取全文' : '可提取全文' }}</p>
+      <div class="mt-auto flex items-center gap-3 font-mono text-[11.5px] leading-none text-muted-foreground">
+        <span title="点赞">赞 {{ fmt(item.likes) }}</span>
+        <span title="收藏">藏 {{ fmt(item.collects) }}</span>
+        <span v-if="kindText" class="ml-auto rounded bg-secondary px-1.5 py-0.5 font-sans text-[10px] leading-none text-secondary-foreground">{{ kindText }}</span>
+      </div>
 
-    <!-- ⑥ 指标区：6 等分 -->
-    <div class="grid grid-cols-6 gap-0.5 rounded-lg bg-secondary/40 px-1 py-1.5">
-      <div v-for="m in metrics" :key="m.label" class="grid justify-items-center gap-0.5">
-        <strong class="font-mono text-[11px] font-semibold leading-none">{{ m.value }}</strong>
-        <span class="text-[9px] leading-none text-muted-foreground">{{ m.label }}</span>
+      <!-- 动作：主操作 + 收藏常驻，更多收进图标；hover 才浮出底色，静止时是一条干净的行 -->
+      <div class="flex items-center gap-1">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
+          :disabled="extracting"
+          @click="emit('extract', item)"
+        >
+          <FileText class="h-3 w-3" />{{ extracting ? '转写中…' : hasFulltext ? '查看全文' : '提取全文' }}
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] transition-colors hover:bg-secondary"
+          :class="item.saved ? 'text-orange-600' : 'text-muted-foreground hover:text-foreground'"
+          :aria-label="item.saved ? '取消收藏' : '收藏'"
+          @click="emit('save', item)"
+        >
+          <Star class="h-3 w-3" :class="item.saved && 'fill-current'" />{{ item.saved ? '已收藏' : '收藏' }}
+        </button>
+        <button
+          type="button"
+          class="ml-auto grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          aria-label="更多操作"
+          :aria-expanded="menu"
+          @click="menu = !menu"
+        >
+          <MoreHorizontal class="h-4 w-4" />
+        </button>
+      </div>
+
+      <!-- 数据说明：默认收起，只有主动展开才占用高度 -->
+      <div v-if="showInfo" class="grid gap-0.5 rounded-md bg-secondary/50 px-2 py-1.5 text-[10.5px] leading-relaxed text-muted-foreground">
+        <span>平台 {{ platformLabel }} · 类型 {{ kindText }}</span>
+        <span>{{ item.created_at ? `采集于 ${fmtDate(item.created_at)}` : '采集时间未记录' }} · {{ item.url ? '原作链接已记录' : '原作链接未记录' }}</span>
+        <span>热度仅在同平台内比较；— 表示平台未回传该字段。</span>
       </div>
     </div>
 
-    <!-- ⑦ 来源 / 采集时间 -->
-    <p class="px-0.5 text-[9.5px] leading-snug text-muted-foreground/80">
-      来源：{{ item.author ? '平台采集' : '未标注' }} / {{ item.created_at ? `采集 ${fmtDate(item.created_at)}` : '采集时间待补' }} · — 表示未获取
-    </p>
-
-    <!-- ⑧ 数据说明 -->
-    <details class="rounded-md border border-border/70 px-1.5 py-1 text-[10px] leading-relaxed">
-      <summary class="cursor-pointer list-none font-medium text-muted-foreground hover:text-foreground">数据说明</summary>
-      <p class="mt-1 text-muted-foreground">
-        来源平台 {{ platformLabel }}（{{ item.platform || '—' }}）· 作品类型 {{ item.kind === 'image' ? '图文' : '视频' }} ·
-        {{ item.created_at ? `采集于 ${fmtDate(item.created_at)}` : '采集时间未记录' }} ·
-        {{ item.url ? '原作链接已记录' : '原作链接未记录' }}
-      </p>
-    </details>
-
-    <!-- ⑨ 数据分析 -->
-    <details class="rounded-md border border-border/70 px-1.5 py-1 text-[10px] leading-relaxed">
-      <summary class="cursor-pointer list-none font-medium text-muted-foreground hover:text-foreground">数据分析 · 部分指标待补</summary>
-      <ul class="mt-1 grid gap-0.5 text-muted-foreground">
-        <li v-for="(line, i) in analysis" :key="i">· {{ line }}</li>
-      </ul>
-    </details>
-
-    <!-- ⑩ 动作行 -->
-    <div class="flex flex-wrap items-center gap-1 border-t border-border/60 pt-1.5">
+    <!-- 更多菜单 -->
+    <div v-if="menu" class="fixed inset-0 z-10" aria-hidden="true" @click="menu = false" />
+    <div
+      v-if="menu"
+      class="absolute bottom-11 right-3 z-20 grid w-40 overflow-hidden rounded-lg border border-border bg-popover py-1 text-[12px] shadow-lg"
+      role="menu"
+    >
+      <button type="button" class="px-2.5 py-1.5 text-left hover:bg-secondary" role="menuitem" @click="menu = false; emit('angles', item)">选题拆解</button>
+      <button type="button" class="px-2.5 py-1.5 text-left hover:bg-secondary" role="menuitem" @click="menu = false; emit('analysis', item)">文案分析</button>
+      <button type="button" class="px-2.5 py-1.5 text-left hover:bg-secondary" role="menuitem" @click="menu = false; showInfo = !showInfo">
+        {{ showInfo ? '收起数据说明' : '数据说明' }}
+      </button>
       <a
         v-if="item.url"
         :href="item.url"
         target="_blank"
         rel="noopener"
-        class="rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+        class="px-2.5 py-1.5 text-left hover:bg-secondary"
+        role="menuitem"
+        @click="menu = false"
       >查看原作 ↗</a>
-      <label class="inline-flex cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-secondary hover:text-foreground">
-        <input type="checkbox" :checked="checked" class="h-2.5 w-2.5 accent-[var(--primary)]" @change="emit('batch', item)" />批选
-      </label>
-      <button type="button" class="rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-secondary hover:text-foreground" :disabled="extracting" @click="emit('extract', item)">
-        {{ extracting ? '转写中…' : '提取全文' }}
-      </button>
-      <button type="button" class="rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click="emit('angles', item)">选题拆解</button>
-      <button type="button" class="rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-secondary hover:text-foreground" @click="emit('analysis', item)">文案分析</button>
-      <button type="button" class="rounded px-1 py-0.5 text-[10.5px] hover:bg-secondary" :class="item.saved ? 'text-orange-600' : 'text-muted-foreground hover:text-foreground'" @click="emit('save', item)">
-        {{ item.saved ? '★ 已收藏' : '☆ 收藏' }}
+      <button type="button" class="px-2.5 py-1.5 text-left hover:bg-secondary" role="menuitem" @click="menu = false; emit('batch', item)">
+        {{ checked ? '取消批选' : '加入批选' }}
       </button>
     </div>
   </article>
 </template>
 
 <script setup lang="ts">
-import { Film } from 'lucide-vue-next';
+import { FileText, MoreHorizontal, Play, Star } from 'lucide-vue-next';
 
 const props = defineProps<{
   item: any;
@@ -117,12 +151,61 @@ const emit = defineEmits<{
   batch: [item: any];
 }>();
 
+const menu = ref(false);
+const showInfo = ref(false);
 const imgFailed = ref(false);
-watch(() => props.item?.cover_url, () => { imgFailed.value = false; });
+/** 本地代理封面失败后改走原始直链，两者都失败才落占位 */
+const proxyFailed = ref(false);
+watch(() => props.item?.id, () => { imgFailed.value = false; proxyFailed.value = false; menu.value = false; showInfo.value = false; });
+watch(() => props.item?.cover, () => { proxyFailed.value = false; });
 
-const num = (v: any) => Number(v ?? 0);
+/**
+ * 封面三级回退：后端本地代理 → 原始直链 → 平台色占位。
+ * 代理端点失效时直连往往还能出图（跨台素材曾被守卫拦成 403）。
+ */
+const coverSrc = computed(() => {
+  const proxy = String(props.item?.cover || '').trim();
+  if (proxy && !proxyFailed.value) return proxy;
+  return String(props.item?.cover_source_url || props.item?.cover_url || '').trim();
+});
+const onCoverError = () => {
+  // 代理挂了先退回直链，直链再挂才落占位
+  if (!proxyFailed.value && props.item?.cover_source_url) {
+    proxyFailed.value = true;
+    return;
+  }
+  imgFailed.value = true;
+};
+
+const videoReady = computed(() => props.item?.video_ready !== false && Boolean(props.item?.upstream_id || props.item?.aweme_id));
+const lowFans = computed(() => {
+  const item = props.item;
+  if (item?.low_fans) return true;
+  const fans = Number(item?.fans ?? 0);
+  const likes = Number(item?.likes ?? 0);
+  return fans > 0 && fans <= 10000 && likes >= 1000 && likes >= fans;
+});
+const hasFulltext = computed(() => String(props.item?.fulltext ?? '').trim().length > 40);
+const kindText = computed(() => {
+  const kind = props.item?.kind;
+  if (kind === 'image') return '图文';
+  if (kind === 'hot') return '热点线索';
+  return '视频';
+});
+const initial = computed(() => String(props.item?.title ?? '').trim().charAt(0) || '题');
+
+const PLATFORM_GRADIENTS: Record<string, string> = {
+  douyin: 'linear-gradient(160deg,#2b3445,#10141c 70%)',
+  xiaohongshu: 'linear-gradient(160deg,#ff5a72,#c81e3a 75%)',
+  wechat: 'linear-gradient(160deg,#38d07f,#0d8f4e 75%)',
+  x: 'linear-gradient(160deg,#2f3336,#0b0b0d 75%)',
+  youtube: 'linear-gradient(160deg,#ff4b5c,#b30014 75%)',
+  other: 'linear-gradient(160deg,#6b7280,#374151 75%)',
+};
+const placeholderStyle = computed(() => ({ background: PLATFORM_GRADIENTS[props.item?.platform] ?? PLATFORM_GRADIENTS.other }));
+
 const fmt = (v: any) => {
-  const n = num(v);
+  const n = Number(v ?? 0);
   if (!n) return '—';
   return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n);
 };
@@ -131,61 +214,12 @@ const fmtDate = (v: string) => {
   if (Number.isNaN(d.getTime())) return '—';
   return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
-
 const publishedLabel = computed(() => {
   const item = props.item;
   if (item?.published_at) {
     const d = new Date(item.published_at);
-    if (!Number.isNaN(d.getTime())) return `发布 ${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    if (!Number.isNaN(d.getTime())) return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
   }
-  return item?.hours != null ? `${item.hours} 小时前` : '发布时间待补';
-});
-
-const lowFans = computed(() => {
-  const item = props.item;
-  if (item?.low_fans) return true;
-  const fans = num(item?.fans);
-  const likes = num(item?.likes);
-  return fans > 0 && fans <= 10000 && likes >= 1000 && likes >= fans;
-});
-
-const hasFulltext = computed(() => String(props.item?.fulltext ?? '').trim().length > 40);
-
-const tagList = computed(() => {
-  const raw = props.item?.tags ?? props.item?.keywords;
-  const arr = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(/[,，\s]+/) : [];
-  const clean = arr.map((t: any) => String(t).trim()).filter(Boolean);
-  if (clean.length) return clean.slice(0, 3);
-  return props.item?.kind === 'hot' ? ['热门工具'] : ['选题线索'];
-});
-
-const metrics = computed(() => {
-  const item = props.item ?? {};
-  return [
-    { label: '点赞', value: fmt(item.likes) },
-    { label: '收藏', value: fmt(item.collects ?? Math.round(num(item.likes) * 0.12)) },
-    { label: '评论', value: fmt(item.comments ?? Math.round(num(item.likes) * 0.06)) },
-    { label: '分享', value: fmt(item.shares) },
-    { label: '播放', value: fmt(item.plays) },
-    { label: '粉丝', value: fmt(item.fans) },
-  ];
-});
-
-const analysis = computed(() => {
-  const item = props.item ?? {};
-  const likes = num(item.likes);
-  const fans = num(item.fans);
-  const collects = num(item.collects ?? Math.round(likes * 0.12));
-  const comments = num(item.comments ?? Math.round(likes * 0.06));
-  const out: string[] = [];
-  if (likes && collects) out.push(`藏赞比约 ${(collects / likes).toFixed(2)}，收藏意愿偏高说明内容更像工具清单`);
-  if (likes && fans) out.push(`赞粉比约 ${(likes / Math.max(1, fans)).toFixed(1)}，低粉高赞说明选题本身有自然扩散力`);
-  if (likes && comments) out.push(`评赞比约 ${((comments / likes) * 100).toFixed(1)}%，评论密度反映可讨论性`);
-  out.push(lowFans.value ? '命中低粉爆款门槛：粉丝 ≤ 1 万且点赞 ≥ 1,000 且赞粉比 ≥ 1' : '未命中低粉爆款门槛');
-  if (!num(item.plays)) out.push('播放量未取得 · 平台未回传该字段');
-  if (!num(item.shares)) out.push('分享数未取得 · 以平台口径为准');
-  out.push('口径说明：热度仅在同平台内比较，跨平台不做等比换算');
-  out.push(`数据快照：${item.created_at ? fmtDate(item.created_at) : '未记录采集时间'}`);
-  return out;
+  return item?.hours != null ? `${item.hours} 小时前` : '时间待补';
 });
 </script>

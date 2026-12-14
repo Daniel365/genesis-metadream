@@ -11,8 +11,8 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <Button v-if="searchQuery" size="sm" variant="ghost" @click="clearSearch">清除搜索</Button>
-        <Button variant="dark" size="lg" class="h-9 px-3.5 text-[13px]" @click="importOpen = true">
-          <Plus class="h-3.5 w-3.5" />导入素材
+        <Button variant="dark" size="lg" class="h-9 px-3.5 text-[13px]" @click="tab = 'library'">
+          打开素材库
         </Button>
       </div>
     </div>
@@ -20,7 +20,7 @@
     <!-- ② SOURCE · 选题来源 + 4 张等宽白卡（参考站形态：粗体标题 + 一行灰字，无图标） -->
     <div class="grid gap-1.5">
       <p class="font-mono text-[10.5px] uppercase tracking-[0.14em] text-muted-foreground">SOURCE · 选题来源</p>
-      <div class="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <div class="grid grid-cols-2 gap-2.5 lg:grid-cols-3">
         <button
           v-for="s in sourceCards"
           :key="s.key"
@@ -61,7 +61,7 @@
       >
         <ChevronLeft class="h-3.5 w-3.5" />返回选题雷达
       </button>
-      <span class="text-muted-foreground/80">{{ tab === 'accounts' ? '对标账号' : '视频情报采集' }}</span>
+      <span class="text-muted-foreground/80">{{ tab === 'accounts' ? '对标账号' : tab === 'library' ? '素材库' : '视频情报采集' }}</span>
     </div>
 
     <!-- ④ 热点与采集结果（选题雷达视图） -->
@@ -79,7 +79,12 @@
         :active-count="activeCount"
         :total="items.length"
         :visible="boardItems.length"
+        :active-chips="activeChips"
+        :sort="filters.sort"
         @open="filterDrawerOpen = true"
+        @remove="removeChip"
+        @clear="resetFilters"
+        @sort="filters.sort = $event"
       />
 
       <!-- 看板：默认展开，列表直接可见（收起只是可选动作） -->
@@ -96,37 +101,35 @@
           加载失败：{{ listError }} · <button type="button" class="underline" @click="refresh">重试</button>
         </div>
 
-        <div class="grid gap-3 lg:grid-cols-[190px_minmax(0,1fr)]">
-          <SourceTaxonomyTree :groups="taxonomyCounts" :selected="taxonomySelected" @pick="pickTaxonomy" />
+        <div class="grid content-start gap-2.5">
+          <!-- 批选操作条 -->
+          <div v-if="batchIds.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-[11.5px]">
+            已批选 {{ batchIds.length }} 条
+            <Button size="sm" variant="dark" class="h-7 text-[11.5px]" :disabled="batchBusy" @click="batchSave">{{ batchBusy ? '处理中…' : '批量加入收藏' }}</Button>
+            <Button size="sm" variant="ghost" class="h-7 text-[11.5px]" @click="batchIds = []">清空</Button>
+          </div>
 
-          <div class="grid content-start gap-2.5">
-            <!-- 批选操作条 -->
-            <div v-if="batchIds.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-[11.5px]">
-              已批选 {{ batchIds.length }} 条
-              <Button size="sm" variant="dark" class="h-7 text-[11.5px]" :disabled="batchBusy" @click="batchSave">{{ batchBusy ? '处理中…' : '批量加入收藏' }}</Button>
-              <Button size="sm" variant="ghost" class="h-7 text-[11.5px]" @click="batchIds = []">清空</Button>
+          <SkeletonCards v-if="showListSkeleton" :count="9" :cols-class="cn('grid-cols-2 sm:grid-cols-3', gridColsClass())" />
+          <template v-else>
+            <!-- 低密度大封面卡：手机 2 列、平板 3 列、桌面列数取自工作台设置（默认 6，可在设置里改） -->
+            <div v-if="boardItems.length" :class="cn('grid grid-cols-2 gap-3 sm:grid-cols-3', gridColsClass())" data-board>
+              <SourceBoardCard
+                v-for="(item, i) in boardItems"
+                :key="item.id"
+                :item="item"
+                :platform-label="platformLabel(item.platform || 'other')"
+                :checked="batchIds.includes(item.id)"
+                :extracting="transcribingId === item.id"
+                @open="openPreview('radar', i)"
+                @extract="extractTranscript"
+                @angles="(it) => navigateTo(`/writing?mode=angle&source=${it.id}&topic=${encodeURIComponent(it.title)}`)"
+                @analysis="(it) => navigateTo(`/writing?mode=rewrite&source=${it.id}&topic=${encodeURIComponent(it.title)}`)"
+                @save="toggleSave"
+                @batch="toggleBatch"
+              />
             </div>
-
-            <SkeletonCards v-if="showListSkeleton" :count="12" cols-class="grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6" />
-            <template v-else>
-              <div v-if="boardItems.length" class="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
-                <SourceBoardCard
-                  v-for="(item, i) in boardItems"
-                  :key="item.id"
-                  :item="item"
-                  :platform-label="platformLabel(item.platform || 'other')"
-                  :checked="batchIds.includes(item.id)"
-                  :extracting="transcribingId === item.id"
-                  @open="openPreview('radar', i)"
-                  @extract="extractTranscript"
-                  @angles="(it) => navigateTo(`/writing?mode=angle&source=${it.id}&topic=${encodeURIComponent(it.title)}`)"
-                  @analysis="(it) => navigateTo(`/writing?mode=rewrite&source=${it.id}&topic=${encodeURIComponent(it.title)}`)"
-                  @save="toggleSave"
-                  @batch="toggleBatch"
-                />
-              </div>
-              <Empty v-else mark="题" title="暂时没有符合筛选的选题" description="调整筛选条件，或按规则采集一批新的选题。" />
-            </template>
+            <Empty v-else mark="题" title="暂时没有符合筛选的选题" description="调整筛选条件，或按规则采集一批新的选题。" />
+          </template>
 
             <!-- 视频情报：降级为文字级次要入口，能力完整保留 -->
             <button
@@ -136,7 +139,6 @@
             >
               视频情报采集（今日热榜 / 关键词 / 对标账号 / 链接解析）<ChevronRight class="h-3 w-3" />
             </button>
-          </div>
         </div>
       </CollapsibleModule>
     </template>
@@ -176,6 +178,11 @@
           <Button size="sm" variant="ghost" @click="tab = 'videoIntel'">打开视频情报采集</Button>
         </div>
       </Panel>
+    </template>
+
+    <!-- 素材库：与选题雷达/对标账号平级的切换组件（复用 LibraryBrowser） -->
+    <template v-else-if="tab === 'library'">
+      <LibraryBrowser />
     </template>
 
     <!-- 视频情报（能力保留，入口降级） -->
@@ -267,12 +274,13 @@
     <FilterDrawer
       v-model:open="filterDrawerOpen"
       :filters="filters"
-      :active-filters="activeFilters"
+      :active-chips="activeChips"
       :active-count="activeCount"
       :count-by-platform="countByPlatform"
-      :platform-label="platformLabel"
+      :count-by-taxonomy="countByTaxonomy"
       :collecting="busy"
       @update:filters="filters = $event"
+      @remove="removeChip"
       @reset="resetFilters"
       @collect="collect"
     />
@@ -286,14 +294,12 @@ import { registerSourcesFilterBridge, unregisterSourcesFilterBridge, normalizeSo
 import SourceFilterBar from '~/components/sources/SourceFilterBar.vue';
 import FilterDrawer from '~/components/sources/FilterDrawer.vue';
 import SourceBoardCard from '~/components/sources/SourceBoardCard.vue';
-import SourceTaxonomyTree from '~/components/sources/SourceTaxonomyTree.vue';
-import { buildTaxonomyCounts, matchTaxonomy } from '~/components/sources/sourceTaxonomy';
 
 const api = useApi();
 const workspace = useWorkspace();
 const route = useRoute();
 
-const tab = ref('radar');
+const tab = ref(String(route.query.tab ?? 'radar'));
 const view = ref(route.query.view === 'topics' ? 'topics' : 'board');
 const busy = ref(false);
 const listLoading = ref(false);
@@ -362,27 +368,18 @@ const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
   }
 };
 
-/** 参考站 4 卡入口：「视频情报」降级为选题雷达内的文字级入口，能力不删 */
+/** 来源卡：导入入口已并入素材库（LibraryBrowser 内），这里只保留三个平级组件入口 */
 const sourceCards = computed(() => [
   { key: 'radar', label: '选题雷达', desc: '发现热点，查看推荐选题', active: tab.value === 'radar' },
   { key: 'accounts', label: '对标账号', desc: '监测账号，采集热门作品', active: tab.value === 'accounts' },
-  { key: 'import', label: '导入素材', desc: '作品链接、文字与本地文件', active: false },
-  { key: 'library', label: '素材库', desc: '按账号整理素材与可复用知识', active: false },
+  { key: 'library', label: '素材库', desc: '按账号整理素材与可复用知识', active: tab.value === 'library' },
 ]);
 const onSourceCard = (key: string) => {
-  if (key === 'import') { importOpen.value = true; return; }
-  if (key === 'library') { navigateTo('/library'); return; }
   tab.value = key;
   if (key === 'radar') view.value = 'board';
 };
 
-/** 选题分类树：选中项（空串 = 全部） */
-const taxonomySelected = ref<Record<string, string>>({ topic: '', source: '', kind: '' });
-const pickTaxonomy = (groupKey: string, itemKey: string) => {
-  taxonomySelected.value = { ...taxonomySelected.value, [groupKey]: itemKey === taxonomySelected.value[groupKey] ? '' : itemKey };
-};
-/** 计数全部由 items 派生，不硬编码 */
-const taxonomyCounts = computed(() => buildTaxonomyCounts(items.value));
+/** 选题分类树已并入筛选抽屉，主区只保留一份筛选结果 */
 
 const viViews = [
   { key: 'hot', label: '今日热榜' },
@@ -406,7 +403,11 @@ const previewOpen = ref(false);
 const previewIndex = ref(0);
 const previewItems = ref<any[]>([]);
 const openPreview = (kind: 'radar' | 'videoIntel', index: number) => {
-  previewItems.value = kind === 'radar' ? [...boardItems.value] : [...viList.value];
+  // 雷达卡片来自 sources 表：打标后 VideoPreview 走 POST /preview 带 source 解析播放/评论；
+  // 视频情报卡片来自 video_intel 表，走 GET /preview。
+  previewItems.value = kind === 'radar'
+    ? boardItems.value.map((it) => ({ ...it, __preview_kind: 'source' }))
+    : [...viList.value];
   previewIndex.value = index;
   previewOpen.value = true;
 };
@@ -430,16 +431,11 @@ const views = [
   { key: 'topics', label: '今日选题推荐' },
 ];
 
-/** 参考站式本地筛选：平台多选、关键词含历史、详细筛选项、三种排序；不改后端 */
-const { filters, filtered, activeFilters, activeCount, platformLabel, countByPlatform, reset: resetFilters } = useSourcesFilter(items);
+/** 参考站式本地筛选：选题/来源/类型 + 平台多选 + 关键词含历史 + 三种排序；不改后端 */
+const { filters, filtered, activeChips, activeCount, platformLabel, countByPlatform, countByTaxonomy, removeChip, reset: resetFilters } = useSourcesFilter(items);
 
-/** 分类树作为第二层筛选，叠加在 filtered 之上 */
-const boardItems = computed(() => {
-  const sel = taxonomySelected.value;
-  const groups = Object.entries(sel).filter(([, v]) => v);
-  if (!groups.length) return filtered.value;
-  return filtered.value.filter((item) => groups.every(([g, k]) => matchTaxonomy(item, g, k)));
-});
+/** 筛选结果直接就是看板列表（分类树已并入抽屉，不再二次叠加） */
+const boardItems = computed(() => filtered.value);
 
 
 /** 批选：落到后端已有的 /save 接口，等价于批量收藏 */

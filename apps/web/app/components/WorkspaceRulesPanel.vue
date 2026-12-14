@@ -70,7 +70,7 @@
           <Input v-model.number="display.grid_columns" type="number" min="2" max="8" />
         </Label>
         <p class="self-end text-[11px] leading-relaxed text-muted-foreground">
-          默认 6 列。调大更紧凑、调小每张更大；改动只影响当前这套工具台。
+          默认 4 列。调大更紧凑、调小每张更大；改动只影响当前这套工具台。
         </p>
       </div>
     </Panel>
@@ -297,7 +297,7 @@ const writing = ref<any>({ default_goal: '理顺逻辑', length: 'keep', variant
 const cover = ref<any>({ ratios: ['3:4'], focus: 'title', style: '', title_count: 3 });
 const repurpose = ref<any>({ formats: ['wechat'], image_count: 3, theme: 'plum', article_type: '' });
 const review = ref<any>({ window_days: 7, metrics: [], auto_sync: false });
-const display = ref<any>({ grid_columns: 6 });
+const display = ref<any>({ grid_columns: 4 });
 const stages = ref<Record<string, boolean>>({});
 
 const keywordsText = ref('');

@@ -1,9 +1,21 @@
 import type { Ref } from 'vue';
+import { SOURCE_TAXONOMY, matchTaxonomy, taxonomyLabel } from '~/components/sources/sourceTaxonomy';
 
-/** 参考站 sources 页的平铺筛选状态；平台为多选，空数组代表「全部」。 */
+/**
+ * sources 页的平铺筛选状态。
+ * 「选题 / 内容来源 / 类型」三类从分类树迁入筛选抽屉，和平台、时间、排序共用同一份 state，
+ * 空数组代表「全部」。
+ */
 export interface SourcesFilterState {
   platforms: string[];
+  /** 选题：热门工具 / 小白AI入门 / … */
+  topics: string[];
+  /** 内容来源：博主内容 / 官方资讯 */
+  contents: string[];
+  /** 类型：具体作品 / 图文 / 热点线索 / 低粉爆款 / 上升热点 */
+  kinds: string[];
   keyword: string;
+  /** 兼容副驾旧参数（低粉/上升/热搜），不作为主 UI */
   angle: string;
   source: string;
   kind: string;
@@ -29,8 +41,19 @@ export const SOURCE_OPTIONS = ['全部', '已采榜单', '我的收藏'] as cons
 export const KIND_OPTIONS = ['全部', '视频', '图文'] as const;
 export const DAYS_OPTIONS = ['全部', '近 24 小时', '近 7 天', '近 30 天'] as const;
 
+/** 抽屉里的三组分类 chips（顺序即产品要求：选题 → 内容来源 → 类型） */
+export const FACET_GROUPS = SOURCE_TAXONOMY.map((g) => ({
+  key: g.key,
+  label: g.label,
+  allLabel: g.allLabel,
+  items: g.items.map((i) => ({ key: i.key, label: i.label, hint: i.hint })),
+}));
+
 export const createSourcesFilters = (): SourcesFilterState => ({
   platforms: [],
+  topics: [],
+  contents: [],
+  kinds: [],
   keyword: '',
   angle: '全部',
   source: '全部',
@@ -50,6 +73,9 @@ export interface SourcesFilterBridgeParams {
   days?: string;
   angle?: string;
   sort?: string;
+  topics?: string[] | string;
+  contents?: string[] | string;
+  kinds?: string[] | string;
 }
 
 type SourcesFilterBridge = (params: SourcesFilterBridgeParams) => void;
@@ -67,6 +93,16 @@ export function applySourcesFilterFromCopilot(params: SourcesFilterBridgeParams)
   sourcesFilterBridge(params);
   return true;
 }
+
+const asList = (v: unknown) =>
+  Array.isArray(v) ? v.map(String) : typeof v === 'string' ? v.split(/[,，\s]+/).filter(Boolean) : [];
+const pickFacet = (groupKey: 'topic' | 'source' | 'kind', values: unknown) => {
+  const group = SOURCE_TAXONOMY.find((g) => g.key === groupKey);
+  if (!group) return [];
+  return asList(values)
+    .map((v) => group.items.find((i) => i.key === v || i.label === v)?.key ?? '')
+    .filter(Boolean);
+};
 
 /**
  * 把 Copilot 的结构化参数归一化为 SourcesFilterState。
@@ -95,6 +131,13 @@ export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): 
   ));
   if (platforms.length) patch.platforms = platforms;
 
+  const topics = pickFacet('topic', params.topics);
+  if (topics.length) patch.topics = topics;
+  const contents = pickFacet('source', params.contents);
+  if (contents.length) patch.contents = contents;
+  const kinds = pickFacet('kind', params.kinds);
+  if (kinds.length) patch.kinds = kinds;
+
   if (typeof params.keyword === 'string') patch.keyword = params.keyword.trim();
 
   if (typeof params.days === 'string') {
@@ -106,12 +149,11 @@ export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): 
     else if (/全部|所有/.test(d)) patch.days = '全部';
   }
 
+  // 旧参数 angle：低粉/上升/热搜 直接落到「类型」分类，抽屉里能看到同一条 chip
   if (typeof params.angle === 'string') {
     const a = params.angle.trim();
-    if ((ANGLE_OPTIONS as readonly string[]).includes(a)) patch.angle = a;
-    else if (/低粉|爆款/.test(a)) patch.angle = '低粉爆款';
-    else if (/上升|涨/.test(a)) patch.angle = '上升热点';
-    else if (/热搜|今日/.test(a)) patch.angle = '今日热搜';
+    const mapped = pickFacet('kind', [a]);
+    if (mapped.length) patch.kinds = Array.from(new Set([...(patch.kinds ?? []), ...mapped]));
     else if (/全部|所有/.test(a)) patch.angle = '全部';
   }
 
@@ -126,8 +168,17 @@ export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): 
   return patch;
 }
 
+/** 一条可单独移除的已选条件 */
+export interface SourcesChip {
+  id: string;
+  label: string;
+  group: 'platforms' | 'topics' | 'contents' | 'kinds' | 'days' | 'keyword' | 'angle' | 'source' | 'kind';
+  value?: string;
+}
+
 /**
- * 参考站 sources 页的平铺筛选状态；平台为多选，空数组代表「全部」。 */
+ * sources 页的平铺筛选状态；平台为多选，空数组代表「全部」。
+ */
 export function useSourcesFilter(items: Ref<any[]>) {
   const filters = ref<SourcesFilterState>(createSourcesFilters());
 
@@ -139,6 +190,9 @@ export function useSourcesFilter(items: Ref<any[]>) {
       ? items.value.filter((i) => i.saved).length
       : items.value.filter((i) => i.platform === key).length;
 
+  const countByTaxonomy = (groupKey: 'topic' | 'source' | 'kind', itemKey: string) =>
+    items.value.filter((i) => matchTaxonomy(i, groupKey, itemKey)).length;
+
   const filtered = computed(() => {
     const f = filters.value;
     let list = [...items.value];
@@ -146,6 +200,11 @@ export function useSourcesFilter(items: Ref<any[]>) {
     if (f.platforms.length) {
       list = list.filter((i) => f.platforms.some((p) => (p === 'saved' ? !!i.saved : i.platform === p)));
     }
+
+    // 三组分类：组内 OR、组间 AND
+    if (f.topics.length) list = list.filter((i) => f.topics.some((k) => matchTaxonomy(i, 'topic', k)));
+    if (f.contents.length) list = list.filter((i) => f.contents.some((k) => matchTaxonomy(i, 'source', k)));
+    if (f.kinds.length) list = list.filter((i) => f.kinds.some((k) => matchTaxonomy(i, 'kind', k)));
 
     if (f.angle === '低粉爆款') list = list.filter((i) => i.low_fans || (i.fans < 10000 && i.likes >= 1000 && i.likes >= i.fans));
     else if (f.angle === '上升热点') list = list.filter((i) => i.kind === 'hot' || Number(i.growth) > 0);
@@ -176,20 +235,51 @@ export function useSourcesFilter(items: Ref<any[]>) {
     return list;
   });
 
-  const activeFilters = computed(() => {
+  /** 已选条件：每一项都能单项移除，避免只能「清除全部」 */
+  const activeChips = computed<SourcesChip[]>(() => {
     const f = filters.value;
-    const out: string[] = f.platforms.map(platformLabel);
-    if (f.angle !== '全部') out.push(f.angle);
-    if (f.source !== '全部') out.push(f.source);
-    if (f.kind !== '全部') out.push(f.kind);
-    if (f.days !== '全部') out.push(f.days);
-    if (f.keyword.trim()) out.push(`“${f.keyword.trim()}”`);
+    const out: SourcesChip[] = [];
+    for (const p of f.platforms) {
+      if (p === 'saved') out.push({ id: `platform:saved`, label: '我的收藏', group: 'platforms', value: p });
+      else out.push({ id: `platform:${p}`, label: platformLabel(p), group: 'platforms', value: p });
+    }
+    for (const k of f.topics) out.push({ id: `topic:${k}`, label: taxonomyLabel('topic', k), group: 'topics', value: k });
+    for (const k of f.contents) out.push({ id: `content:${k}`, label: taxonomyLabel('source', k), group: 'contents', value: k });
+    for (const k of f.kinds) out.push({ id: `kind:${k}`, label: taxonomyLabel('kind', k), group: 'kinds', value: k });
+    if (f.angle !== '全部') out.push({ id: `angle:${f.angle}`, label: f.angle, group: 'angle', value: f.angle });
+    if (f.source !== '全部') out.push({ id: `source:${f.source}`, label: f.source, group: 'source', value: f.source });
+    if (f.kind !== '全部') out.push({ id: `type:${f.kind}`, label: f.kind, group: 'kind', value: f.kind });
+    if (f.days !== '全部') out.push({ id: `days:${f.days}`, label: f.days, group: 'days', value: f.days });
+    const q = f.keyword.trim();
+    if (q) out.push({ id: `keyword`, label: `“${q}”`, group: 'keyword', value: q });
     return out;
   });
 
+  const activeFilters = computed(() => activeChips.value.map((c) => c.label));
   const activeCount = computed(() => activeFilters.value.length);
+
+  const removeChip = (chip: SourcesChip) => {
+    const f = filters.value;
+    if (chip.group === 'keyword') f.keyword = '';
+    else if (chip.group === 'days') f.days = '全部';
+    else if (chip.group === 'angle') f.angle = '全部';
+    else if (chip.group === 'source') f.source = '全部';
+    else if (chip.group === 'kind') f.kind = '全部';
+    else if (chip.value) f[chip.group] = (f[chip.group] as string[]).filter((v) => v !== chip.value);
+  };
 
   const reset = () => { filters.value = createSourcesFilters(); };
 
-  return { filters, filtered, activeFilters, activeCount, platformLabel, countByPlatform, reset };
+  return {
+    filters,
+    filtered,
+    activeFilters,
+    activeChips,
+    activeCount,
+    platformLabel,
+    countByPlatform,
+    countByTaxonomy,
+    removeChip,
+    reset,
+  };
 }

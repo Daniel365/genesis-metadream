@@ -53,8 +53,12 @@ export interface DisplayRules {
   grid_columns: number;
 }
 
-/** 列表卡片桌面端默认每行数量 */
-export const DEFAULT_GRID_COLUMNS = 6;
+/**
+ * 列表卡片桌面端默认每行数量。
+ * 取 4 而不是 6：3:4 封面卡在 1600px 视口下约 300px 宽，6 列只有 199px，
+ * 标题挤两行、指标行换行，整片读起来像表格。
+ */
+export const DEFAULT_GRID_COLUMNS = 4;
 
 export interface WorkspaceTemplate {
   key: string;

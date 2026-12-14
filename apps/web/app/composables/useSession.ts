@@ -149,8 +149,10 @@ export const gridColsClass = () => {
   const cache = useWorkspaceSettings();
   const workspace = useWorkspace();
   const s = cache.value[workspace.value?.id];
-  const cols = Number(s?.display?.grid_columns ?? 6);
-  return GRID_COLS[cols] ?? GRID_COLS[6];
+  // 默认 4 列：3:4 封面卡在 1600px 视口下约 300px 宽，
+  // 旧默认 6 列只有 199px，标题挤成两行、指标行换行，整片像表格。
+  const cols = Number(s?.display?.grid_columns ?? 4);
+  return GRID_COLS[cols] ?? GRID_COLS[4];
 };
 
 /** 阶段是否在当前工作台启用 */

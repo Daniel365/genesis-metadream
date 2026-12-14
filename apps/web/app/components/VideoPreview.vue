@@ -1,6 +1,7 @@
 <template>
   <Teleport to="body">
-    <div v-if="open && current" class="fixed inset-0 z-[100] flex flex-col bg-[#0b0b0d] text-white" role="dialog" aria-modal="true" data-video-preview @click.self="close">
+    <!-- 全屏预览必须盖住 sticky 顶栏（z-115）与命令面板（z-100），否则 header 被顶栏压住 -->
+    <div v-if="open && current" class="fixed inset-0 z-[130] flex flex-col bg-[#0b0b0d] text-white" role="dialog" aria-modal="true" data-video-preview @click.self="close">
       <header class="flex h-12 shrink-0 items-center justify-between border-b border-white/10 px-4">
         <div class="flex items-center gap-3 text-[13px]">
           <strong class="font-semibold">视频预览</strong>
@@ -15,7 +16,15 @@
 
       <div class="grid min-h-0 flex-1 gap-0 lg:grid-cols-[minmax(0,1fr)_360px]">
         <div class="relative flex min-h-0 items-center justify-center overflow-hidden bg-black p-2 sm:p-4">
-          <div class="relative h-full max-h-full overflow-hidden rounded-lg bg-neutral-900 shadow-2xl" style="aspect-ratio:9/16;max-width:min(100%,calc((100vh-64px)*9/16))">
+          <!--
+            视频框按实际宽高比自适应：抖音竖屏 9:16 占满高度，
+            横屏教程/口播则铺满宽度 —— 固定 9:16 会让横屏视频上下留大片黑边。
+            未知比例时先按 9:16 占位，metadata 到达后切换。
+          -->
+          <div
+            class="relative max-h-full overflow-hidden rounded-lg bg-neutral-900 shadow-2xl"
+            :style="frameStyle"
+          >
             <video
               v-if="videoSrc"
               :key="`${current.id}-${videoKey}`"
@@ -26,12 +35,18 @@
               playsinline
               loop
               :src="videoSrc"
-              :poster="detail?.cover_url || current.cover_url || ''"
+              :poster="posterSrc"
               @error="onVideoError"
               @loadeddata="videoFailed = false"
+              @loadedmetadata="onLoadedMetadata"
             />
-            <div v-if="videoFailed || !videoSrc" class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/85 p-5 text-center">
-              <img v-if="detail?.cover_url || current.cover_url" :src="detail?.cover_url || current.cover_url" alt="封面" class="absolute inset-0 h-full w-full object-cover opacity-60" />
+            <!-- 纯素材（无原视频）：只展示封面，不报播放错误 -->
+            <div v-if="isStillOnly" class="absolute inset-0">
+              <img v-if="posterSrc" :src="posterSrc" alt="封面" class="h-full w-full object-cover" referrerpolicy="no-referrer" />
+              <div v-else class="grid h-full w-full place-items-center bg-neutral-900 text-[12px] text-white/50">暂无封面</div>
+            </div>
+            <div v-else-if="videoFailed || !videoSrc" class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/85 p-5 text-center">
+              <img v-if="posterSrc" :src="posterSrc" alt="封面" class="absolute inset-0 h-full w-full object-cover opacity-60" />
               <div class="relative z-10 grid gap-2">
                 <p class="text-[13px] font-medium">视频暂时无法播放</p>
                 <p class="text-[11px] text-white/60">在线播放源连接失败，可重试或打开原视频查看。</p>
@@ -56,6 +71,16 @@
               </div>
             </div>
             <h2 class="mt-3 text-[14px] font-semibold leading-snug">{{ detail.title || detail.desc }}</h2>
+            <!-- 纯素材：没有互动数据可展示，只留标题、入库时间与原始链接 -->
+            <template v-if="isStillOnly">
+              <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-white/60">
+                <span>{{ sourceLabelOf(detail.source) }}</span>
+                <span v-if="detail.createdAt">入库 {{ String(detail.createdAt).slice(0, 10) }}</span>
+              </div>
+              <p class="mt-3 text-[11.5px] leading-relaxed text-white/45">这条素材只记录了封面与链接；在线播放源已过期或未接入，原站有完整内容。</p>
+              <a v-if="detail.url" :href="detail.url" target="_blank" rel="noopener" class="mt-4 inline-flex items-center gap-1 text-[12px] text-white/70 hover:text-white"><ExternalLink class="h-3.5 w-3.5" />在原站打开</a>
+            </template>
+            <template v-else>
             <div class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-white/60">
               <span>播放 {{ fmt(detail.stats?.plays) }}</span><span>点赞 {{ fmt(detail.stats?.likes) }}</span><span>评论 {{ fmt(detail.stats?.comments) }}</span><span>分享 {{ fmt(detail.stats?.shares) }}</span><span>收藏 {{ fmt(detail.stats?.collects) }}</span>
               <span v-if="detail.duration">时长 {{ Math.round(detail.duration) }}s</span>
@@ -63,7 +88,7 @@
             <div v-if="detail.hashtags?.length" class="mt-2 flex flex-wrap gap-1.5">
               <span v-for="tag in detail.hashtags" :key="tag" class="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/70">{{ tag }}</span>
             </div>
-            <div class="mt-4 flex gap-2">
+            <div v-if="!detail.synthetic" class="mt-4 flex gap-2">
               <button type="button" class="rounded-lg border border-white/15 px-3 py-1.5 text-[12px] hover:bg-white/10" @click="gen('summary')">{{ detail.summary ? '刷新摘要' : '生成摘要' }}</button>
               <button type="button" class="rounded-lg border border-white/15 px-3 py-1.5 text-[12px] hover:bg-white/10" @click="gen('breakdown')">{{ detail.breakdown ? '刷新拆解' : '结构拆解' }}</button>
             </div>
@@ -80,6 +105,7 @@
               </ul>
             </section>
             <a :href="detail.url || `https://www.douyin.com/video/${detail.aweme_id || ''}`" target="_blank" rel="noopener" class="mt-5 inline-flex items-center gap-1 text-[12px] text-white/60 hover:text-white"><ExternalLink class="h-3.5 w-3.5" />在原站打开</a>
+            </template>
           </template>
           <p v-else class="text-[12px] text-white/50">没有可预览的视频。</p>
         </aside>
@@ -111,7 +137,35 @@ const current = computed(() => props.items[props.index] ?? null);
  */
 const videoSrc = computed(() => detail.value?.stream_url || current.value?.stream_url || detail.value?.video_url || current.value?.video_url || '');
 const isStreamSource = computed(() => /\/video-intel\/stream\//.test(videoSrc.value));
-const canResolveSource = (item: any) => /\/video-intel\/cover\/\d+/.test(String(item?.cover_url ?? ''));
+
+/**
+ * 视频框比例：按 metadata 的真实宽高比渲染，未知时用 9:16 占位。
+ * 竖屏抖音视频天生 9:16，横屏教程视频会因此铺满可用宽度，不再上下压黑边。
+ */
+const videoRatio = ref(9 / 16);
+const frameStyle = computed(() => {
+  const ratio = videoRatio.value;
+  // 竖屏：限高为主，宽度由比例反推；横屏：限宽为主，高度由比例反推。
+  return ratio >= 1
+    ? { aspectRatio: String(ratio), width: '100%', maxWidth: `calc((100vh - 96px) * ${ratio})` }
+    : { aspectRatio: String(ratio), height: '100%', maxHeight: 'calc(100vh - 96px)' };
+});
+const onLoadedMetadata = (e: Event) => {
+  const el = e.target as HTMLVideoElement;
+  const w = el?.videoWidth ?? 0;
+  const h = el?.videoHeight ?? 0;
+  if (w > 0 && h > 0) videoRatio.value = Math.max(0.4, Math.min(2.6, w / h));
+};
+// 切到下一条时回到竖屏占位，等新视频 metadata 到达再纠正比例
+watch(() => props.index, () => { videoRatio.value = 9 / 16; });
+const posterSrc = computed(() => detail.value?.preview_url || current.value?.cover || detail.value?.cover_url || current.value?.cover_url || '');
+/**
+ * 真视频入口：本地代理封面、稳定上游 id、aweme_id 或后端标记 video_ready，
+ * 都说明这条素材能反查到视频；否则只按纯素材展示，不发无意义的预览请求。
+ */
+const canResolveSource = (item: any) => item?.__preview_kind === 'source';
+/** 纯素材（素材库里的演示条目）：没有原视频可播，只展示封面 */
+const isStillOnly = computed(() => current.value?.__preview_kind === 'library');
 const normaliseItem = (item: any) => ({
   ...item,
   stats: item?.stats ?? { likes: item?.likes, comments: item?.comments, plays: item?.plays, shares: item?.shares, collects: item?.collects },
@@ -122,31 +176,39 @@ const normaliseItem = (item: any) => ({
   comments_source: 'unavailable',
 });
 const fmt = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0);
+const SOURCE_LABELS: Record<string, string> = { douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号', bilibili: 'B站', youtube: 'YouTube', x: 'X', other: '其他' };
+const sourceLabelOf = (v?: string) => SOURCE_LABELS[String(v ?? 'other')] ?? String(v ?? '其他');
 const commentSourceLabel = computed(() => ({ upstream: '来自上游', apify: '来自热评抓取', upstream_empty: '上游暂无评论', unavailable: '评论暂不可用' }[detail.value?.comments_source] ?? '评论'));
 const commentNote = computed(() => detail.value?.comments_source === 'unavailable' || detail.value?.comments_source === 'upstream_empty' ? (detail.value?.comments_note ?? '评论区暂不可用') : '');
 
 const close = () => emit('update:open', false);
-let autoRetried = false;
+// 上游直链过期时会回「后台刷新中，请数秒后重试」(502)，刷新需要几秒。
+// 递增重试 3 次（2s/4s/7s）覆盖这个窗口；token 真失效时自然落到降级 UI。
+const STREAM_RETRY_DELAYS = [2000, 4000, 7000];
+let retryCount = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+const resetRetries = () => {
+  retryCount = 0;
+  retryTimer && clearTimeout(retryTimer);
+  retryTimer = null;
+};
 const onVideoError = () => {
   videoEl.value?.pause();
-  // 流代理首次遇到过期签名时，上游会返回「后台刷新中，请数秒后重试」(502)。
-  // 自动延迟重试一次，用户无感；再失败才落到降级 UI。
-  if (isStreamSource.value && !autoRetried) {
-    autoRetried = true;
+  if (isStreamSource.value && retryCount < STREAM_RETRY_DELAYS.length) {
+    const delay = STREAM_RETRY_DELAYS[retryCount++];
     retryTimer && clearTimeout(retryTimer);
     retryTimer = setTimeout(() => {
       retryTimer = null;
       videoFailed.value = false;
       videoKey.value++;
-    }, 2500);
+    }, delay);
     return;
   }
   videoFailed.value = true;
 };
 /** 手动重试播放：重建 <video>，重置自动重试额度 */
 const retryStream = () => {
-  autoRetried = false;
+  resetRetries();
   videoFailed.value = false;
   videoKey.value++;
 };
@@ -161,14 +223,14 @@ const loadDetail = async () => {
   detail.value = null;
   detailError.value = '';
   videoFailed.value = false;
-  autoRetried = false;
-  retryTimer && clearTimeout(retryTimer);
-  retryTimer = null;
+  resetRetries();
   videoKey.value++;
   videoEl.value?.pause();
   if (!item) return;
   // 先展示 feed 已有信息，避免详情请求期间空白；再拉全量字段与评论
   detail.value = normaliseItem(item);
+  // 素材库 item 只用现有字段展示大封面，不发无意义的视频情报预览请求
+  if (item?.__preview_kind === 'library') return;
   if (!item.id || !props.workspaceId) return;
   loading.value = true;
   try {

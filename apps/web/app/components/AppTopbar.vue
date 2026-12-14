@@ -164,24 +164,66 @@ const onVoiceConfirm = async () => {
 
 /** 按住说话：按下唤醒、松手发送；pointer 与 mouse 事件做一次性去重 */
 let voicePointerHeld = false;
+/** 按下时刻：用于区分「按住说话」与「轻点录音」 */
+let voicePressedAt = 0;
+/** 轻点手势会同时触发 click：标记跳过同一次手势的 click */
+let suppressNextVoiceClick = false;
+/** 轻点阈值：小于它视为点按（tap-to-record），大于等于视为按住说话 */
+const TAP_THRESHOLD_MS = 280;
 const onVoicePress = () => {
   if (voicePointerHeld) return;
   voicePointerHeld = true;
+  voicePressedAt = Date.now();
   // 无语音 API 时立即走键盘降级：不让按钮先抢走副驾输入框焦点导致面板收起
   if (!voice.supported()) {
     voicePointerHeld = false;
     void voice.toggle('button');
     return;
   }
+  // 已经在轻点录音中：这一下是「停止」，不要重新唤醒（否则会把自己切回按住说话）
+  const phase = voice.phase.value;
+  if ((phase === 'listening' || phase === 'transcribing') && !voice.pushToTalk.value) return;
   void voice.pressToTalk('push-to-talk');
 };
 const onVoiceRelease = () => {
   if (!voicePointerHeld) return;
   voicePointerHeld = false;
+  const held = Date.now() - voicePressedAt;
+  if (held < TAP_THRESHOLD_MS) {
+    // 轻点：后续 click 事件由这次手势产生，跳过，避免刚开始就被当成「停止」
+    suppressNextVoiceClick = true;
+    const p = voice.phase.value;
+    if ((p === 'listening' || p === 'transcribing') && !voice.pushToTalk.value) {
+      // 第二次轻点 = 停止并回填文字（不自动发送）
+      void voice.finishTap();
+    } else {
+      // 第一次轻点 = 切成持续监听，松手不停止
+      voice.setTapMode();
+    }
+    return;
+  }
   void voice.releaseToTalk();
 };
 const onVoiceClick = () => {
-  // PTT 走 pointerdown/up；无 API 的降级已由 onVoicePress 同步处理
+  // PTT 走 pointerdown/up；无 API 的降级已由 onVoicePress 同步处理。
+  // 轻点手势产生的 click 已在 onVoiceRelease 处理过，这里跳过以免刚唤醒就停止。
+  if (suppressNextVoiceClick) {
+    suppressNextVoiceClick = false;
+    return;
+  }
+  const p = voice.phase.value;
+  if (p === 'idle') {
+    // 纯 click 入口（键盘回车 / 无障碍激活 / 脚本点击）：直接进轻点录音
+    if (!voice.supported()) {
+      void voice.toggle('button');
+      return;
+    }
+    void voice.pressToTalk('push-to-talk').then(() => voice.setTapMode());
+    return;
+  }
+  if ((p === 'listening' || p === 'transcribing') && !voice.pushToTalk.value) {
+    void voice.finishTap();
+  }
 };
 
 /** 语音按钮的外部点击排除由 CopilotDock 自行判断；此处不再 stopPropagation，

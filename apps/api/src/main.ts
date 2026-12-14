@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+// 本机 homebrew node 内置 CA 不信任 ai.shunchi.vip 的 Let's Encrypt YE1 中间证书，
+// 显式挂系统证书链，否则服务端 fetch 上游封面/流会 UNABLE_TO_GET_ISSUER_CERT_LOCALLY。
+process.env.NODE_EXTRA_CA_CERTS ||= '/etc/ssl/cert.pem';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import cookieParser from 'cookie-parser';

@@ -54,11 +54,20 @@ export const SOURCE_TAXONOMY: SourceTaxonomyGroup[] = [
     label: '类型',
     allLabel: '全部类型',
     items: [
-      { key: '具体作品', label: '具体作品', test: (item: any) => item?.kind !== 'image' },
+      { key: '具体作品', label: '具体作品', test: (item: any) => item?.kind !== 'image' && item?.kind !== 'hot' },
+      { key: '图文', label: '图文', test: (item: any) => item?.kind === 'image' },
+      { key: '热点', label: '热点线索', test: (item: any) => item?.kind === 'hot' },
       { key: '低粉爆款', label: '低粉爆款', test: (item: any) => isLowFans(item) },
+      { key: '上升热点', label: '上升热点', test: (item: any) => item?.kind === 'hot' || Number(item?.growth) > 0 },
     ],
   },
 ];
+
+/** 分类 key → 展示文案（抽屉、已选 chips 共用） */
+export function taxonomyLabel(groupKey: string, itemKey: string) {
+  const group = SOURCE_TAXONOMY.find((g) => g.key === groupKey);
+  return group?.items.find((i) => i.key === itemKey)?.label ?? itemKey;
+}
 
 export function isLowFans(item: any) {
   if (item?.low_fans) return true;

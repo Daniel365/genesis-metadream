@@ -3,9 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "tsc -p tsconfig.json && node dist/main.js",
+    "dev": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem tsc -p tsconfig.json && NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem node dist/main.js",
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/main.js"
+    "start": "NODE_EXTRA_CA_CERTS=/etc/ssl/cert.pem node dist/main.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

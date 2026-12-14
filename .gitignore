@@ -13,6 +13,7 @@ dist/
 # 运行时数据（SQLite 库、种子数据按需提交，这里排除 db 二进制）
 apps/api/data/*.db
 apps/api/data/*.db-*
+apps/api/data/covers/
 apps/api/data/production/
 *.db
 *.db-shm
@@ -22,6 +23,10 @@ apps/api/data/production/
 .env
 .env.*
 !.env.example
+
+# 临时验收探针（下划线前缀，过程产物，非正式 e2e）
+e2e/_*.js
+e2e/_*.mjs
 
 # 系统/编辑器
 .DS_Store
