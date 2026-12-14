@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Inject, Optional, OnModuleInit } from '@nestjs/common';
 import { AgentAction, AgentActionType, AgentPlan, ClarifyOption, IntentLabel, ModelToolCall, PlanSourceLabel, StepEvent } from './schema';
 import { getTool, parseToolArguments, ToolValidationError } from './tools.registry';
+import { PersistedPlanState, SagaStore } from './saga.store';
 
 export interface StepResult {
   tool_call_id: string;
@@ -47,8 +48,22 @@ const MAX_STEPS_DEFAULT = 8;
  * plan 存内存 Map（P2 再持久化）。
  */
 @Injectable()
-export class SagaCoordinator {
+export class SagaCoordinator implements OnModuleInit {
   private readonly plans = new Map<string, PlanState>();
+
+  constructor(@Optional() @Inject('SAGA_STORE') private readonly store?: SagaStore) {}
+
+  /** 启动时从持久化后端恢复未完成的 plan（重启后前端带 planId 续跑不丢状态）。 */
+  onModuleInit(): void {
+    if (!this.store) return;
+    for (const [planId, persisted] of this.store.loadAll()) {
+      try {
+        this.plans.set(planId, this.fromPersisted(persisted));
+      } catch {
+        // 损坏记录已被 store 层跳过或在此忽略，不影响其他 plan
+      }
+    }
+  }
 
   create(planId: string, userId: string, maxSteps = MAX_STEPS_DEFAULT): AgentPlan {
     const plan: AgentPlan = {
@@ -67,6 +82,7 @@ export class SagaCoordinator {
       messages: [],
       maxSteps,
     });
+    this.persist(planId);
     return this.snapshot(planId);
   }
 
@@ -136,6 +152,7 @@ export class SagaCoordinator {
     }
 
     if (state.plan.status === 'planning') this.syncStatus(state);
+    this.persist(planId);
     return { plan: this.snapshot(planId), tool_calls: accepted, done: false };
   }
 
@@ -144,16 +161,19 @@ export class SagaCoordinator {
     const state = this.require(planId);
     if (labels.sourceLabel) state.plan.sourceLabel = labels.sourceLabel;
     if (labels.intent) state.plan.intent = labels.intent;
+    this.persist(planId);
   }
 
   /** 追加 assistant 的 tool_calls 到 JSON-only 对话上下文。 */
   appendAssistantToolCalls(planId: string, calls: ModelToolCall[]): void {
     const state = this.require(planId);
     if (calls?.length) state.messages.push({ role: 'assistant', content: JSON.stringify({ tool_calls: calls }) });
+    this.persist(planId);
   }
 
   appendUserMessage(planId: string, content: string): void {
     this.require(planId).messages.push({ role: 'user', content });
+    this.persist(planId);
   }
 
   /** JSON-only 对话上下文（不含 system）。 */
@@ -192,6 +212,12 @@ export class SagaCoordinator {
    * clarify → awaiting_clarify；confirmRequired → awaiting_confirm；失败 → 逆序补偿。
    */
   applyResult(planId: string, result: StepResult): DispatchOutcome {
+    const outcome = this.applyResultInner(planId, result);
+    this.persist(planId);
+    return outcome;
+  }
+
+  private applyResultInner(planId: string, result: StepResult): DispatchOutcome {
     const state = this.require(planId);
     const step = state.runtime.get(result.tool_call_id);
     if (!step) {
@@ -265,6 +291,7 @@ export class SagaCoordinator {
     const state = this.require(planId);
     const step = state.runtime.get(toolCallId);
     if (step) this.emit(state, toolCallId, step.action.type, 'running', `正在执行：${step.action.type}`);
+    this.persist(planId);
     return this.snapshot(planId);
   }
 
@@ -298,6 +325,7 @@ export class SagaCoordinator {
     if (state.plan.status === 'awaiting_clarify' || state.plan.status === 'awaiting_confirm') {
       state.plan.status = 'running';
     }
+    this.persist(planId);
     return this.snapshot(planId);
   }
 
@@ -307,6 +335,7 @@ export class SagaCoordinator {
     const step = state.runtime.get(toolCallId);
     if (!step || step.action.type !== 'clarify' || step.applied) return;
     step.action.params = { ...step.action.params, options };
+    this.persist(planId);
   }
 
   /**
@@ -401,6 +430,50 @@ export class SagaCoordinator {
     const state = this.plans.get(planId);
     if (!state) throw new Error(`plan not found: ${planId}`);
     return state;
+  }
+
+  /** 把内存 PlanState 序列化后落盘（有 store 才生效）。 */
+  private persist(planId: string): void {
+    if (!this.store) return;
+    const state = this.plans.get(planId);
+    if (!state) return;
+    const persisted: PersistedPlanState = {
+      plan: this.clonePlan(state.plan),
+      runtime: [...state.runtime.entries()].map(([id, r]) => [id, {
+        action: r.action,
+        applied: r.applied,
+        confirmed: r.confirmed,
+        result: r.result ? this.deepClone(r.result) : undefined,
+      }]),
+      order: [...state.order],
+      seen: [...state.seen],
+      messages: this.deepClone(state.messages),
+      maxSteps: state.maxSteps,
+    };
+    try {
+      this.store.save(planId, persisted);
+    } catch {
+      // 持久化失败不阻断主流程（降级为纯内存）
+    }
+  }
+
+  /** 从持久化快照重建内存 PlanState。 */
+  private fromPersisted(p: PersistedPlanState): PlanState {
+    return {
+      plan: this.deepClone(p.plan),
+      runtime: new Map(
+        (p.runtime ?? []).map(([id, r]) => [id, {
+          action: r.action,
+          applied: r.applied,
+          confirmed: r.confirmed,
+          result: r.result,
+        }]),
+      ),
+      order: [...(p.order ?? [])],
+      seen: new Set(p.seen ?? []),
+      messages: this.deepClone(p.messages ?? []),
+      maxSteps: p.maxSteps ?? MAX_STEPS_DEFAULT,
+    };
   }
 
   private argumentsString(call: ModelToolCall): string {

@@ -20,6 +20,8 @@ import { ProductionModule } from './production/production.module';
 import { LibraryModule } from './library/library.module';
 import { SkillModule } from './skills/skill.module';
 import { AgenticModule } from './agentic/agentic.module';
+import { TraceModule } from './trace';
+import { McpModule } from './mcp/mcp.module';
 
 @Module({
   imports: [
@@ -42,6 +44,8 @@ import { AgenticModule } from './agentic/agentic.module';
     LibraryModule,
     SkillModule,
     AgenticModule,
+    TraceModule,
+    McpModule,
   ],
   providers: [
     WorkspaceGuard,

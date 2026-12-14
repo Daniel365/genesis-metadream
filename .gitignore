@@ -19,6 +19,14 @@ apps/api/data/production/
 *.db-shm
 *.db-wal
 
+# Python（apps/agent）
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+apps/agent/data/*.sqlite3
+apps/agent/data/*.sqlite3-*
+
 # 环境变量
 .env
 .env.*

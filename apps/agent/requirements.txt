@@ -1,0 +1,12 @@
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+pydantic>=2.7,<3.0
+eval_type_backport>=0.2        # Python 3.9 支持 str | None 注解（Pydantic 模型必须）
+httpx>=0.27,<1.0
+python-dotenv>=1.0,<2.0
+sse-starlette>=2.0,<4.0
+# 可选：SAG2 中文分词质量提升（缺失时自动降级为 CJK 单字+ASCII）
+jieba>=0.42,<1.0
+# 可选：可观测（OTel + W3C traceparent 跨服务透传，调研文档推荐）
+opentelemetry-api>=1.25,<2.0
+opentelemetry-sdk>=1.25,<2.0

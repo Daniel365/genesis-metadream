@@ -23,6 +23,9 @@ loadEnv();
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
     logger: ['error', 'warn', 'log'],
+    // MCP JSON-RPC 入站需对原始 body 字节验签（签名覆盖 HTTP body 原文），
+    // 保留 rawBody；普通业务路由不受影响。
+    rawBody: true,
   });
   app.setGlobalPrefix('api');
   app.use(cookieParser());

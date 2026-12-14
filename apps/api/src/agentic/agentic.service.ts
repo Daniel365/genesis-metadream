@@ -4,6 +4,7 @@ import { AiService } from '../common/ai.service';
 import { AgentActionType, AgentPlan, ClarifyOption, IntentLabel, ModelToolCall, PlanSourceLabel } from './schema';
 import { openAITools, parseToolArguments, ToolValidationError, TOOL_NAMES } from './tools.registry';
 import { SagaCoordinator, StepResult } from './saga.coordinator';
+import { HarnessClient } from './harness.client';
 
 export interface AgentRunInput {
   message?: string;
@@ -13,6 +14,8 @@ export interface AgentRunInput {
   userId?: string;
   workspaceId?: string;
   planId?: string;
+  /** W3C traceparent（由 controller 从入站请求头注入，用于出站链路透传） */
+  traceparent?: string;
 }
 
 export interface AgentRunOutput {
@@ -82,6 +85,7 @@ export class AgenticService {
   constructor(
     private readonly ai: AiService,
     private readonly saga: SagaCoordinator,
+    private readonly harness: HarnessClient,
   ) {}
 
   async run(input: AgentRunInput): Promise<AgentRunOutput> {
@@ -98,6 +102,45 @@ export class AgenticService {
     const planId = plan.planId;
 
     this.saga.appendUserMessage(planId, this.buildPrompt(message, route, title, history));
+
+    // P1：优先委托 Python AI Agent 做无状态决策（tool calling + SAG2 检索）；
+    // 未启用或失败时优雅降级到本地 AiService 规划（P0 规则兜底仍在）。
+    const harness = await this.harness.decide({
+      planId,
+      userId,
+      view: { route, title, workspaceId: String(input.workspaceId ?? '') },
+      goal: message,
+      history,
+      traceparent: input.traceparent,
+    });
+    if (harness) {
+      const calls: ModelToolCall[] = (harness.toolCalls ?? []).map((step) => ({
+        id: step.tool_call_id || `call_${randomUUID()}`,
+        type: 'function' as const,
+        function: {
+          name: (step.name as AgentActionType) || 'notify',
+          arguments: JSON.stringify(step.arguments ?? {}),
+        },
+      }));
+      const dispatched = this.saga.dispatch(planId, calls);
+      const interaction = this.saga.pendingInteraction(planId);
+      const pendingNote = harness.pendingApprovalId
+        ? `（待用户确认 approvalId=${harness.pendingApprovalId}）`
+        : '';
+      return {
+        planId,
+        plan: dispatched.plan,
+        tool_calls: dispatched.tool_calls,
+        assistantText: harness.answer || '',
+        answer: calls.length ? undefined : (harness.answer || '计划执行完成'),
+        source: 'model',
+        planSource: 'model',
+        intent: dispatched.plan.intent ?? 'general',
+        steps: dispatched.plan.history,
+        interaction: this.interactionPayload(interaction),
+        error: harness.stopReason === 'llm_error' ? 'harness_llm_error' : (harness.stopReason === 'pending' ? pendingNote : undefined),
+      };
+    }
 
     let parsed = await this.askModel(planId, undefined, { ruleFallback: true });
     const source = parsed.source;
