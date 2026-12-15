@@ -56,8 +56,8 @@ export class CoverService {
   }
 
   start(workspaceId: string, body: any) {
-    const coverScene = SCENE_CONFIG.cover;
-    // 缺省不变：ratio 3:4（SCENE_CONFIG.cover.defaults.ratio）/ resolution auto / model seedream-5-5
+    // 有效场景 = 目录全集 ∩ 工作台 platform_config.scene 收窄；缺省取工作台默认值
+    const coverScene = this.workspaces.effectiveScene(workspaceId, 'cover');
     const defaultRatio = coverScene.defaults.ratio;
     const requestedRatios: string[] = Array.isArray(body?.ratios) && body.ratios.length
       ? body.ratios.map((r: any) => String(r))
@@ -86,7 +86,7 @@ export class CoverService {
       : String(body.model).trim();
     const modelKey = rawModel as ModelKey;
     const customModels = this.workspaces.getCustomModels(workspaceId);
-    const allowedModels = allowedModelsForScene('cover', customModels);
+    const allowedModels = coverScene.models;
     if (!allowedModels.includes(modelKey)) {
       throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
     }

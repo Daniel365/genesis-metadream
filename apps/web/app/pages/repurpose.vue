@@ -52,7 +52,12 @@
               </Label>
               <Label label="出图模型">
                 <Select :model-value="imageModel" @update:model-value="pickImageModel($event as ModelKey)">
-                  <option v-for="m in imageModelOptions" :key="m.key" :value="m.key">{{ m.label }}</option>
+                  <optgroup label="内置">
+                    <option v-for="m in imageModelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                  </optgroup>
+                  <optgroup v-if="imageModelOptions.some((x) => x.custom)" label="自定义">
+                    <option v-for="m in imageModelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                  </optgroup>
                 </Select>
               </Label>
             </div>
@@ -124,11 +129,14 @@ import {
   PLATFORMS,
   SCENE_CONFIG,
   configForScene,
+  effectiveScene,
+  resolveModelDef,
   normalizePlatform,
   normalizePlatformConfig,
   platformLabel,
   modelLabel,
   resolutionLabel,
+  type CustomModelDef,
   type ModelKey,
   type RatioKey,
   type ResolutionKey,
@@ -166,24 +174,56 @@ const themes = [
   { key: 'minimal_black_gold', label: '极简黑金', color: '#1b1824' },
 ];
 
-/** 图卡场景三件套：从 SCENE_CONFIG.image 派生，切模型时按 configForScene 收窄比例/清晰度 */
+/** 图卡场景三件套：工作台有效场景（platform_config.scene.image 收窄 + 旧 repurpose 规则作默认值），切模型时按 configForScene 收窄 */
 const imageScene = SCENE_CONFIG.image;
-const imageRatioOptions = imageScene.ratios.map((r) => ({ key: r, label: r, ratio: r }));
-const imageModelOptions = imageScene.models.map((m) => ({ key: m, label: modelLabel(m) }));
-const imageRatio = ref<RatioKey>(imageScene.defaults.ratio as RatioKey);
-const imageResolution = ref<ResolutionKey>(imageScene.defaults.resolution as ResolutionKey);
-const imageModel = ref<ModelKey>(imageScene.defaults.model as ModelKey);
+const customModels = ref<CustomModelDef[]>([]);
+const repurposeRules = computed(() => workspaceSettings.value?.repurpose ?? {});
+const imagePlatformConfig = computed(() => {
+  const base: any = workspaceSettings.value?.platform_config ?? { enabledPlatforms: [], scene: {} };
+  const rules = repurposeRules.value ?? {};
+  const sc: any = { ...(base.scene?.image ?? {}) };
+  sc.defaults = {
+    ratio: sc.defaults?.ratio ?? rules.ratios?.[0],
+    resolution: sc.defaults?.resolution ?? rules.resolution,
+    model: sc.defaults?.model ?? rules.model,
+  };
+  return { ...base, scene: { ...(base.scene ?? {}), image: sc } };
+});
+const imageEff = computed(() => effectiveScene('image', imagePlatformConfig.value, customModels.value));
+const imageRatioOptions = computed(() => imageEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
+const imageModelOptions = computed(() =>
+  imageEff.value.models.map((m) => {
+    const def = resolveModelDef(m, customModels.value);
+    return { key: m, label: def ? def.label : modelLabel(m), custom: def ? (def as any).builtin === false : false };
+  }),
+);
+const imageRatio = ref<RatioKey>(imageEff.value.defaults.ratio as RatioKey);
+const imageResolution = ref<ResolutionKey>(imageEff.value.defaults.resolution as ResolutionKey);
+const imageModel = ref<ModelKey>(imageEff.value.defaults.model as ModelKey);
+const imageTouched = ref(false);
 const imageResolutionOptions = computed(() => {
-  const keys = configForScene('image', imageModel.value).resolutions.image ?? [];
+  const narrowed = configForScene('image', imageModel.value, customModels.value).resolutions.image ?? [];
+  const allowed = narrowed.filter((r) => (imageEff.value.resolutions.image ?? []).includes(r));
+  const keys = allowed.length ? allowed : (imageEff.value.resolutions.image ?? []);
   return keys.map((r) => ({ key: r, label: resolutionLabel(r, 'image') }));
 });
 const pickImageModel = (m: ModelKey) => {
+  imageTouched.value = true;
   imageModel.value = m;
-  const narrowed = configForScene('image', m);
-  if (narrowed.ratios.length && !(narrowed.ratios as readonly string[]).includes(imageRatio.value)) imageRatio.value = narrowed.ratios[0];
-  const res = narrowed.resolutions.image ?? [];
+  const narrowed = configForScene('image', m, customModels.value);
+  const allowedRatios = narrowed.ratios.filter((r) => imageEff.value.ratios.includes(r));
+  const ratios = allowedRatios.length ? allowedRatios : imageEff.value.ratios;
+  if (ratios.length && !(ratios as readonly string[]).includes(imageRatio.value)) imageRatio.value = ratios[0];
+  const allowedRes = (narrowed.resolutions.image ?? []).filter((r) => (imageEff.value.resolutions.image ?? []).includes(r));
+  const res = allowedRes.length ? allowedRes : (imageEff.value.resolutions.image ?? []);
   if (res.length && !(res as readonly string[]).includes(imageResolution.value)) imageResolution.value = res[0];
 };
+watch(imageEff, (eff) => {
+  if (imageTouched.value) return;
+  if ((eff.ratios as readonly string[]).includes(eff.defaults.ratio)) imageRatio.value = eff.defaults.ratio;
+  if ((eff.resolutions.image ?? []).includes(eff.defaults.resolution)) imageResolution.value = eff.defaults.resolution;
+  if (eff.models.includes(eff.defaults.model)) imageModel.value = eff.defaults.model;
+}, { immediate: true });
 
 const format = ref('wechat');
 const articleType = ref('auto');
@@ -200,9 +240,13 @@ const quote = ref<any>(null);
 const busy = ref(false);
 
 const themeLabel = computed(() => themes.find((t) => t.key === theme.value)?.label ?? '书卷紫');
+/** 图卡数量来自工作台规则 image_count（未配回落 3） */
+const imageCount = computed(() => {
+  const n = Number(repurposeRules.value?.image_count ?? 3);
+  return Math.max(1, Math.min(12, Number.isFinite(n) ? n : 3));
+});
 
 /** 一稿多吃的默认产出 / 主题色来自工作台规则；用户手点后不再覆盖 */
-const repurposeRules = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? '']?.repurpose ?? {});
 const themeMap: Record<string, string> = { plum: 'book_purple', blue: 'classic_blue', green: 'fresh_green', amber: 'warm_magazine' };
 /** 存量规则别名归一统一走 catalog（xhs → xiaohongshu） */
 const normalizeFormat = (key: string) => normalizePlatform(key);
@@ -248,7 +292,17 @@ const loadRecords = async () => {
 
 const load = async () => {
   busy.value = true;
-  await Promise.all([loadContents(), loadRecords(), refreshQuote()]);
+  const ws = await ensureWorkspace();
+  const id = ws?.id;
+  const loadConfig = async () => {
+    if (!id) return;
+    try { await loadWorkspaceSettings(id); } catch { /* 规则加载失败时回落目录全集 */ }
+    try {
+      const list = await api.get<any>(`/workspaces/${id}/models`);
+      customModels.value = Array.isArray(list?.custom) ? list.custom : [];
+    } catch { /* 模型列表加载失败不阻塞 */ }
+  };
+  await Promise.all([loadContents(), loadRecords(), refreshQuote(), loadConfig()]);
   busy.value = false;
 };
 
@@ -279,8 +333,8 @@ const generate = async () => {
       content_id: pickedContent.value,
       article_type: articleType.value,
       requirements: requirements.value,
-      images: format.value === 'wechat' ? 3 : 0,
-      ...(format.value === 'xiaohongshu' ? { ratio: imageRatio.value, resolution: imageResolution.value, model: imageModel.value } : {}),
+      images: format.value === 'wechat' ? imageCount.value : 0,
+      ...(format.value === 'xiaohongshu' ? { cards: imageCount.value, ratio: imageRatio.value, resolution: imageResolution.value, model: imageModel.value } : {}),
     });
     await pollJob(id, res.job_id, {
       interval: 400,

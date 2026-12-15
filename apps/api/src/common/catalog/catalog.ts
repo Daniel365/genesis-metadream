@@ -1273,9 +1273,13 @@ export function allModelsForUsage(u: ModelUsage, custom: readonly CustomModelDef
 
 /** 某 scene 允许的模型 key 全集：SCENE_CONFIG[scene].models ∪ 匹配 usage 的自定义模型 */
 export function allowedModelsForScene(scene: SceneKey, custom: readonly CustomModelDef[] = []): string[] {
-  const sceneUsage: ModelUsage = scene === 'video' ? 'video' : 'image';
-  const customs = custom.filter((m) => m.usage === sceneUsage).map((m) => m.key);
-  return Array.from(new Set([...SCENE_CONFIG[scene].models, ...customs]));
+  // video 场景只收视频模型；cover 同时接受图片与视频模型；image 只收图片模型
+  const customs = scene === 'video'
+    ? custom.filter((m) => m.usage === 'video')
+    : scene === 'image'
+      ? custom.filter((m) => m.usage === 'image')
+      : custom;
+  return Array.from(new Set([...SCENE_CONFIG[scene].models, ...customs.map((m) => m.key)]));
 }
 
 /** 取模型定义：内置优先，其次 workspace 自定义 */
@@ -1388,10 +1392,70 @@ export interface WorkspacePlatformConfig {
   enabledPlatforms: PlatformKey[];
   /** 各场景开放配置（空 = 按 SCENE_CONFIG 全集；填了 = 在全集内收窄） */
   scene?: Partial<Record<SceneKey, {
+    /** 可选画幅（空/缺省 = 场景全集；填了 = 在全集内收窄） */
     ratios?: RatioKey[];
     resolutions?: Partial<Record<'video' | 'image', ResolutionKey[]>>;
     models?: ModelKey[];
+    /** 该场景的默认值（缺省 = SCENE_CONFIG[scene].defaults；不在可选范围内时回落范围首项） */
+    defaults?: { ratio?: RatioKey; resolution?: ResolutionKey; model?: ModelKey };
   }>>;
+}
+
+/** 场景 override 的归一形态（platform_config.scene[scene]） */
+export type SceneOverride = NonNullable<WorkspacePlatformConfig['scene']>[SceneKey];
+
+export interface EffectiveScene {
+  ratios: RatioKey[];
+  resolutions: { video?: ResolutionKey[]; image?: ResolutionKey[] };
+  models: string[];
+  defaults: { ratio: RatioKey; resolution: ResolutionKey; model: ModelKey };
+}
+
+/**
+ * 工作台有效场景配置：开放范围 = 场景全集 ∩ override 非空数组（空 = 全集）；
+ * 默认值 = override.defaults → SCENE_CONFIG 默认 → 范围首项。
+ * 后端校验与前端选项都用这一份，避免「面板存了、页面不读」。
+ */
+export function effectiveScene(
+  scene: SceneKey,
+  pc?: Partial<WorkspacePlatformConfig> | null,
+  customModels: readonly CustomModelDef[] = [],
+): EffectiveScene {
+  const base = SCENE_CONFIG[scene];
+  const ov: SceneOverride = (pc?.scene?.[scene] ?? {}) as SceneOverride;
+  const narrow = <T extends string>(full: readonly T[], sel?: readonly string[]): T[] => {
+    if (!Array.isArray(sel) || sel.length === 0) return [...full];
+    const kept = full.filter((x) => sel.includes(x));
+    return kept.length ? kept : [...full];
+  };
+  const ratios = narrow(base.ratios, ov.ratios);
+  const resolutions: { video?: ResolutionKey[]; image?: ResolutionKey[] } = {};
+  for (const media of ['video', 'image'] as const) {
+    const full = base.resolutions[media];
+    if (!full) continue;
+    resolutions[media] = narrow(full, ov.resolutions?.[media]);
+  }
+  const allModels = allowedModelsForScene(scene, customModels) as ModelKey[];
+  const models = narrow(allModels, ov.models);
+  const allRes = Array.from(new Set([
+    ...(resolutions.video ?? []),
+    ...(resolutions.image ?? []),
+  ])) as ResolutionKey[];
+  const pickDef = <T extends string>(preferred: T | undefined, fallback: T, pool: readonly T[]): T => {
+    if (preferred && pool.includes(preferred)) return preferred;
+    if (pool.includes(fallback)) return fallback;
+    return pool[0] ?? fallback;
+  };
+  return {
+    ratios,
+    resolutions,
+    models,
+    defaults: {
+      ratio: pickDef(ov.defaults?.ratio, base.defaults.ratio, ratios),
+      resolution: pickDef(ov.defaults?.resolution, base.defaults.resolution, allRes),
+      model: pickDef(ov.defaults?.model, base.defaults.model, models),
+    },
+  };
 }
 
 /** 兼容旧数据：enabledPlatforms 缺省时由 collect.platforms ∪ normalizePlatform(repurpose.formats) 派生 */

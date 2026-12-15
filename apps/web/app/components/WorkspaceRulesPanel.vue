@@ -76,7 +76,7 @@
     </Panel>
 
     <!-- 01 选题 -->
-    <Panel title="01 选题 · 采集规则" description="决定选题雷达抓什么、按什么门槛筛低粉爆款。">
+    <Panel v-if="isOn('sources')" title="01 选题 · 采集规则" description="决定选题雷达抓什么、按什么门槛筛低粉爆款。">
       <div class="grid gap-3">
         <div class="grid gap-2">
           <span class="text-[12px] font-medium text-muted-foreground">采集平台</span>
@@ -116,7 +116,7 @@
     </Panel>
 
     <!-- 02 成稿 -->
-    <Panel title="02 成稿 · 写作规则" description="写稿时默认按这套偏好走，改这里比每次手填省事。">
+    <Panel v-if="isOn('writing')" title="02 成稿 · 写作规则" description="写稿时默认按这套偏好走，改这里比每次手填省事。">
       <div class="grid gap-3">
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Label label="默认目标">
@@ -148,10 +148,13 @@
     </Panel>
 
     <!-- 03 成片 -->
-    <Panel v-if="isOn('production')" title="03 成片 · 剪辑规则" description="成片默认画幅、清晰度与模型；不勾表示开放该场景全部可选值。">
-      <div class="grid gap-3">
+    <Panel v-if="isOn('production')" title="03 成片 · 剪辑规则" description="先圈定这个环节开放哪些画幅/清晰度/模型，再定默认值；不勾 = 该场景全部开放。">
+      <template #actions>
+        <NuxtLink to="/settings?tab=services" class="text-[11.5px] text-primary hover:underline">管理生成模型</NuxtLink>
+      </template>
+      <div class="grid gap-4">
         <div class="grid gap-2">
-          <span class="text-[12px] font-medium text-muted-foreground">默认画幅</span>
+          <span class="text-[12px] font-medium text-muted-foreground">可选画幅（不勾 = 全部开放）</span>
           <div class="flex flex-wrap gap-1.5">
             <button
               v-for="r in videoRatioOptions"
@@ -162,21 +165,48 @@
             ><RatioGlyph :ratio="r" :size="12" class="mr-1.5" />{{ r }}</button>
           </div>
         </div>
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">可选清晰度（不勾 = 全部开放）</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="o in videoResolutionOptions"
+              :key="o.key"
+              type="button"
+              :class="cn('rounded-full border px-2.5 py-1 text-[11.5px] transition-colors', platformConfig.scene.video?.resolutions?.video?.includes(o.key) ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground')"
+              @click="toggleSceneResolution('video', 'video', o.key)"
+            >{{ o.label }}</button>
+          </div>
+        </div>
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">可选模型（不勾 = 全部开放）</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="o in videoModelOptions"
+              :key="o.key"
+              type="button"
+              :class="cn('rounded-full border px-2.5 py-1 text-[11.5px] transition-colors', platformConfig.scene.video?.models?.includes(o.key) ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground')"
+              @click="toggleSceneValue('video', 'models', o.key)"
+            >{{ o.label }}</button>
+          </div>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <Label label="默认画幅">
+            <Select :model-value="videoEff.defaults.ratio" @update:model-value="setSceneDefault('video', 'ratio', $event as string)">
+              <option v-for="r in videoEff.ratios" :key="r" :value="r">{{ r }}</option>
+            </Select>
+          </Label>
           <Label label="默认清晰度">
-            <Select :model-value="platformConfig.scene.video?.resolutions?.video?.[0] ?? ''" @update:model-value="setSceneResolution('video', 'video', $event as string)">
-              <option value="">开放全部</option>
-              <option v-for="o in videoResolutionOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+            <Select :model-value="videoEff.defaults.resolution" @update:model-value="setSceneDefault('video', 'resolution', $event as string)">
+              <option v-for="o in videoResolutionOptions.filter((x) => videoEff.resolutions.video?.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
             </Select>
           </Label>
           <Label label="默认模型">
-            <Select :model-value="platformConfig.scene.video?.models?.[0] ?? ''" @update:model-value="setSceneModel('video', $event as string)">
-              <option value="">开放全部</option>
+            <Select :model-value="videoEff.defaults.model" @update:model-value="setSceneDefault('video', 'model', $event as string)">
               <optgroup label="内置">
-                <option v-for="o in videoModelOptions.filter((x) => !x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+                <option v-for="o in videoModelOptions.filter((x) => !x.custom && videoEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
               </optgroup>
-              <optgroup v-if="videoModelOptions.some((x) => x.custom)" label="自定义">
-                <option v-for="o in videoModelOptions.filter((x) => x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <optgroup v-if="videoModelOptions.some((x) => x.custom && videoEff.models.includes(x.key))" label="自定义">
+                <option v-for="o in videoModelOptions.filter((x) => x.custom && videoEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
               </optgroup>
             </Select>
           </Label>
@@ -185,10 +215,10 @@
     </Panel>
 
     <!-- 04 封面 -->
-    <Panel title="04 视频封面 · 出图规则" description="决定默认画幅、主体和标题数量。">
-      <div class="grid gap-3">
+    <Panel v-if="isOn('cover')" title="04 视频封面 · 出图规则" description="先圈定开放画幅与模型，再定默认画幅、主体和标题数量。">
+      <div class="grid gap-4">
         <div class="grid gap-2">
-          <span class="text-[12px] font-medium text-muted-foreground">画幅</span>
+          <span class="text-[12px] font-medium text-muted-foreground">可选画幅（不勾 = 全部开放）</span>
           <div class="flex flex-wrap gap-1.5">
             <button
               v-for="r in ratioOptions"
@@ -197,28 +227,52 @@
               :class="
                 cn(
                   'rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition-colors',
-                  cover.ratios?.includes(r)
+                  platformConfig.scene.cover?.ratios?.includes(r)
                     ? 'border-primary bg-primary/10 font-semibold text-primary'
                     : 'border-border text-muted-foreground hover:text-foreground',
                 )
               "
-              @click="toggleRatio(r)"
+              @click="toggleSceneValue('cover', 'ratios', r)"
             ><RatioGlyph :ratio="r" :size="12" class="mr-1.5" />{{ r }}</button>
           </div>
         </div>
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">可选模型（不勾 = 全部开放）</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="o in coverModelOptions"
+              :key="o.key"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                  platformConfig.scene.cover?.models?.includes(o.key)
+                    ? 'border-primary bg-primary/10 font-semibold text-primary'
+                    : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="toggleSceneValue('cover', 'models', o.key)"
+            >{{ o.label }}</button>
+          </div>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <Label label="默认画幅">
+            <Select :model-value="coverEff.defaults.ratio" @update:model-value="setCoverDefault('ratio', $event as string)">
+              <option v-for="r in coverEff.ratios" :key="r" :value="r">{{ r }}</option>
+            </Select>
+          </Label>
           <Label label="默认清晰度">
-            <Select v-model="cover.resolution">
-              <option v-for="o in coverResolutionOptions(modelMedia(cover.model))" :key="o.key" :value="o.key">{{ o.label }}</option>
+            <Select :model-value="coverEff.defaults.resolution" @update:model-value="setCoverDefault('resolution', $event as string)">
+              <option v-for="o in coverResolutionOptions(coverMedia).filter((x) => coverEff.resolutions[coverMedia]?.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
             </Select>
           </Label>
           <Label label="默认模型">
-            <Select v-model="cover.model">
+            <Select :model-value="coverEff.defaults.model" @update:model-value="setCoverDefault('model', $event as string)">
               <optgroup label="内置">
-                <option v-for="o in coverModelOptions.filter((x) => !x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+                <option v-for="o in coverModelOptions.filter((x) => !x.custom && coverEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
               </optgroup>
-              <optgroup v-if="coverModelOptions.some((x) => x.custom)" label="自定义">
-                <option v-for="o in coverModelOptions.filter((x) => x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <optgroup v-if="coverModelOptions.some((x) => x.custom && coverEff.models.includes(x.key))" label="自定义">
+                <option v-for="o in coverModelOptions.filter((x) => x.custom && coverEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
               </optgroup>
             </Select>
           </Label>
@@ -238,7 +292,7 @@
     </Panel>
 
     <!-- 05 一稿多吃 -->
-    <Panel title="05 一稿多吃 · 产出规则" description="定稿后默认转成哪些形态、几张图、什么主题色。">
+    <Panel v-if="isOn('repurpose')" title="05 一稿多吃 · 产出规则" description="定稿后默认转成哪些形态、图卡用什么画幅/模型/数量/主题色。">
       <div class="grid gap-3">
         <div class="grid gap-2">
           <span class="text-[12px] font-medium text-muted-foreground">默认产出</span>
@@ -261,23 +315,23 @@
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
           <Label label="图卡画幅">
-            <Select v-model="repurpose.ratios[0]">
-              <option v-for="r in imageRatioOptions" :key="r" :value="r">{{ ratioPrefix(r) }} {{ r }}</option>
+            <Select :model-value="imageEff.defaults.ratio" @update:model-value="setImageDefault('ratio', $event as string)">
+              <option v-for="r in imageEff.ratios" :key="r" :value="r">{{ ratioPrefix(r) }} {{ r }}</option>
             </Select>
           </Label>
           <Label label="图卡清晰度">
-            <Select v-model="repurpose.resolution">
-              <option v-for="o in imageResolutionOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+            <Select :model-value="imageEff.defaults.resolution" @update:model-value="setImageDefault('resolution', $event as string)">
+              <option v-for="o in imageResolutionOptions.filter((x) => imageEff.resolutions.image?.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
             </Select>
           </Label>
         </div>
         <Label label="图卡模型">
-          <Select v-model="repurpose.model">
+          <Select :model-value="imageEff.defaults.model" @update:model-value="setImageDefault('model', $event as string)">
             <optgroup label="内置">
-              <option v-for="o in imageModelOptions.filter((x) => !x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <option v-for="o in imageModelOptions.filter((x) => !x.custom && imageEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
             </optgroup>
-            <optgroup v-if="imageModelOptions.some((x) => x.custom)" label="自定义">
-              <option v-for="o in imageModelOptions.filter((x) => x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+            <optgroup v-if="imageModelOptions.some((x) => x.custom && imageEff.models.includes(x.key))" label="自定义">
+              <option v-for="o in imageModelOptions.filter((x) => x.custom && imageEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
             </optgroup>
           </Select>
         </Label>
@@ -297,11 +351,11 @@
     </Panel>
 
     <!-- 06 复盘 -->
-    <Panel title="06 复盘 · 指标规则" description="复盘看哪几个指标、统计多长窗口。">
+    <Panel v-if="isOn('review')" title="06 复盘 · 指标规则" description="复盘看哪几个指标、统计多长窗口。">
       <div class="grid gap-3">
         <div class="grid gap-3 sm:grid-cols-2">
           <Label label="统计窗口（天）"><Input v-model.number="review.window_days" type="number" min="1" max="90" /></Label>
-          <Label label="自动同步">
+          <Label label="自动同步（偏好）">
             <Select :model-value="review.auto_sync ? '1' : '0'" @update:model-value="review.auto_sync = $event === '1'">
               <option value="1">开启</option>
               <option value="0">关闭</option>
@@ -315,9 +369,10 @@
     </Panel>
 
     <div class="sticky bottom-0 -mx-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card/95 px-3 py-2.5 backdrop-blur">
-      <span class="text-[11.5px] text-muted-foreground" role="status">
+      <span v-if="settings" class="text-[11.5px] text-muted-foreground" role="status">
         {{ dirty ? '有未保存的改动' : `规则已同步${settings?.updated_at ? ` · ${settings.updated_at.slice(0, 16).replace('T', ' ')}` : ''}` }}
       </span>
+      <span v-else class="text-[11.5px] text-muted-foreground">规则加载中…</span>
       <div class="flex gap-2">
         <Button variant="ghost" :disabled="!dirty || saving" @click="reset">还原</Button>
         <Button variant="primary" :disabled="!dirty || saving" @click="save">{{ saving ? '保存中…' : '保存规则' }}</Button>
@@ -332,7 +387,7 @@ import {
   PLATFORMS,
   SCENE_CONFIG,
   RATIOS,
-  configForScene,
+  effectiveScene,
   MODELS,
   normalizePlatform,
   normalizePlatformConfig,
@@ -397,6 +452,13 @@ const imageModelOptions = computed(() => [
 const modelMedia = (m: string): 'video' | 'image' =>
   (resolveModelDef(m, customModels.value)?.usage ?? MODELS.find((x) => x.key === m)?.usage ?? 'image') as 'video' | 'image';
 
+/** 工作台有效场景：目录全集 ∩ platform_config.scene 收窄；默认值同理 */
+const pcForScene = computed(() => ({ enabledPlatforms: platformConfig.value.enabledPlatforms as any, scene: platformConfig.value.scene as any }));
+const videoEff = computed(() => effectiveScene('video', pcForScene.value, customModels.value));
+const coverEff = computed(() => effectiveScene('cover', pcForScene.value, customModels.value));
+const imageEff = computed(() => effectiveScene('image', pcForScene.value, customModels.value));
+const coverMedia = computed<'video' | 'image'>(() => modelMedia(coverEff.value.defaults.model));
+
 /** 原生 option 的方向前缀：竖 ▯ / 横 ▭ / 方 □ */
 const ratioPrefix = (key: string): string => {
   const c = RATIOS.find((x) => x.key === key)?.category;
@@ -450,14 +512,16 @@ const load = async () => {
   } catch { /* noop */ }
   try {
     const s = await loadWorkspaceSettings(id, true);
+    let list: any = null;
+    try {
+      list = await api.get<any>(`/workspaces/${id}/models`);
+    } catch { /* 模型列表加载失败不阻塞规则编辑 */ }
+    // 先把模型列表放进 state，再 hydrate 让 role=status 出现时下拉已含自定义模型
+    customModels.value = Array.isArray(list?.custom) ? list.custom : [];
     hydrate(s);
   } catch (e: any) {
     notify(e?.message ?? '规则加载失败');
   }
-  try {
-    const list = await api.get<any>(`/workspaces/${id}/models`);
-    customModels.value = Array.isArray(list?.custom) ? list.custom : [];
-  } catch { /* 模型列表加载失败不阻塞规则编辑 */ }
 };
 
 const touch = () => {
@@ -517,6 +581,37 @@ const setSceneModel = (scene: SceneKey, value: string) => {
   cfg.models = value ? [value] : [];
   platformConfig.value.scene = { ...platformConfig.value.scene, [scene]: cfg };
   touch();
+};
+
+/** 切换某场景某媒体的可选清晰度（不勾 = 全部开放） */
+const toggleSceneResolution = (scene: SceneKey, media: 'video' | 'image', value: string) => {
+  const cfg = platformConfig.value.scene[scene] ?? {};
+  const list: string[] = [...(cfg.resolutions?.[media] ?? [])];
+  cfg.resolutions = { ...(cfg.resolutions ?? {}), [media]: list.includes(value) ? list.filter((x) => x !== value) : [...list, value] };
+  platformConfig.value.scene = { ...platformConfig.value.scene, [scene]: cfg };
+  touch();
+};
+
+/** 设置某场景的默认值（写 platform_config.scene[scene].defaults） */
+const setSceneDefault = (scene: SceneKey, field: 'ratio' | 'resolution' | 'model', value: string) => {
+  const cfg = platformConfig.value.scene[scene] ?? {};
+  cfg.defaults = { ...(cfg.defaults ?? {}), [field]: value };
+  platformConfig.value.scene = { ...platformConfig.value.scene, [scene]: cfg };
+  touch();
+};
+
+/** 封面默认值：写 scene.cover.defaults，并同步旧 cover 规则字段（保持模型引用可追踪） */
+const setCoverDefault = (field: 'ratio' | 'resolution' | 'model', value: string) => {
+  setSceneDefault('cover', field, value);
+  if (field === 'ratio') cover.value.ratios = [value];
+  else cover.value[field] = value;
+};
+
+/** 图卡默认值：写 scene.image.defaults，并同步旧 repurpose 规则字段 */
+const setImageDefault = (field: 'ratio' | 'resolution' | 'model', value: string) => {
+  setSceneDefault('image', field, value);
+  if (field === 'ratio') repurpose.value.ratios = [value];
+  else repurpose.value[field] = value;
 };
 
 const split = (v: string) => v.split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);

@@ -112,8 +112,8 @@ export class ProductionService implements OnModuleInit {
     const script = String(body?.script ?? '').trim();
     if (!script) throw new Error('口播稿不能为空');
     const id = uid();
-    const videoScene = SCENE_CONFIG.video;
-    // 缺省向后兼容旧客户端：ratio 9:16 / resolution auto / model seedance-2-5
+    // 有效场景 = 目录全集 ∩ 工作台 platform_config.scene 收窄；缺省取工作台默认值
+    const videoScene = this.workspaces.effectiveScene(workspaceId, 'video');
     const rawRatio = body.ratio === undefined || body.ratio === null || String(body.ratio).trim() === ''
       ? videoScene.defaults.ratio
       : String(body.ratio).trim();
@@ -134,7 +134,7 @@ export class ProductionService implements OnModuleInit {
       : String(body.model).trim();
     const modelKey = rawModel as ModelKey;
     const customModels = this.workspaces.getCustomModels(workspaceId);
-    const allowedModels = allowedModelsForScene('video', customModels);
+    const allowedModels = videoScene.models;
     if (!allowedModels.includes(modelKey)) {
       throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
     }

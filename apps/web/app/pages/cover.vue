@@ -64,7 +64,7 @@
 
           <div class="grid gap-1.5 text-[12px] font-medium text-muted-foreground">
             <label for="cover-focus">指定画面重点（可选）</label>
-            <Textarea v-model="focus" rows="2" maxlength="160" placeholder="例如：人物在左侧，右侧留出大字空间" smart target-id="cover.focus" field-hint="画面重点" ai-mode="polish" />
+            <Textarea v-model="focus" rows="2" maxlength="160" placeholder="例如：人物在左侧，右侧留出大字空间" smart target-id="cover.focus" field-hint="画面重点" ai-mode="polish" @input="focusTouched = true" />
           </div>
         </fieldset>
 
@@ -91,11 +91,16 @@
 
           <div class="grid gap-3 sm:grid-cols-2">
             <Label label="清晰度">
-              <Segmented v-model="resolution" :options="resolutionOptions" />
+              <Segmented :model-value="resolution" :options="resolutionOptions" @update:model-value="pickResolution($event as string)" />
             </Label>
             <Label label="出图模型">
               <Select :model-value="model" @update:model-value="pickModel($event as ModelKey)">
-                <option v-for="m in modelOptions" :key="m.key" :value="m.key">{{ m.label }}</option>
+                <optgroup label="内置">
+                  <option v-for="m in modelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </optgroup>
+                <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义">
+                  <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </optgroup>
               </Select>
             </Label>
           </div>
@@ -141,6 +146,7 @@ import {
   SCENE_CONFIG,
   configForScene,
   DEFAULT_COVER_RATIO,
+  effectiveScene,
   RATIOS,
   MODELS,
   aspectClass,
@@ -148,31 +154,60 @@ import {
   ratioLabel,
   modelLabel,
   resolutionLabel,
+  resolveModelDef,
+  type CustomModelDef,
   type ModelKey,
   type RatioKey,
   type ResolutionKey,
 } from '~/constants/catalog';
 
-const coverScene = SCENE_CONFIG.cover;
-/** 封面清晰度按当前模型所属媒体切换；默认取图片档 */
-const resolution = ref<ResolutionKey>(coverScene.defaults.resolution as ResolutionKey);
-const resolutionOptions = computed(() => {
-  const media = (MODELS.find((m) => m.key === model.value)?.usage ?? 'image') as 'video' | 'image';
-  const keys = coverScene.resolutions[media] ?? [];
-  return keys.map((r) => ({ key: r, label: resolutionLabel(r, media) }));
-});
-const modelOptions = coverScene.models.map((m) => ({ key: m, label: modelLabel(m) }));
-const model = ref<ModelKey>(coverScene.defaults.model as ModelKey);
-const pickModel = (m: ModelKey) => {
-  model.value = m;
-  const media = (MODELS.find((x) => x.key === m)?.usage ?? 'image') as 'video' | 'image';
-  const keys = configForScene('cover', m).resolutions[media] ?? [];
-  if (keys.length && !(keys as readonly string[]).includes(resolution.value)) resolution.value = keys[0];
-};
-
 const api = useApi();
 const stageOn = computed(() => stageEnabled('cover'));
 const workspace = useWorkspace();
+const settingsCache = useWorkspaceSettings();
+const customModels = ref<CustomModelDef[]>([]);
+
+const coverScene = SCENE_CONFIG.cover;
+const coverRules = computed(() => settingsCache.value[workspace.value?.id ?? '']?.cover ?? {});
+/** 工作台有效场景：目录全集 ∩ platform_config.scene 收窄；缺省取 scene.cover.defaults，旧数据回落 cover 规则字段 */
+const platformConfig = computed(() => {
+  const base = settingsCache.value[workspace.value?.id ?? '']?.platform_config ?? { enabledPlatforms: [], scene: {} };
+  const rules = coverRules.value ?? {};
+  const sc: any = { ...(base.scene?.cover ?? {}) };
+  // 旧 cover 规则只当默认值来源，不收窄可选范围（范围由 platform_config.scene.cover 决定）
+  sc.defaults = {
+    ratio: sc.defaults?.ratio ?? rules.ratios?.[0],
+    resolution: sc.defaults?.resolution ?? rules.resolution,
+    model: sc.defaults?.model ?? rules.model,
+  };
+  return { ...base, scene: { ...(base.scene ?? {}), cover: sc } };
+});
+const coverEff = computed(() => effectiveScene('cover', platformConfig.value, customModels.value));
+const mediaOf = (m: string): 'video' | 'image' =>
+  (resolveModelDef(m, customModels.value)?.usage ?? MODELS.find((x) => x.key === m)?.usage ?? 'image') as 'video' | 'image';
+/** 封面清晰度按当前模型所属媒体切换；默认取图片档 */
+const resolution = ref<ResolutionKey>(coverEff.value.defaults.resolution as ResolutionKey);
+const resolutionOptions = computed(() => {
+  const media = mediaOf(model.value);
+  const keys = coverEff.value.resolutions[media] ?? [];
+  return keys.map((r) => ({ key: r, label: resolutionLabel(r, media) }));
+});
+const modelOptions = computed(() =>
+  coverEff.value.models.map((m) => {
+    const def = resolveModelDef(m, customModels.value);
+    return { key: m, label: def ? def.label : modelLabel(m), custom: def ? (def as any).builtin === false : false };
+  }),
+);
+const model = ref<ModelKey>(coverEff.value.defaults.model as ModelKey);
+const pickModel = (m: ModelKey) => {
+  modelTouched.value = true;
+  model.value = m;
+  const media = mediaOf(m);
+  const narrowed = configForScene('cover', m, customModels.value).resolutions[media] ?? [];
+  const allowed = narrowed.filter((r) => (coverEff.value.resolutions[media] ?? []).includes(r));
+  const keys = allowed.length ? allowed : (coverEff.value.resolutions[media] ?? []);
+  if (keys.length && !(keys as readonly string[]).includes(resolution.value)) resolution.value = keys[0];
+};
 
 const videoInput = ref<HTMLInputElement>();
 const portraitInput = ref<HTMLInputElement>();
@@ -181,26 +216,55 @@ const pickedContent = ref('');
 const titleMode = ref('ai');
 const titles = ref<string[]>([]);
 const coverTitle = ref('');
+/** 封面「画面主体」规则是枚举 person/title/scene，落到可编辑的画面重点文案 */
+const focusPreset: Record<string, string> = {
+  person: '人物在左侧，右侧留出大字空间',
+  title: '标题大字居中，人物弱化在后景',
+  scene: '场景氛围为主，标题放上方',
+};
 const focus = ref('');
-/** 封面画幅统一从场景契约派生，规则旧值用 normalizeRatio 归一 */
-const ratioOptions = coverScene.ratios.map((r) => ({ key: r, label: r, ratio: r }));
-const ratio = ref<RatioKey>(DEFAULT_COVER_RATIO);
+const focusTouched = ref(false);
+/** 封面画幅统一从工作台有效场景派生，规则旧值用 normalizeRatio 归一 */
+const ratioOptions = computed(() => coverEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
+const ratio = ref<RatioKey>(coverEff.value.defaults.ratio as RatioKey);
 const scriptError = ref('');
 const titleError = ref('');
-const coverRules = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? '']?.cover ?? {});
 const ratioTouched = ref(false);
+const modelTouched = ref(false);
+const resolutionTouched = ref(false);
 const pickRatio = (v: string) => {
   ratioTouched.value = true;
   ratio.value = normalizeRatio(String(v));
 };
+const pickResolution = (v: string) => {
+  resolutionTouched.value = true;
+  resolution.value = v as ResolutionKey;
+};
+/** 工作台有效默认值回填：未手改的字段跟随 scene.cover.defaults / cover 规则 */
+watch(coverEff, (eff) => {
+  if (!ratioTouched.value && (eff.ratios as readonly string[]).includes(eff.defaults.ratio)) ratio.value = eff.defaults.ratio;
+  if (!modelTouched.value && eff.models.includes(eff.defaults.model)) model.value = eff.defaults.model;
+  if (!resolutionTouched.value && (eff.resolutions[mediaOf(model.value)] ?? []).includes(eff.defaults.resolution)) {
+    resolution.value = eff.defaults.resolution;
+  }
+}, { immediate: true });
 watch(coverRules, (r) => {
-  if (ratioTouched.value) return;
-  const first = r?.ratios?.[0];
-  if (!first) return;
-  const normalized = normalizeRatio(String(first));
-  // 规则值必须落在封面可选集里，避免归一出 video-only 的比例
-  if (ratioOptions.some((o) => o.key === normalized)) ratio.value = normalized;
+  if (!r) return;
+  if (!ratioTouched.value && r.ratios?.[0]) {
+    const normalized = normalizeRatio(String(r.ratios[0]));
+    if (ratioOptions.value.some((o) => o.key === normalized)) ratio.value = normalized;
+  }
+  if (!focusTouched.value && r.focus && focusPreset[r.focus]) focus.value = focusPreset[r.focus];
+  if (!modelTouched.value && r.model && coverEff.value.models.includes(r.model)) model.value = r.model as ModelKey;
+  if (!resolutionTouched.value && r.resolution) {
+    const media = mediaOf(model.value);
+    if ((coverEff.value.resolutions[media] ?? []).includes(r.resolution)) resolution.value = r.resolution;
+  }
 }, { immediate: true, deep: true });
+const titleCount = computed(() => {
+  const n = Number(coverRules.value?.title_count ?? 5);
+  return Math.max(1, Math.min(10, Number.isFinite(n) ? n : 5));
+});
 /** 内容参考与标题生成共用同一份文稿：选了母稿就以母稿正文为准 */
 const resolvedScript = computed(() => {
   const pasted = String(scriptText.value ?? '').trim();
@@ -232,6 +296,11 @@ const load = async () => {
     try { covers.value = await api.get(`/workspaces/${id}/video-covers`); } catch { covers.value = []; }
     try { portraits.value = await api.get(`/workspaces/${id}/visual-studio/cover-portraits`); } catch { portraits.value = []; }
     try { quote.value = await api.post(`/workspaces/${id}/video-covers/quote`, {}); } catch { quote.value = { credits: 4 }; }
+    try { await loadWorkspaceSettings(id); } catch { /* 规则加载失败时回落目录全集 */ }
+    try {
+      const list = await api.get<any>(`/workspaces/${id}/models`);
+      customModels.value = Array.isArray(list?.custom) ? list.custom : [];
+    } catch { /* 模型列表加载失败不阻塞 */ }
   } finally {
     coversLoading.value = false;
   }
@@ -247,7 +316,7 @@ const genTitles = async () => {
   scriptError.value = '';
   titleBusy.value = true;
   try {
-    const res = await api.post(`/workspaces/${id}/video-covers/titles`, { text, count: 5 });
+    const res = await api.post(`/workspaces/${id}/video-covers/titles`, { text, count: titleCount.value });
     titles.value = (res.titles ?? []).map((t: any) => (typeof t === 'string' ? t : t.title));
     coverTitle.value = titles.value[0] ?? '';
     titleError.value = '';

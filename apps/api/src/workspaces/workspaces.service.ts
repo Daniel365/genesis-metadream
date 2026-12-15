@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
-import { MODELS, RATIOS, RESOLUTIONS, normalizePlatform, normalizePlatformConfig, type CustomModelDef, type RatioKey, type ResolutionKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
+import { MODELS, RATIOS, RESOLUTIONS, effectiveScene, normalizePlatform, normalizePlatformConfig, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 
 const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
 const now = () => new Date().toISOString();
@@ -561,6 +561,12 @@ export class WorkspacesService {
   /** 供其它 service 读取：某工作台的自定义模型 */
   getCustomModels(id: string): CustomModelDef[] {
     return this.customModelsOf(id);
+  }
+
+  /** 某工作台某场景的有效配置：platform_config.scene 收窄后的范围 + 默认值（校验与缺省共用） */
+  effectiveScene(id: string, scene: SceneKey): EffectiveScene {
+    const pc = this.settings(id).platform_config;
+    return effectiveScene(scene, pc, this.customModelsOf(id));
   }
 
   private saveCustomModels(id: string, list: CustomModelDef[]) {

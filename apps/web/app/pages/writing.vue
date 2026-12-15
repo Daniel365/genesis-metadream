@@ -19,8 +19,8 @@
     <StageNotice v-if="!stageOn" index="02" label="成稿" />
 
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border bg-selected/40 px-3.5 py-2.5">
-      <span class="text-[12px] font-semibold">稿件保留 30 天</span>
-      <span class="text-[11.5px] text-muted">稿件自创建起保留 30 天，到期后自动清理。请提前下载或复制。</span>
+      <span class="text-[12px] font-semibold">稿件保留 {{ retentionDays }} 天</span>
+      <span class="text-[11.5px] text-muted">稿件自创建起保留 {{ retentionDays }} 天，到期后自动清理。请提前下载或复制。</span>
     </div>
 
     <div class="grid gap-4 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)] xl:grid-cols-[420px_minmax(0,1fr)]">
@@ -90,9 +90,9 @@
                     成稿环节还没有可用技能，去<NuxtLink to="/skills" class="text-accent hover:underline">技能管理</NuxtLink>启用或安装。
                   </p>
                 </div>
-                <label class="flex items-center gap-1.5 text-[12px]"><input v-model="useIp" type="checkbox" class="accent-[var(--accent)]" />结合个人 IP 素材 · {{ useIp ? '已启用' : '未启用' }}</label>
+                <label class="flex items-center gap-1.5 text-[12px]"><input v-model="useIp" type="checkbox" class="accent-[var(--accent)]" @change="useIpTouched = true" />结合个人 IP 素材 · {{ useIp ? '已启用' : '未启用' }}</label>
                 <Label label="换案例（可选）"><Input v-model="swapCase" placeholder="例如：把健身案例换成职场案例" smart target-id="writing.swapCase" field-hint="换案例要求" ai-mode="polish" /></Label>
-                <Label label="指定规避词"><Input v-model="avoid" placeholder="逗号或换行分隔，可选" smart target-id="writing.avoid" :supports-ai="false" field-hint="规避词表" /></Label>
+                <Label label="指定规避词"><Input v-model="avoid" placeholder="逗号或换行分隔，可选" smart target-id="writing.avoid" :supports-ai="false" field-hint="规避词表" @input="avoidTouched = true" /></Label>
               </div>
             </details>
             <Label label="补充修改要求（可选）"><Textarea v-model="extra" rows="3" maxlength="2000" placeholder="还有别的想强调的点" smart target-id="writing.extra" field-hint="补充修改要求" ai-mode="polish" /></Label>
@@ -200,9 +200,16 @@ const mountedSkillCount = computed(() => writingSkills.value.length);
 const loadSkills = async () => {
   try {
     writingSkills.value = ((await skillApi.list('writing')).skills ?? []).filter((s) => s.enabled);
-    // 默认勾上成稿环节的技能，用户可取消
-    if (!activeSkills.value.length) activeSkills.value = writingSkills.value.map((s) => s.id);
-    else activeSkills.value = activeSkills.value.filter((id) => writingSkills.value.some((s) => s.id === id));
+    // 规则配了默认 Skill（按 id 或名称）就用它；没配则默认勾上成稿环节的全部技能
+    const preferred = writingRules.value?.skills ?? [];
+    const preferredIds = writingSkills.value
+      .filter((s) => preferred.includes(s.id) || preferred.includes(s.name))
+      .map((s) => s.id);
+    if (!activeSkills.value.length) {
+      activeSkills.value = preferredIds.length ? preferredIds : writingSkills.value.map((s) => s.id);
+    } else {
+      activeSkills.value = activeSkills.value.filter((id) => writingSkills.value.some((s) => s.id === id));
+    }
   } catch {
     writingSkills.value = [];
   }
@@ -245,15 +252,24 @@ const pickLength = (v: string) => {
   lengthTouched.value = true;
   length.value = v;
 };
-watch(writingRules, (r) => {
-  if (goalTouched.value) return;
-  if (r?.default_goal && goals.includes(r.default_goal)) goal.value = r.default_goal;
-  if (!lengthTouched.value && r?.length) length.value = r.length;
-}, { immediate: true, deep: true });
+/** 稿件保留天数来自工作台规则 retention_days（缺省 30） */
+const retentionDays = computed(() => {
+  const n = Number(writingRules.value?.retention_days ?? 30);
+  return Math.max(1, Math.min(365, Number.isFinite(n) ? n : 30));
+});
 const useIp = ref(false);
+const useIpTouched = ref(false);
 const swapCase = ref('');
 const avoid = ref('');
+const avoidTouched = ref(false);
 const extra = ref('');
+watch(writingRules, (r) => {
+  if (!r) return;
+  if (!goalTouched.value && r.default_goal && goals.includes(r.default_goal)) goal.value = r.default_goal;
+  if (!lengthTouched.value && r.length) length.value = r.length;
+  if (!useIpTouched.value && typeof r.use_ip === 'boolean') useIp.value = r.use_ip;
+  if (!avoidTouched.value && Array.isArray(r.avoid_words)) avoid.value = r.avoid_words.join(', ');
+}, { immediate: true, deep: true });
 const busy = ref(false);
 const result = ref<any>(null);
 const resultView = ref('diff');
@@ -506,8 +522,15 @@ const openContent = async (c: any) => {
 };
 
 watch([mode, goal, length, useIp, swapCase, avoid, extra, pickedContent, draftText, activeSkills], refreshQuote);
-watch(() => workspace.value?.id, async () => { await loadContents(); await refreshQuote(); await resumeRunningJob(); });
+watch(() => workspace.value?.id, async () => {
+  try { await loadWorkspaceSettings(workspace.value?.id); } catch { /* 规则加载失败时用默认值 */ }
+  await loadSkills();
+  await loadContents();
+  await refreshQuote();
+  await resumeRunningJob();
+});
 onMounted(async () => {
+  try { await loadWorkspaceSettings(workspace.value?.id); } catch { /* 规则加载失败时用默认值 */ }
   await loadContents();
   await loadRouteSource();
   await loadSkills();

@@ -99,10 +99,11 @@ export class RepurposeService {
    * 解析/校验即梦三件套。仅 xiaohongshu 图卡生效；其余 format 原样返回缺省值，不校验。
    */
   private resolveImageOptions(workspaceId: string, format: PlatformKey, body: { ratio?: string; ratios?: string[]; resolution?: string; model?: string }) {
-    const defaults = SCENE_CONFIG.image.defaults;
+    // 有效场景 = 目录全集 ∩ 工作台 platform_config.scene 收窄；缺省取工作台默认值
+    const scene = this.workspaces.effectiveScene(workspaceId, 'image');
+    const defaults = scene.defaults;
     const fallback = { ratio: defaults.ratio as RatioKey, resolution: defaults.resolution as ResolutionKey, model: defaults.model as ModelKey };
     if (format !== 'xiaohongshu') return fallback;
-    const scene = SCENE_CONFIG.image;
     const requestedRatio = body.ratio ?? (Array.isArray(body.ratios) && body.ratios.length ? body.ratios[0] : undefined);
     const rawRatio = requestedRatio === undefined || requestedRatio === null || String(requestedRatio).trim() === ''
       ? fallback.ratio
@@ -124,7 +125,7 @@ export class RepurposeService {
       : String(body.model).trim();
     const modelKey = rawModel as ModelKey;
     const customModels = this.workspaces.getCustomModels(workspaceId);
-    const allowedModels = allowedModelsForScene('image', customModels);
+    const allowedModels = scene.models;
     if (!allowedModels.includes(modelKey)) {
       throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
     }

@@ -32,16 +32,21 @@
             </Label>
             <div class="grid gap-3 sm:grid-cols-2">
               <Label label="画幅">
-                <Segmented v-model="form.ratio" :options="ratioOptions" />
+                <Segmented :model-value="form.ratio" :options="ratioOptions" @update:model-value="pickRatio($event as string)" />
               </Label>
               <Label label="清晰度">
-                <Segmented v-model="form.resolution" :options="resolutionOptions" />
+                <Segmented :model-value="form.resolution" :options="resolutionOptions" @update:model-value="pickResolution($event as string)" />
               </Label>
             </div>
             <div class="grid gap-3 sm:grid-cols-2">
               <Label label="模型">
                 <Select :model-value="form.model" @update:model-value="pickModel($event as ModelKey)">
-                  <option v-for="m in modelOptions" :key="m.key" :value="m.key">{{ m.label }}</option>
+                  <optgroup label="内置">
+                    <option v-for="m in modelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                  </optgroup>
+                  <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义">
+                    <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                  </optgroup>
                 </Select>
               </Label>
               <Label label="音色">
@@ -121,26 +126,41 @@ import { Download, Sparkles, Trash2 } from 'lucide-vue-next';
 import {
   SCENE_CONFIG,
   configForScene,
+  effectiveScene,
   normalizeRatio,
-  modelLabel,
   resolutionLabel,
+  modelLabel,
+  resolveModelDef,
+  type CustomModelDef,
   type ModelKey,
   type RatioKey,
   type ResolutionKey,
 } from '~/constants/catalog';
-
-const videoScene = SCENE_CONFIG.video;
-const videoRatioKeys = videoScene.ratios;
-/** 场景选项一律从统一目录派生，禁止在页面手写比例/清晰度/模型 */
-const ratioOptions = videoScene.ratios.map((r) => ({ key: r, label: r, ratio: r }));
-const resolutionOptions = (videoScene.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') }));
-const modelOptions = videoScene.models.map((m) => ({ key: m, label: modelLabel(m) }));
 
 useHead({ title: `成片 · ${useAppConfig().brand.name}` });
 
 const api = useApi();
 const workspace = useWorkspace();
 const route = useRoute();
+const settingsCache = useWorkspaceSettings();
+const customModels = ref<CustomModelDef[]>([]);
+
+/** 工作台有效场景：目录全集 ∩ platform_config.scene 收窄；缺省取工作台默认值 */
+const platformConfig = computed(() => settingsCache.value[workspace.value?.id ?? '']?.platform_config ?? null);
+const videoEff = computed(() => effectiveScene('video', platformConfig.value, customModels.value));
+const videoScene = SCENE_CONFIG.video;
+const videoRatioKeys = computed(() => videoEff.value.ratios);
+/** 场景选项一律从工作台有效场景派生，禁止在页面手写比例/清晰度/模型 */
+const ratioOptions = computed(() => videoEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
+const resolutionOptions = computed(() =>
+  (videoEff.value.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') })),
+);
+const modelOptions = computed(() =>
+  videoEff.value.models.map((m) => {
+    const def = resolveModelDef(m, customModels.value);
+    return { key: m, label: def ? def.label : modelLabel(m), custom: def ? (def as any).builtin === false : false };
+  }),
+);
 
 /** 来源 query：job=任务回看 / content=成稿 / topic=选题 / source=入口 / sentence=一句话成片 */
 const sourceQuery = computed(() => ({
@@ -205,25 +225,58 @@ const voices = [
   { value: 'Flo', label: 'Flo（女声）' },
 ];
 
-/** 表单默认值来自场景契约；URL ratio 预填仅在场景允许时生效 */
-const initialRatioRaw = normalizeRatio(String(route.query.ratio ?? videoScene.defaults.ratio));
+/** 表单默认值来自工作台有效场景（platform_config.scene.defaults）；URL ratio 预填仅在场景允许时生效 */
+const initialRatioRaw = normalizeRatio(String(route.query.ratio ?? videoEff.value.defaults.ratio));
 const form = reactive({
   title: '',
   script: '',
-  ratio: (videoRatioKeys as readonly string[]).includes(initialRatioRaw) ? initialRatioRaw : (videoScene.defaults.ratio as RatioKey),
-  resolution: videoScene.defaults.resolution as ResolutionKey,
-  model: videoScene.defaults.model as ModelKey,
+  ratio: (videoRatioKeys.value as readonly string[]).includes(initialRatioRaw) ? initialRatioRaw : (videoEff.value.defaults.ratio as RatioKey),
+  resolution: videoEff.value.defaults.resolution as ResolutionKey,
+  model: videoEff.value.defaults.model as ModelKey,
   voice: 'Tingting',
 });
-/** 切模型时按 configForScene 收窄可用比例/清晰度，非法当前值回落到第一项 */
+/** 用户手改后不再被规则覆盖 */
+const ratioTouched = ref(false);
+const resolutionTouched = ref(false);
+const modelTouched = ref(false);
+/** 切模型时按 configForScene 收窄可用比例/清晰度（再与工作台开放范围求交），非法当前值回落到第一项 */
 const pickModel = (m: ModelKey) => {
+  modelTouched.value = true;
   form.model = m;
-  const narrowed = configForScene('video', m);
-  if (narrowed.ratios.length && !(narrowed.ratios as readonly string[]).includes(form.ratio)) form.ratio = narrowed.ratios[0];
-  const res = narrowed.resolutions.video ?? [];
+  const narrowed = configForScene('video', m, customModels.value);
+  const allowedRatios = narrowed.ratios.filter((r) => videoEff.value.ratios.includes(r));
+  const ratios = allowedRatios.length ? allowedRatios : videoEff.value.ratios;
+  if (ratios.length && !(ratios as readonly string[]).includes(form.ratio)) form.ratio = ratios[0];
+  const allowedRes = (narrowed.resolutions.video ?? []).filter((r) => (videoEff.value.resolutions.video ?? []).includes(r));
+  const res = allowedRes.length ? allowedRes : (videoEff.value.resolutions.video ?? []);
   if (res.length && !(res as readonly string[]).includes(form.resolution)) form.resolution = res[0];
 };
 watch(() => form.model, (m) => { if (m) pickModel(m as ModelKey); });
+const pickRatio = (v: string) => {
+  ratioTouched.value = true;
+  form.ratio = v as RatioKey;
+};
+const pickResolution = (v: string) => {
+  resolutionTouched.value = true;
+  form.resolution = v as ResolutionKey;
+};
+/** 规则或模型列表变化时，未手改的字段回填为有效场景默认值 */
+watch(videoEff, (eff) => {
+  if (!ratioTouched.value && (eff.ratios as readonly string[]).includes(eff.defaults.ratio)) form.ratio = eff.defaults.ratio;
+  if (!resolutionTouched.value && (eff.resolutions.video ?? []).includes(eff.defaults.resolution)) form.resolution = eff.defaults.resolution;
+  if (!modelTouched.value && eff.models.includes(eff.defaults.model)) form.model = eff.defaults.model;
+});
+const loadSceneConfig = async () => {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id) return;
+  try {
+    await loadWorkspaceSettings(id);
+  } catch { /* 规则加载失败时回落目录全集 */ }
+  try {
+    const list = await api.get<any>(`/workspaces/${id}/models`);
+    customModels.value = Array.isArray(list?.custom) ? list.custom : [];
+  } catch { /* 模型列表加载失败不阻塞 */ }
+};
 const jobs = ref<Job[]>([]);
 const listLoading = ref(false);
 const busy = ref(false);
@@ -316,6 +369,7 @@ async function prefillFromRoute() {
 
 let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
+  void loadSceneConfig();
   void prefillFromRoute();
   void reload();
   timer = setInterval(() => {

@@ -32,8 +32,9 @@
     </Panel>
 
     <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,360px)]">
-      <Panel title="近 7 天经营简报">
+      <Panel :title="`近 ${days} 天经营简报`">
         <template #actions>
+          <span v-if="reviewRules?.auto_sync !== undefined" class="rounded-full border border-border px-2.5 py-1 text-[11.5px] text-muted">{{ reviewRules.auto_sync ? '自动同步：开' : '自动同步：关' }}</span>
           <Segmented :model-value="days" @update:model-value="pickDays" :options="[{ key: '7', label: '近 7 天' }, { key: '30', label: '近 30 天' }, { key: '90', label: '近 90 天' }]" />
         </template>
         <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
@@ -204,20 +205,45 @@ const adding = ref(false);
 const keepDoing = ref('');
 const stopDoing = ref('');
 
-const kpis = computed(() => [
-  { label: '播放量', value: metrics.value?.totals?.plays ?? 0, hint: '近 ' + days.value + ' 天' },
-  { label: '新增粉丝', value: metrics.value?.totals?.fans_delta ?? 0, hint: '净增' },
-  { label: '完播率', value: metrics.value?.totals?.finish_rate ?? '—', hint: '按作品均值' },
-  { label: '互动率', value: metrics.value?.totals?.engagement ?? '—', hint: '点赞+收藏+评论' },
-]);
-const moreMetrics = computed(() => [
-  { label: '发布数量', value: metrics.value?.totals?.posts ?? 0 },
-  { label: '点赞', value: metrics.value?.totals?.likes ?? 0 },
-  { label: '收藏', value: metrics.value?.totals?.saves ?? 0 },
-  { label: '评论', value: metrics.value?.totals?.comments ?? 0 },
-  { label: '私信', value: metrics.value?.totals?.dm ?? 0 },
-  { label: '净增粉丝', value: metrics.value?.totals?.fans_delta ?? 0 },
-]);
+/** 工作台 review.metrics 指标名 → 页面对应卡片；未配置指标时全部展示 */
+const METRIC_DEFS: Record<string, { key: string; label: string; hint: string; main: boolean }> = {
+  播放: { key: 'plays', label: '播放量', hint: '', main: true },
+  完播: { key: 'finish_rate', label: '完播率', hint: '按作品均值', main: true },
+  互动: { key: 'engagement', label: '互动率', hint: '点赞+收藏+评论', main: true },
+  涨粉: { key: 'fans_delta', label: '新增粉丝', hint: '净增', main: true },
+  净增粉丝: { key: 'fans_delta', label: '净增粉丝', hint: '净增', main: false },
+  点赞: { key: 'likes', label: '点赞', hint: '', main: false },
+  收藏: { key: 'saves', label: '收藏', hint: '', main: false },
+  评论: { key: 'comments', label: '评论', hint: '', main: false },
+  私信: { key: 'dm', label: '私信', hint: '', main: false },
+  发布: { key: 'posts', label: '发布数量', hint: '', main: false },
+  发布数量: { key: 'posts', label: '发布数量', hint: '', main: false },
+};
+const configuredMetrics = computed(() => {
+  const list = reviewRules.value?.metrics;
+  if (!Array.isArray(list) || !list.length) return null;
+  return list.map((m: string) => METRIC_DEFS[String(m).trim()]).filter(Boolean);
+});
+const metricValue = (key: string) => {
+  if (key === 'finish_rate' || key === 'engagement') return metrics.value?.totals?.[key] ?? '—';
+  return metrics.value?.totals?.[key] ?? 0;
+};
+const kpis = computed(() => {
+  const defs = configuredMetrics.value
+    ? configuredMetrics.value.filter((d: any) => d.main)
+    : ['播放', '涨粉', '完播', '互动'].map((k) => METRIC_DEFS[k]);
+  return defs.map((d: any) => ({
+    label: d.label,
+    value: metricValue(d.key),
+    hint: d.key === 'plays' ? '近 ' + days.value + ' 天' : d.hint,
+  }));
+});
+const moreMetrics = computed(() => {
+  const defs = configuredMetrics.value
+    ? configuredMetrics.value.filter((d: any) => !d.main)
+    : ['发布数量', '点赞', '收藏', '评论', '私信', '净增粉丝'].map((k) => METRIC_DEFS[k]);
+  return defs.map((d: any) => ({ label: d.label, value: metricValue(d.key) }));
+});
 const topPosts = computed(() => (metrics.value?.posts ?? []).filter((p: any) => (p.score ?? 0) >= 45).slice(0, 5));
 
 const calendarCells = computed(() => {
@@ -247,6 +273,7 @@ const load = async () => {
   busy.value = true;
   reviewLoading.value = true;
   try {
+    try { await loadWorkspaceSettings(id); } catch { /* 规则加载失败时用默认窗口 */ }
     try {
       const res = await api.get(`/workspaces/${id}/review-accounts`);
       accounts.value = res.accounts ?? [];

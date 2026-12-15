@@ -480,6 +480,11 @@ const applyRules = (r: any) => {
   const pc = r.platform_config ?? wsSettings.platform_config;
   const enabled = Array.isArray(pc?.enabledPlatforms) ? pc.enabledPlatforms : (Array.isArray(r.platforms) ? r.platforms : null);
   if (enabled?.length) filters.value.platforms = enabled;
+  /** 回看天数规则 → 筛选器时间档（规则值是数字，筛选器是文案枚举） */
+  const daysNum = Number(r.days);
+  if (Number.isFinite(daysNum) && daysNum > 0) {
+    filters.value.days = daysNum <= 1 ? '近 24 小时' : daysNum <= 7 ? '近 7 天' : daysNum <= 30 ? '近 30 天' : '全部';
+  }
 };
 
 /** 并发去重：onMounted 与 workspace watch 会同时触发，重复请求既浪费又会互相覆盖错误态 */
