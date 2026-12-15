@@ -168,7 +168,7 @@ const themes = [
 
 /** 图卡场景三件套：从 SCENE_CONFIG.image 派生，切模型时按 configForScene 收窄比例/清晰度 */
 const imageScene = SCENE_CONFIG.image;
-const imageRatioOptions = imageScene.ratios.map((r) => ({ key: r, label: r }));
+const imageRatioOptions = imageScene.ratios.map((r) => ({ key: r, label: r, ratio: r }));
 const imageModelOptions = imageScene.models.map((m) => ({ key: m, label: modelLabel(m) }));
 const imageRatio = ref<RatioKey>(imageScene.defaults.ratio as RatioKey);
 const imageResolution = ref<ResolutionKey>(imageScene.defaults.resolution as ResolutionKey);

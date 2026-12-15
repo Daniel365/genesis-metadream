@@ -159,7 +159,7 @@
               type="button"
               :class="cn('rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition-colors', platformConfig.scene.video?.ratios?.includes(r) ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground')"
               @click="toggleSceneValue('video', 'ratios', r)"
-            >{{ r }}</button>
+            ><RatioGlyph :ratio="r" :size="12" class="mr-1.5" />{{ r }}</button>
           </div>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
@@ -172,7 +172,12 @@
           <Label label="默认模型">
             <Select :model-value="platformConfig.scene.video?.models?.[0] ?? ''" @update:model-value="setSceneModel('video', $event as string)">
               <option value="">开放全部</option>
-              <option v-for="o in videoModelOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <optgroup label="内置">
+                <option v-for="o in videoModelOptions.filter((x) => !x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+              </optgroup>
+              <optgroup v-if="videoModelOptions.some((x) => x.custom)" label="自定义">
+                <option v-for="o in videoModelOptions.filter((x) => x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+              </optgroup>
             </Select>
           </Label>
         </div>
@@ -198,7 +203,7 @@
                 )
               "
               @click="toggleRatio(r)"
-            >{{ r }}</button>
+            ><RatioGlyph :ratio="r" :size="12" class="mr-1.5" />{{ r }}</button>
           </div>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
@@ -209,7 +214,12 @@
           </Label>
           <Label label="默认模型">
             <Select v-model="cover.model">
-              <option v-for="o in coverModelOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <optgroup label="内置">
+                <option v-for="o in coverModelOptions.filter((x) => !x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+              </optgroup>
+              <optgroup v-if="coverModelOptions.some((x) => x.custom)" label="自定义">
+                <option v-for="o in coverModelOptions.filter((x) => x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+              </optgroup>
             </Select>
           </Label>
         </div>
@@ -252,7 +262,7 @@
         <div class="grid gap-3 sm:grid-cols-2">
           <Label label="图卡画幅">
             <Select v-model="repurpose.ratios[0]">
-              <option v-for="r in imageRatioOptions" :key="r" :value="r">{{ r }}</option>
+              <option v-for="r in imageRatioOptions" :key="r" :value="r">{{ ratioPrefix(r) }} {{ r }}</option>
             </Select>
           </Label>
           <Label label="图卡清晰度">
@@ -263,7 +273,12 @@
         </div>
         <Label label="图卡模型">
           <Select v-model="repurpose.model">
-            <option v-for="o in imageModelOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+            <optgroup label="内置">
+              <option v-for="o in imageModelOptions.filter((x) => !x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+            </optgroup>
+            <optgroup v-if="imageModelOptions.some((x) => x.custom)" label="自定义">
+              <option v-for="o in imageModelOptions.filter((x) => x.custom)" :key="o.key" :value="o.key">{{ o.label }}</option>
+            </optgroup>
           </Select>
         </Label>
         <div class="grid gap-3 sm:grid-cols-3">
@@ -316,12 +331,15 @@ import { cn } from '~/lib/utils';
 import {
   PLATFORMS,
   SCENE_CONFIG,
+  RATIOS,
   configForScene,
   MODELS,
   normalizePlatform,
   normalizePlatformConfig,
   modelLabel,
   resolutionLabel,
+  resolveModelDef,
+  type CustomModelDef,
   type ModelKey,
   type RatioKey,
   type ResolutionKey,
@@ -347,25 +365,43 @@ const stageList = [
   { key: 'review', index: '06', label: '复盘' },
 ];
 /** 平台与选项一律从统一目录派生；01 采集 与 05 产出共用 enabledPlatforms 一份清单 */
-const platformOptions = PLATFORMS.filter((p) => p.surfaces?.includes('rules')).map((p) => ({ key: p.key, label: p.label }));
+const platformOptions = PLATFORMS.filter((p) => p.kind !== 'virtual' && p.key !== 'other').map((p) => ({ key: p.key, label: p.label }));
 const goalOptions = ['更适合口播', '理顺逻辑', '重构表达', '保留原味'];
 /** 封面规则可选画幅：场景契约 cover 全集 */
 const ratioOptions = SCENE_CONFIG.cover.ratios as readonly string[];
-/** 一稿多吃产出格式：repurpose 能力平台 ∩ 已实现产出线，标签从 catalog 取 */
-const formatOptions = PLATFORMS
-  .filter((p) => p.surfaces?.includes('repurpose') && ['wechat', 'xiaohongshu'].includes(p.key))
-  .map((p) => ({ key: p.key, label: `${p.label}${p.key === 'wechat' ? '长文' : '图文'}` }));
+/** 一稿多吃产出格式：与 01 采集共用同一份平台清单，标签从 catalog 取 */
+const formatOptions = PLATFORMS.filter((p) => p.kind !== 'virtual' && p.key !== 'other').map((p) => ({
+  key: p.key,
+  label: `${p.label}${p.key === 'wechat' ? '长文' : p.key === 'xiaohongshu' ? '图文' : '视频'}`,
+}));
 /** 成片/封面/图卡的场景选项 */
 const videoRatioOptions = SCENE_CONFIG.video.ratios;
 const videoResolutionOptions = (SCENE_CONFIG.video.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') }));
-const videoModelOptions = SCENE_CONFIG.video.models.map((m) => ({ key: m, label: modelLabel(m) }));
+const customModels = ref<CustomModelDef[]>([]);
+const videoModelOptions = computed(() => [
+  ...SCENE_CONFIG.video.models.map((m) => ({ key: m, label: modelLabel(m), custom: false })),
+  ...customModels.value.filter((m) => m.usage === 'video').map((m) => ({ key: m.key, label: m.label, custom: true })),
+]);
 const coverResolutionOptions = (media: 'video' | 'image') =>
   (SCENE_CONFIG.cover.resolutions[media] ?? []).map((r) => ({ key: r, label: resolutionLabel(r, media) }));
-const coverModelOptions = SCENE_CONFIG.cover.models.map((m) => ({ key: m, label: modelLabel(m) }));
+const coverModelOptions = computed(() => [
+  ...SCENE_CONFIG.cover.models.map((m) => ({ key: m, label: modelLabel(m), custom: false })),
+  ...customModels.value.map((m) => ({ key: m.key, label: m.label, custom: true })),
+]);
 const imageRatioOptions = SCENE_CONFIG.image.ratios;
 const imageResolutionOptions = (SCENE_CONFIG.image.resolutions.image ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'image') }));
-const imageModelOptions = SCENE_CONFIG.image.models.map((m) => ({ key: m, label: modelLabel(m) }));
-const modelMedia = (m: string): 'video' | 'image' => (MODELS.find((x) => x.key === m)?.usage ?? 'image') as 'video' | 'image';
+const imageModelOptions = computed(() => [
+  ...SCENE_CONFIG.image.models.map((m) => ({ key: m, label: modelLabel(m), custom: false })),
+  ...customModels.value.filter((m) => m.usage === 'image').map((m) => ({ key: m.key, label: m.label, custom: true })),
+]);
+const modelMedia = (m: string): 'video' | 'image' =>
+  (resolveModelDef(m, customModels.value)?.usage ?? MODELS.find((x) => x.key === m)?.usage ?? 'image') as 'video' | 'image';
+
+/** 原生 option 的方向前缀：竖 ▯ / 横 ▭ / 方 □ */
+const ratioPrefix = (key: string): string => {
+  const c = RATIOS.find((x) => x.key === key)?.category;
+  return c === 'vertical' ? '▯' : c === 'horizontal' ? '▭' : '□';
+};
 
 const collect = ref<any>({ platforms: [], keywords: [], per_platform: 10, low_fans_max: 10000, low_fans_min_likes: 1000, days: 7, exclude: [] });
 const writing = ref<any>({ default_goal: '理顺逻辑', length: 'keep', variants: 1, use_ip: true, avoid_words: [], retention_days: 30, skills: [] });
@@ -394,7 +430,7 @@ const hydrate = (s: any) => {
   collect.value = { ...collect.value, ...(s?.collect ?? {}), platforms: [...platformConfig.value.enabledPlatforms] };
   writing.value = { ...writing.value, ...(s?.writing ?? {}) };
   cover.value = { ...cover.value, ...(s?.cover ?? {}) };
-  repurpose.value = { ...repurpose.value, ...(s?.repurpose ?? {}), formats: platformConfig.value.enabledPlatforms.filter((k) => ['wechat', 'xiaohongshu'].includes(k)) };
+  repurpose.value = { ...repurpose.value, ...(s?.repurpose ?? {}), formats: [...platformConfig.value.enabledPlatforms] };
   review.value = { ...review.value, ...(s?.review ?? {}) };
   display.value = { ...display.value, ...(s?.display ?? {}) };
   keywordsText.value = (collect.value.keywords ?? []).join(', ');
@@ -418,6 +454,10 @@ const load = async () => {
   } catch (e: any) {
     notify(e?.message ?? '规则加载失败');
   }
+  try {
+    const list = await api.get<any>(`/workspaces/${id}/models`);
+    customModels.value = Array.isArray(list?.custom) ? list.custom : [];
+  } catch { /* 模型列表加载失败不阻塞规则编辑 */ }
 };
 
 const touch = () => {
@@ -435,7 +475,7 @@ const togglePlatform = (key: string) => {
   const next = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
   platformConfig.value.enabledPlatforms = next;
   collect.value.platforms = [...next];
-  repurpose.value.formats = next.filter((k) => ['wechat', 'xiaohongshu'].includes(k));
+  repurpose.value.formats = [...next];
   touch();
 };
 
@@ -453,7 +493,7 @@ const toggleFormat = (key: string) => {
   const next = list.includes(norm) ? list.filter((x) => x !== norm) : [...list, norm];
   platformConfig.value.enabledPlatforms = next;
   collect.value.platforms = [...next];
-  repurpose.value.formats = next.filter((k) => ['wechat', 'xiaohongshu'].includes(k));
+  repurpose.value.formats = [...next];
   touch();
 };
 

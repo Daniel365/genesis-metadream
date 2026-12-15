@@ -5,9 +5,10 @@ import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { quote } from '../common/pricing';
 import {
-  MODELS, SCENE_CONFIG, modelAllowsRatio, modelAllowsResolution,
+  SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
   type ModelKey, type RatioKey, type ResolutionKey,
 } from '../common/catalog/catalog';
+import { WorkspacesService } from '../workspaces/workspaces.service';
 import { randomUUID } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
@@ -20,6 +21,7 @@ export class CoverService {
     private readonly ai: AiService,
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
+    private readonly workspaces: WorkspacesService,
   ) {}
 
   list(workspaceId: string) {
@@ -83,16 +85,19 @@ export class CoverService {
       ? coverScene.defaults.model
       : String(body.model).trim();
     const modelKey = rawModel as ModelKey;
-    if (!coverScene.models.includes(modelKey)) {
-      throw new BadRequestException(`model 不支持：${rawModel}。可选：${coverScene.models.join(' / ')}`);
+    const customModels = this.workspaces.getCustomModels(workspaceId);
+    const allowedModels = allowedModelsForScene('cover', customModels);
+    if (!allowedModels.includes(modelKey)) {
+      throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
     }
-    const modelDef = MODELS.find((m) => m.key === modelKey)!;
+    const modelDef = resolveModelDef(modelKey, customModels);
+    if (!modelDef) throw new BadRequestException(`model 不支持：${rawModel}`);
     for (const ratio of ratios) {
-      if (!modelAllowsRatio(modelDef, ratio)) {
+      if (!modelAllowsRatioFor(modelDef, ratio, 'cover')) {
         throw new BadRequestException(`ratio 不支持：模型 ${modelDef.label} 不支持比例 ${ratio}`);
       }
     }
-    if (!modelAllowsResolution(modelDef, resolution)) {
+    if (!modelAllowsResolutionFor(modelDef, resolution, 'cover')) {
       throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
     }
     const normalizedBody = {

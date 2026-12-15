@@ -13,6 +13,7 @@
       "
       @click="emit('update:modelValue', o.key)"
     >
+      <RatioGlyph v-if="o.ratio" :ratio="o.ratio" :size="12" class="mr-1" />
       {{ o.label }}
     </button>
   </div>
@@ -20,7 +21,8 @@
 
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
+import RatioGlyph from '~/components/ratio/RatioGlyph.vue';
 defineOptions({ inheritAttrs: false });
-defineProps<{ modelValue: string; options: { key: string; label: string }[] }>();
+defineProps<{ modelValue: string; options: { key: string; label: string; ratio?: string }[] }>();
 const emit = defineEmits<{ 'update:modelValue': [string] }>();
 </script>

@@ -68,6 +68,23 @@ export class WorkspacesController {
   @Delete(':id/members/:mid')
   removeMember(@Param('id') id: string, @Param('mid') mid: string) { return this.svc.removeMember(id, mid); }
 
+  /* ---- 生成模型管理（内置 + 自定义，成片/封面/图卡模块选用） ---- */
+  @Get(':id/models')
+  listModels(@Param('id') id: string) { return this.svc.listGenerationModels(id); }
+
+  @Post(':id/models')
+  createModel(@Param('id') id: string, @Body() body: any) { return this.svc.createGenerationModel(id, body); }
+
+  @Put(':id/models/:key')
+  updateModel(@Param('id') id: string, @Param('key') key: string, @Body() body: any) {
+    return this.svc.updateGenerationModel(id, decodeURIComponent(key), body);
+  }
+
+  @Delete(':id/models/:key')
+  deleteModel(@Param('id') id: string, @Param('key') key: string) {
+    return this.svc.deleteGenerationModel(id, decodeURIComponent(key));
+  }
+
   @Get(':id/model')
   model(@Param('id') id: string) { return this.svc.model(id); }
 

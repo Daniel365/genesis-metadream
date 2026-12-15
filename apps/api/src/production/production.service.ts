@@ -1,9 +1,10 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import {
-  MODELS, SCENE_CONFIG, modelAllowsRatio, modelAllowsResolution,
+  SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
   type ModelKey, type RatioKey, type ResolutionKey,
 } from '../common/catalog/catalog';
+import { WorkspacesService } from '../workspaces/workspaces.service';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -54,7 +55,7 @@ interface JobRow {
 export class ProductionService implements OnModuleInit {
   private readonly logger = new Logger(ProductionService.name);
 
-  constructor(private readonly db: StorageService) {}
+  constructor(private readonly db: StorageService, private readonly workspaces: WorkspacesService) {}
 
   onModuleInit() {
     // production_jobs 表与 resolution/model 列由 StorageService 建表 + 迁移统一维护（此处只兜底索引）
@@ -132,14 +133,17 @@ export class ProductionService implements OnModuleInit {
       ? videoScene.defaults.model
       : String(body.model).trim();
     const modelKey = rawModel as ModelKey;
-    if (!videoScene.models.includes(modelKey)) {
-      throw new BadRequestException(`model 不支持：${rawModel}。可选：${videoScene.models.join(' / ')}`);
+    const customModels = this.workspaces.getCustomModels(workspaceId);
+    const allowedModels = allowedModelsForScene('video', customModels);
+    if (!allowedModels.includes(modelKey)) {
+      throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
     }
-    const modelDef = MODELS.find((m) => m.key === modelKey)!;
-    if (!modelAllowsRatio(modelDef, ratio)) {
+    const modelDef = resolveModelDef(modelKey, customModels);
+    if (!modelDef) throw new BadRequestException(`model 不支持：${rawModel}`);
+    if (!modelAllowsRatioFor(modelDef, ratio, 'video')) {
       throw new BadRequestException(`ratio 不支持：模型 ${modelDef.label} 不支持比例 ${ratio}`);
     }
-    if (!modelAllowsResolution(modelDef, resolution)) {
+    if (!modelAllowsResolutionFor(modelDef, resolution, 'video')) {
       throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
     }
     const title = String(body.title ?? '').trim() || script.split(/\r?\n/)[0].slice(0, 30) || '未命名成片';

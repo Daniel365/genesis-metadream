@@ -254,6 +254,7 @@ CREATE TABLE IF NOT EXISTS workspace_settings (
   display_rules TEXT DEFAULT '{}',
   model_config TEXT DEFAULT '{}',
   platform_config TEXT DEFAULT '{}',
+  generation_models TEXT DEFAULT '{}',
   updated_at TEXT
 );
 
@@ -459,6 +460,10 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       if (settingCols.length && !settingCols.includes('platform_config')) {
         this.db.exec("ALTER TABLE workspace_settings ADD COLUMN platform_config TEXT DEFAULT '{}'");
         this.logger.log('migrate: workspace_settings.platform_config added');
+      }
+      if (settingCols.length && !settingCols.includes('generation_models')) {
+        this.db.exec("ALTER TABLE workspace_settings ADD COLUMN generation_models TEXT DEFAULT '{}'");
+        this.logger.log('migrate: workspace_settings.generation_models added');
       }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);

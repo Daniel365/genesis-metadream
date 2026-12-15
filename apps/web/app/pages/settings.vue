@@ -145,6 +145,71 @@
           </div>
         </div>
       </Panel>
+
+      <Panel title="生成模型管理" description="内置模型之外，可添加自己的生图与视频模型；添加后在工作台规则里为成片、封面、图卡分别选用。">
+        <div class="grid gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="text-[12px] text-muted-foreground">共 {{ customModels.length }} 个自定义模型</div>
+            <Button size="sm" variant="outline" @click="openModelForm()">新增模型</Button>
+          </div>
+          <ul v-if="customModels.length" class="divide-y divide-border">
+            <li v-for="m in customModels" :key="m.key" class="flex flex-wrap items-center gap-2 py-2.5">
+              <div class="min-w-0 flex-1">
+                <div class="truncate text-[13px] font-medium">{{ m.label }}</div>
+                <div class="text-[11px] text-muted-foreground">{{ m.provider }} · {{ m.usage === 'video' ? '视频' : '图片' }} · {{ m.key }}</div>
+              </div>
+              <Button size="sm" variant="ghost" @click="openModelForm(m)">编辑</Button>
+              <Button size="sm" variant="ghost" @click="removeModel(m)">删除</Button>
+            </li>
+          </ul>
+          <p v-else class="text-[12px] text-muted-foreground">还没有自定义模型。新增后可在工作台规则里为各模块选用。</p>
+
+          <div v-if="modelFormOpen" class="grid gap-3 rounded-[12px] border border-border p-3">
+            <div class="grid gap-3 sm:grid-cols-3">
+              <Label label="展示名">
+                <Input v-model="modelForm.label" placeholder="我的视频模型" />
+              </Label>
+              <Label label="用途">
+                <Select v-model="modelForm.usage" :disabled="!!modelForm.editingKey">
+                  <option value="video">视频</option>
+                  <option value="image">图片</option>
+                </Select>
+              </Label>
+              <Label label="供应商">
+                <Input v-model="modelForm.provider" placeholder="jimeng" />
+              </Label>
+            </div>
+            <div class="grid gap-2">
+              <span class="text-[12px] font-medium text-muted-foreground">支持画幅（不选=开放全部）</span>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="r in allRatioKeys"
+                  :key="r"
+                  type="button"
+                  :class="cn('rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition-colors', modelForm.ratios.includes(r) ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground')"
+                  @click="toggleModelCap('ratios', r)"
+                ><RatioGlyph :ratio="r" :size="12" class="mr-1" />{{ r }}</button>
+              </div>
+            </div>
+            <div class="grid gap-2">
+              <span class="text-[12px] font-medium text-muted-foreground">支持清晰度（不选=开放全部）</span>
+              <div class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="r in modelForm.usage === 'video' ? videoResOptions : imageResOptions"
+                  :key="r.key"
+                  type="button"
+                  :class="cn('rounded-full border px-2.5 py-1 text-[11.5px] transition-colors', modelForm.resolutions.includes(r.key) ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground')"
+                  @click="toggleModelCap('resolutions', r.key)"
+                >{{ r.label }}</button>
+              </div>
+            </div>
+            <div class="flex justify-end gap-2">
+              <Button size="sm" variant="ghost" @click="modelFormOpen = false">取消</Button>
+              <Button size="sm" variant="primary" :disabled="savingModel" @click="submitModelForm">{{ savingModel ? '保存中…' : '保存模型' }}</Button>
+            </div>
+          </div>
+        </div>
+      </Panel>
     </template>
 
     <template v-else-if="tab === 'members'">
@@ -212,7 +277,7 @@
 <script setup lang="ts">
 import { Monitor, Moon, Sun } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
-import { platformLabel } from '~/constants/catalog';
+import { platformLabel, ratiosFor, resolutionsFor, type CustomModelDef } from '~/constants/catalog';
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -257,6 +322,93 @@ const fields = questions.map((q) => ({ key: q.key, label: q.label }));
 
 const profile = ref<any>(null);
 const model = ref<any>(null);
+const customModels = ref<CustomModelDef[]>([]);
+const modelFormOpen = ref(false);
+const savingModel = ref(false);
+const modelForm = reactive({
+  editingKey: '',
+  label: '',
+  usage: 'video' as 'video' | 'image',
+  provider: 'jimeng',
+  ratios: [] as string[],
+  resolutions: [] as string[],
+});
+const allRatioKeys = ratiosFor('graphic').map((r) => r.key);
+const videoResOptions = resolutionsFor('video', 'video').map((r) => ({ key: r.key as string, label: r.label }));
+const imageResOptions = resolutionsFor('image', 'image').map((r) => ({ key: r.key as string, label: r.label }));
+
+const openModelForm = (m?: CustomModelDef) => {
+  if (m) {
+    modelForm.editingKey = m.key;
+    modelForm.label = m.label;
+    modelForm.usage = m.usage;
+    modelForm.provider = m.provider;
+    modelForm.ratios = [...(m.capabilities?.ratios ?? [])];
+    modelForm.resolutions = [...(m.capabilities?.resolutions ?? [])];
+  } else {
+    modelForm.editingKey = '';
+    modelForm.label = '';
+    modelForm.usage = 'video';
+    modelForm.provider = 'jimeng';
+    modelForm.ratios = [];
+    modelForm.resolutions = [];
+  }
+  modelFormOpen.value = true;
+};
+
+const toggleModelCap = (field: 'ratios' | 'resolutions', value: string) => {
+  const list = modelForm[field];
+  modelForm[field] = list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
+};
+
+const submitModelForm = async () => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  savingModel.value = true;
+  try {
+    const body = {
+      label: modelForm.label.trim(),
+      usage: modelForm.usage,
+      provider: modelForm.provider.trim() || 'jimeng',
+      capabilities: { ratios: modelForm.ratios, resolutions: modelForm.resolutions },
+    };
+    if (modelForm.editingKey) {
+      await api.put(`/workspaces/${id}/models/${encodeURIComponent(modelForm.editingKey)}`, body);
+      notify('模型已更新');
+    } else {
+      await api.post(`/workspaces/${id}/models`, body);
+      notify('模型已添加');
+    }
+    modelFormOpen.value = false;
+    await loadCustomModels();
+  } catch (e: any) {
+    notify(e?.message ?? '保存模型失败');
+  } finally {
+    savingModel.value = false;
+  }
+};
+
+const removeModel = async (m: CustomModelDef) => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  try {
+    await api.del(`/workspaces/${id}/models/${encodeURIComponent(m.key)}`);
+    notify('模型已删除');
+    await loadCustomModels();
+  } catch (e: any) {
+    notify(e?.message ?? '删除模型失败');
+  }
+};
+
+const loadCustomModels = async () => {
+  const id = workspace.value?.id;
+  if (!id) return;
+  try {
+    const list = await api.get<any>(`/workspaces/${id}/models`);
+    customModels.value = Array.isArray(list?.custom) ? list.custom : [];
+  } catch { customModels.value = []; }
+};
+
 const members = ref<any[]>([]);
 const membersLoading = ref(false);
 const showMembersSkeleton = useDeferredLoading(membersLoading);
@@ -346,6 +498,7 @@ const load = async () => {
   try {
     try { profile.value = await api.get(`/workspaces/${id}/profile`); track.value = profile.value?.track ?? 'AI自媒体'; theme.value = profile.value?.theme ?? 'plum'; } catch { /* noop */ }
     try { model.value = await api.get(`/workspaces/${id}/model`); } catch { /* noop */ }
+    await loadCustomModels();
     try { members.value = await api.get(`/workspaces/${id}/members`); } catch { members.value = []; }
     try {
       const ed = await api.get(`/workspaces/${id}/editorial-profile`);

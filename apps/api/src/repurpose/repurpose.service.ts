@@ -5,8 +5,10 @@ import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { quote, isMember } from '../common/pricing';
 import {
-  MODELS, SCENE_CONFIG, modelAllowsRatio, modelAllowsResolution, normalizePlatform,   platformsFor, platformLabel
+  SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
+  normalizePlatform, platformsFor, platformLabel
 } from '../common/catalog/catalog';
+import { WorkspacesService } from '../workspaces/workspaces.service';
 import type { ModelKey, PlatformKey, RatioKey, ResolutionKey } from '../common/catalog/catalog';
 import { randomUUID } from 'node:crypto';
 
@@ -27,6 +29,7 @@ export class RepurposeService {
     private readonly ai: AiService,
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
+    private readonly workspaces: WorkspacesService,
   ) {}
 
   private member() {
@@ -120,14 +123,17 @@ export class RepurposeService {
       ? fallback.model
       : String(body.model).trim();
     const modelKey = rawModel as ModelKey;
-    if (!scene.models.includes(modelKey)) {
-      throw new BadRequestException(`model 不支持：${rawModel}。可选：${scene.models.join(' / ')}`);
+    const customModels = this.workspaces.getCustomModels(workspaceId);
+    const allowedModels = allowedModelsForScene('image', customModels);
+    if (!allowedModels.includes(modelKey)) {
+      throw new BadRequestException(`model 不支持：${rawModel}。可选：${allowedModels.join(' / ')}`);
     }
-    const modelDef = MODELS.find((m) => m.key === modelKey)!;
-    if (!modelAllowsRatio(modelDef, ratio)) {
+    const modelDef = resolveModelDef(modelKey, customModels);
+    if (!modelDef) throw new BadRequestException(`model 不支持：${rawModel}`);
+    if (!modelAllowsRatioFor(modelDef, ratio, 'image')) {
       throw new BadRequestException(`ratio 不支持：模型 ${modelDef.label} 不支持比例 ${ratio}`);
     }
-    if (!modelAllowsResolution(modelDef, resolution)) {
+    if (!modelAllowsResolutionFor(modelDef, resolution, 'image')) {
       throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
     }
     return { ratio, resolution, model: modelKey };

@@ -183,7 +183,7 @@ const titles = ref<string[]>([]);
 const coverTitle = ref('');
 const focus = ref('');
 /** 封面画幅统一从场景契约派生，规则旧值用 normalizeRatio 归一 */
-const ratioOptions = coverScene.ratios.map((r) => ({ key: r, label: r }));
+const ratioOptions = coverScene.ratios.map((r) => ({ key: r, label: r, ratio: r }));
 const ratio = ref<RatioKey>(DEFAULT_COVER_RATIO);
 const scriptError = ref('');
 const titleError = ref('');

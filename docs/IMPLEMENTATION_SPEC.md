@@ -266,3 +266,73 @@ export function normalizePlatformConfig(input: { platform_config?: Partial<Works
 ## e2e
 
 新增 `e2e/jimeng-config-matrix-spec.mjs`（覆盖 AC-1～AC-8），并更新 `e2e/round2-verify-spec.mjs`（R2-C1 集合 11、R2-C2 video 6 项、R2-U1 cover 7 项）、`e2e/one-shot-seven-spec.mjs` 如受集合影响。全部用 ego lite 跑。
+
+---
+
+# 第四轮 · 全量平台 + 模型管理 + 比例图标（m02590）
+
+> 来源调研：[FULL_PLATFORM_CATALOG_RESEARCH.md](research/FULL_PLATFORM_CATALOG_RESEARCH.md)、[MODEL_MANAGEMENT_RESEARCH.md](research/MODEL_MANAGEMENT_RESEARCH.md)、[RATIO_ORIENTATION_ICON_RESEARCH.md](research/RATIO_ORIENTATION_ICON_RESEARCH.md)。
+> 目标：工作台配置 01 采集平台 / 05 默认产出全量开放且共用一份清单；模型内置+自定义专门管理并按模块配置；比例选项加横竖图标标识。
+
+## 决策总表
+
+| # | 需求 | 决策 | 性质 |
+|---|---|---|---|
+| H | 采集平台/默认产出全量开放 | 两端 catalog 扩到 43 key（41 真实 + other/saved），所有真实平台 `surfaces` 加 `rules`+`repurpose`；`WorkspaceRulesPanel` 的 `platformOptions`/`formatOptions` 均从 `PLATFORMS` 按 key 派生，排除 `virtual`+`other`；三处 `repurpose.formats` 硬编码 filter 去掉；`COMPLIANCE_PLATFORM_KEYS` 恒 7 不动，执行层能力边界不变 | 两端目录 + 前端 |
+| I | 模型管理（内置+自定义） | 后端 `workspace_settings` 增 `generation_models` 列（`{custom_models: CustomModelDef[]}`），不复用已被文本模型占用的 `model_config`；独立 CRUD `/api/workspaces/:id/models`；三处 service 校验改为内置 ∪ 自定义，自定义按 capabilities 校验；前端 settings `services` tab 加「生成模型管理」Panel（内联表单），`WorkspaceRulesPanel` 三处模型 Select 加 `<optgroup>` 内置/自定义 | 全栈 |
+| J | 比例横竖图标 | 从 `RatioDef.category` 派生，推荐零依赖 SVG 缩略矩形 glyph（按真实 w:h 画 outline，currentColor）；`production`/`cover`/`repurpose`/`WorkspaceRulesPanel` 四处接入；原生 `<option>` 用文字方向符降级 | 前端 |
+
+## 关键契约
+
+```ts
+// 两端 catalog.ts 同步
+type PlatformKey = /* 原 12 */ | 'toutiao' | 'xigua' | 'tencent_video' | 'baijiahao' | 'qiehao'
+  | 'sohu' | 'wangyi' | 'douban' | 'tieba' | 'juejin' | 'csdn' | 'jianshu' | 'xiaoyuzhou'
+  | 'moments' | 'qqzone' | 'weishi' | 'meipai' | 'baidu' | 'wechat_search'
+  | 'tiktok' | 'instagram' | 'facebook' | 'linkedin' | 'threads' | 'pinterest'
+  | 'telegram' | 'medium' | 'substack' | 'reddit' | 'quora' | 'tumblr';
+// douyin.aliases 去掉 'tiktok'；所有真实平台 surfaces 含 'rules'/'repurpose'
+// COVER_DISPLAY_RATIO 给全部新 key 补 {}；COMPLIANCE_PLATFORM_KEYS 保持 7
+
+interface CustomModelDef {
+  key: string;              // `custom:<slug>`，与内置隔离
+  label: string;
+  usage: 'video' | 'image';
+  provider: string;
+  capabilities: { ratios: string[]; resolutions: string[] }; // 空 = 继承场景全集
+  builtin: false;
+  created_at: string;
+}
+type AnyModelDef = ModelDef | CustomModelDef;
+```
+
+## 改动清单
+
+**后端**
+1. 两端 `catalog.ts` 扩容平台（H），两端逐字节镜像；`agentic/tools.registry.ts` description 跟随目录。
+2. `storage.service.ts`：`workspace_settings` 增 `generation_models TEXT DEFAULT '{}'` + ALTER 迁移。
+3. `workspaces.service.ts`：`listGenerationModels/createGenerationModel/updateGenerationModel/deleteGenerationModel`；`modelForWorkspace(id)` 返回内置 ∪ 自定义；删除时检查三处引用（scene.video.models / cover.model / repurpose.model）被引用则 409。
+4. `workspaces.controller.ts`：`GET/POST/PUT/DELETE :id/models`。
+5. `production.service.ts:120-144` / `cover.service.ts:65-97` / `repurpose.service.ts:108-133`：model 校验改 `(内置 keys ∪ workspace 自定义 keys)`；自定义 model 的 ratio/resolution 用 capabilities 校验，内置沿用 `modelAllows*`；400 文案保留 `model`/`ratio`/`resolution` 字段名。
+
+**前端**
+1. 两端镜像的 web `catalog.ts` 扩容（H）；`ModelKey` 放宽为内置 key | `(string & {})`，导出 `CustomModelDef` 类型（与 api 同契约）。
+2. `WorkspaceRulesPanel.vue`：`platformOptions`/`formatOptions` 全量按 key 派生；三处 filter 去硬编码；03/04/05 模型 Select 合并内置+自定义并 `<optgroup>` 分组；比例 chip/Select 加 glyph。
+3. 新增 `apps/web/app/components/ratio/RatioGlyph.vue`：props `{ ratio: string; size?: number }`，从 `RATIOS` 查 `category`/`ratio` 画原生 SVG outline（currentColor，12px），可供 chip 与 Segmented 复用。
+4. `production.vue` / `cover.vue` / `repurpose.vue`：比例选项加 glyph（Segmented 若不支持 slot，改传 `{key,label,ratio}` 在按钮内渲染）；原生 `<option>` 用 `▯/▭/□` 文字前缀降级。
+5. `settings.vue` services tab：新增「生成模型管理」Panel（文本模型条目之后），列表内置只读+自定义可增删改，内联表单（字段 key/label/usage/provider/capabilities），遵循 impeccable refinement（不加 nested cards/kicker/数字编号/modals）。
+
+## 验收契约（e2e 断言）
+
+- **AC-H1 目录镜像**：两端 `PLATFORM_KEYS` 深相等，真实可选平台数 === `kind!=='virtual' && key!=='other'` 数量（43 key 中 41）；`COVER_DISPLAY_RATIO` 覆盖全部 key；`COMPLIANCE_PLATFORM_KEYS` 恒 7。
+- **AC-H2 别名唯一**：`normalizePlatform('tiktok')==='tiktok'`、`('微信视频号')==='wechat_channels'`、`('朋友圈')==='moments'`；无两个 key 归一同一别名。
+- **AC-H3 全量选项**：settings 页 01/05 选项集合按 key 相同且 === 41 真实平台；两处点选联动；保存后 `collect.platforms`/`repurpose.formats`/`platform_config.enabledPlatforms` 三处一致且含所选全量 key。
+- **AC-I1 模型 CRUD**：`POST /workspaces/:id/models` 建 `custom:foo`，`GET` 返回内置 ∪ 自定义；`PUT` 改名；内置 key `POST` → 400/403；被 `platform_config.scene.video.models` 引用时 `DELETE` → 409，解除引用后 200。
+- **AC-I2 校验放宽**：`POST /production` 用 `custom:foo`（usage video, capabilities 支持 9:16/auto）→ 200 且 job 落库；`model:'不存在的模型'` → 400 含字段名；自定义模型 ratio 不在 capabilities → 400 含 `ratio`。
+- **AC-I3 模块配置**：`WorkspaceRulesPanel` 03/04/05 三处模型 Select 有「内置/自定义」分组且可选自定义模型；保存后三处 rules 与 settings GET 一致。
+- **AC-J1 比例图标**：production/cover 页比例按钮含 glyph（`svg`/方向符），settings 画幅 chip 含 glyph；断言按 name 包含比例文本（避免精确匹配因 glyph 失配）。
+- **AC-J2 不回归**：`jimeng-config-matrix-spec.mjs` AC-1~AC-8、`round2-verify-spec.mjs`、`one-shot-seven-spec.mjs` 全绿（AC-8c 保留「小红书图文」文案、AC-8d 联动、R2-P1 合规仍 7）。
+
+## e2e
+
+新增 `e2e/workspace-full-config-spec.mjs`（覆盖 AC-H1~AC-J1），沿用 `ego-harness.mjs` 的 `launch/gotoApp/makeRunner/run/shot/C` 与 demo 登录；全部用 ego lite 跑；回归三套既有 spec 全绿。

@@ -1,7 +1,7 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
-import { normalizePlatform, normalizePlatformConfig, type WorkspacePlatformConfig } from '../common/catalog/catalog';
+import { MODELS, RATIOS, RESOLUTIONS, normalizePlatform, normalizePlatformConfig, type CustomModelDef, type RatioKey, type ResolutionKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 
 const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
 const now = () => new Date().toISOString();
@@ -548,6 +548,99 @@ export class WorkspacesService {
       now(),
     );
     return this.parseModel({ model_config: JSON.stringify(clean) });
+  }
+
+  /* ------------------------- 生成模型管理（内置 + 自定义） ------------------------- */
+
+  private customModelsOf(id: string): CustomModelDef[] {
+    const row: any = this.db.get('SELECT generation_models FROM workspace_settings WHERE workspace_id=?', id);
+    const parsed = this.parseJson(row?.generation_models, {});
+    return Array.isArray(parsed?.custom_models) ? parsed.custom_models : [];
+  }
+
+  /** 供其它 service 读取：某工作台的自定义模型 */
+  getCustomModels(id: string): CustomModelDef[] {
+    return this.customModelsOf(id);
+  }
+
+  private saveCustomModels(id: string, list: CustomModelDef[]) {
+    this.db.run(
+      `INSERT INTO workspace_settings (workspace_id, generation_models, updated_at) VALUES (?,?,?)
+       ON CONFLICT(workspace_id) DO UPDATE SET generation_models=excluded.generation_models, updated_at=excluded.updated_at`,
+      id, JSON.stringify({ custom_models: list }), now(),
+    );
+  }
+
+  listGenerationModels(id: string) {
+    this.assert(id);
+    return { builtin: MODELS, custom: this.customModelsOf(id) };
+  }
+
+  private normalizeCaps(body: any): { ratios: RatioKey[]; resolutions: ResolutionKey[] } {
+    const ratios = Array.isArray(body?.capabilities?.ratios) ? body.capabilities.ratios.map((x: any) => String(x)) : [];
+    const resolutions = Array.isArray(body?.capabilities?.resolutions) ? body.capabilities.resolutions.map((x: any) => String(x)) : [];
+    const badRatio = ratios.find((r: string) => !RATIOS.some((x) => x.key === r));
+    if (badRatio) throw new BadRequestException(`ratio 不支持：${badRatio}`);
+    const badRes = resolutions.find((r: string) => !RESOLUTIONS.some((x) => x.key === r));
+    if (badRes) throw new BadRequestException(`resolution 不支持：${badRes}`);
+    return { ratios, resolutions };
+  }
+
+  createGenerationModel(id: string, body: any) {
+    this.assert(id);
+    const key = String(body?.key ?? '').trim();
+    if (!key || !key.startsWith('custom:')) throw new BadRequestException('key 必须以 custom: 开头');
+    if (MODELS.some((m) => m.key === key)) throw new BadRequestException(`model key 与内置模型冲突：${key}`);
+    const label = String(body?.label ?? '').trim();
+    if (!label) throw new BadRequestException('label 不能为空');
+    const usage = String(body?.usage ?? '').trim();
+    if (usage !== 'video' && usage !== 'image') throw new BadRequestException('usage 必须是 video 或 image');
+    const provider = String(body?.provider ?? '').trim();
+    const list = this.customModelsOf(id);
+    if (list.some((m) => m.key === key)) throw new ConflictException(`自定义模型已存在：${key}`);
+    const rec: CustomModelDef = {
+      key, label, usage: usage as any, provider,
+      capabilities: this.normalizeCaps(body),
+      builtin: false,
+      created_at: now(),
+    };
+    list.push(rec);
+    this.saveCustomModels(id, list);
+    return rec;
+  }
+
+  updateGenerationModel(id: string, key: string, body: any) {
+    this.assert(id);
+    const list = this.customModelsOf(id);
+    const idx = list.findIndex((m) => m.key === key);
+    if (idx < 0) throw new NotFoundException(`自定义模型不存在：${key}`);
+    const cur = list[idx];
+    const next: CustomModelDef = {
+      ...cur,
+      label: body?.label !== undefined ? String(body.label).trim() || cur.label : cur.label,
+      provider: body?.provider !== undefined ? String(body.provider).trim() : cur.provider,
+      capabilities: body?.capabilities !== undefined ? this.normalizeCaps(body) : cur.capabilities,
+    };
+    list[idx] = next;
+    this.saveCustomModels(id, list);
+    return next;
+  }
+
+  deleteGenerationModel(id: string, key: string) {
+    this.assert(id);
+    const list = this.customModelsOf(id);
+    if (!list.some((m) => m.key === key)) throw new NotFoundException(`自定义模型不存在：${key}`);
+    const s = this.settings(id);
+    const used: string[] = [];
+    const scene = s.platform_config?.scene ?? {};
+    for (const sc of ['video', 'cover', 'image'] as const) {
+      if ((scene as any)[sc]?.models?.includes(key)) used.push(sc);
+    }
+    if (s.cover?.model === key) used.push('cover');
+    if (s.repurpose?.model === key) used.push('repurpose');
+    if (used.length) throw new ConflictException(`模型 ${key} 正在被使用（${used.join('/')}），请先解除引用`);
+    this.saveCustomModels(id, list.filter((m) => m.key !== key));
+    return { deleted: key };
   }
 
   receipts(id: string) {

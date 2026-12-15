@@ -132,7 +132,7 @@ import {
 const videoScene = SCENE_CONFIG.video;
 const videoRatioKeys = videoScene.ratios;
 /** 场景选项一律从统一目录派生，禁止在页面手写比例/清晰度/模型 */
-const ratioOptions = videoScene.ratios.map((r) => ({ key: r, label: r }));
+const ratioOptions = videoScene.ratios.map((r) => ({ key: r, label: r, ratio: r }));
 const resolutionOptions = (videoScene.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') }));
 const modelOptions = videoScene.models.map((m) => ({ key: m, label: modelLabel(m) }));
 

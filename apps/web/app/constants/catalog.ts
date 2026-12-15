@@ -24,6 +24,37 @@ export type PlatformKey =
   | 'zhihu'
   | 'x'
   | 'youtube'
+  | 'toutiao'
+  | 'xigua'
+  | 'tencent_video'
+  | 'baijiahao'
+  | 'qiehao'
+  | 'sohu'
+  | 'wangyi'
+  | 'douban'
+  | 'tieba'
+  | 'juejin'
+  | 'csdn'
+  | 'jianshu'
+  | 'xiaoyuzhou'
+  | 'moments'
+  | 'qqzone'
+  | 'weishi'
+  | 'meipai'
+  | 'baidu'
+  | 'wechat_search'
+  | 'tiktok'
+  | 'instagram'
+  | 'facebook'
+  | 'linkedin'
+  | 'threads'
+  | 'pinterest'
+  | 'telegram'
+  | 'medium'
+  | 'substack'
+  | 'reddit'
+  | 'quora'
+  | 'tumblr'
   | 'other'
   | 'saved';
 
@@ -73,7 +104,7 @@ export const PLATFORMS: readonly PlatformDef[] = [
     key: 'douyin',
     label: '抖音',
     shortLabel: '抖音',
-    aliases: ['抖音', 'tiktok', 'dy', 'douyin'],
+    aliases: ['抖音', 'dy', 'douyin'],
     kind: 'video',
     order: 1,
     color: '#111827',
@@ -101,7 +132,7 @@ export const PLATFORMS: readonly PlatformDef[] = [
     kind: 'video',
     order: 3,
     color: '#07c160',
-    surfaces: ['compliance', 'repurpose', 'review', 'rules', 'publish'],
+    surfaces: ['sources', 'library', 'compliance', 'repurpose', 'review', 'agentic', 'rules', 'publish'],
     supportPublish: true,
     supportCompliance: true,
   },
@@ -125,7 +156,7 @@ export const PLATFORMS: readonly PlatformDef[] = [
     kind: 'video',
     order: 5,
     color: '#00a1d6',
-    surfaces: ['sources', 'library', 'compliance'],
+    surfaces: ['sources', 'library', 'compliance', 'repurpose', 'review', 'agentic', 'rules', 'publish'],
     supportPublish: true,
     supportCompliance: true,
   },
@@ -137,7 +168,7 @@ export const PLATFORMS: readonly PlatformDef[] = [
     kind: 'video',
     order: 6,
     color: '#ff4906',
-    surfaces: ['sources', 'library', 'compliance', 'publish'],
+    surfaces: ['sources', 'library', 'compliance', 'repurpose', 'review', 'agentic', 'rules', 'publish'],
     supportPublish: true,
     supportCompliance: true,
   },
@@ -149,7 +180,7 @@ export const PLATFORMS: readonly PlatformDef[] = [
     kind: 'feed',
     order: 7,
     color: '#e6162d',
-    surfaces: ['sources', 'library', 'compliance', 'publish'],
+    surfaces: ['sources', 'library', 'compliance', 'repurpose', 'review', 'agentic', 'rules', 'publish'],
     supportPublish: true,
     supportCompliance: true,
   },
@@ -161,7 +192,7 @@ export const PLATFORMS: readonly PlatformDef[] = [
     kind: 'article',
     order: 8,
     color: '#0066ff',
-    surfaces: ['sources', 'library', 'compliance', 'publish'],
+    surfaces: ['sources', 'library', 'compliance', 'repurpose', 'review', 'agentic', 'rules', 'publish'],
     supportPublish: true,
     supportCompliance: true,
   },
@@ -173,7 +204,7 @@ export const PLATFORMS: readonly PlatformDef[] = [
     kind: 'feed',
     order: 9,
     color: '#0f172a',
-    surfaces: ['sources', 'library', 'agentic'],
+    surfaces: ['sources', 'library', 'repurpose', 'agentic', 'rules'],
     supportPublish: false,
   },
   {
@@ -184,7 +215,348 @@ export const PLATFORMS: readonly PlatformDef[] = [
     kind: 'video',
     order: 10,
     color: '#7f1d1d',
-    surfaces: ['sources', 'library', 'agentic'],
+    surfaces: ['sources', 'library', 'repurpose', 'agentic', 'rules'],
+    supportPublish: false,
+  },
+  {
+    key: 'toutiao',
+    label: '今日头条',
+    shortLabel: '头条',
+    aliases: ['今日头条', '头条', 'toutiao'],
+    kind: 'article',
+    order: 13,
+    color: '#f04142',
+    surfaces: ['rules', 'repurpose', 'sources', 'agentic'],
+    supportPublish: false,
+  },
+  {
+    key: 'xigua',
+    label: '西瓜视频',
+    shortLabel: '西瓜',
+    aliases: ['西瓜视频', '西瓜', 'xigua'],
+    kind: 'video',
+    order: 14,
+    color: '#ff5e00',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'tencent_video',
+    label: '腾讯视频',
+    shortLabel: '腾讯',
+    aliases: ['腾讯视频', '腾讯视频号', 'tencent video', 'qq视频'],
+    kind: 'video',
+    order: 15,
+    color: '#00a0e9',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'baijiahao',
+    label: '百家号',
+    shortLabel: '百家号',
+    aliases: ['百家号', '百度百家号', 'baijiahao'],
+    kind: 'article',
+    order: 16,
+    color: '#4e6ef2',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'qiehao',
+    label: '企鹅号',
+    shortLabel: '企鹅号',
+    aliases: ['企鹅号', '腾讯企鹅号', 'qiehao'],
+    kind: 'article',
+    order: 17,
+    color: '#12b7f5',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'sohu',
+    label: '搜狐号',
+    shortLabel: '搜狐',
+    aliases: ['搜狐号', '搜狐', 'sohu'],
+    kind: 'article',
+    order: 18,
+    color: '#ff6600',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'wangyi',
+    label: '网易号',
+    shortLabel: '网易',
+    aliases: ['网易号', '网易', 'wangyi', '163'],
+    kind: 'article',
+    order: 19,
+    color: '#e60012',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'douban',
+    label: '豆瓣',
+    shortLabel: '豆瓣',
+    aliases: ['豆瓣', 'douban'],
+    kind: 'feed',
+    order: 20,
+    color: '#42bd56',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'tieba',
+    label: '百度贴吧',
+    shortLabel: '贴吧',
+    aliases: ['百度贴吧', '贴吧', 'tieba'],
+    kind: 'feed',
+    order: 21,
+    color: '#4e6ef2',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'juejin',
+    label: '掘金',
+    shortLabel: '掘金',
+    aliases: ['掘金', 'juejin'],
+    kind: 'article',
+    order: 22,
+    color: '#1e80ff',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'csdn',
+    label: 'CSDN',
+    shortLabel: 'CSDN',
+    aliases: ['CSDN', 'csdn'],
+    kind: 'article',
+    order: 23,
+    color: '#fc5531',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'jianshu',
+    label: '简书',
+    shortLabel: '简书',
+    aliases: ['简书', 'jianshu'],
+    kind: 'article',
+    order: 24,
+    color: '#ea6f5a',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'xiaoyuzhou',
+    label: '小宇宙',
+    shortLabel: '小宇宙',
+    aliases: ['小宇宙', '小宇宙播客', 'xiaoyuzhou', 'podcast', '播客'],
+    kind: 'video',
+    order: 25,
+    color: '#f7ba2a',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'moments',
+    label: '微信朋友圈',
+    shortLabel: '朋友圈',
+    aliases: ['朋友圈', '微信朋友圈', 'moments'],
+    kind: 'feed',
+    order: 26,
+    color: '#07c160',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'qqzone',
+    label: 'QQ空间',
+    shortLabel: 'QQ空间',
+    aliases: ['QQ空间', 'qq空间', 'qqzone', 'qzone'],
+    kind: 'feed',
+    order: 27,
+    color: '#12b7f5',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'weishi',
+    label: '微视',
+    shortLabel: '微视',
+    aliases: ['微视', 'weishi'],
+    kind: 'video',
+    order: 28,
+    color: '#ff6600',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'meipai',
+    label: '美拍',
+    shortLabel: '美拍',
+    aliases: ['美拍', 'meipai'],
+    kind: 'video',
+    order: 29,
+    color: '#ff4b8b',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'baidu',
+    label: '百度知道',
+    shortLabel: '知道',
+    aliases: ['百度知道', '知道', 'baidu zhidao'],
+    kind: 'feed',
+    order: 30,
+    color: '#4e6ef2',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'wechat_search',
+    label: '微信搜一搜',
+    shortLabel: '搜一搜',
+    aliases: ['微信搜一搜', '搜一搜', 'wechat search'],
+    kind: 'feed',
+    order: 31,
+    color: '#07c160',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'tiktok',
+    label: 'TikTok',
+    shortLabel: 'TT',
+    aliases: ['TikTok', 'tiktok', '海外抖音', '国际抖音'],
+    kind: 'video',
+    order: 40,
+    color: '#fe2c55',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'instagram',
+    label: 'Instagram',
+    shortLabel: 'IG',
+    aliases: ['Instagram', 'instagram', 'ig', 'ins'],
+    kind: 'feed',
+    order: 41,
+    color: '#e1306c',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'facebook',
+    label: 'Facebook',
+    shortLabel: 'FB',
+    aliases: ['Facebook', 'facebook', 'fb', '脸书'],
+    kind: 'feed',
+    order: 42,
+    color: '#1877f2',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'linkedin',
+    label: 'LinkedIn',
+    shortLabel: '领英',
+    aliases: ['LinkedIn', 'linkedin', '领英'],
+    kind: 'article',
+    order: 43,
+    color: '#0a66c2',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'threads',
+    label: 'Threads',
+    shortLabel: 'Threads',
+    aliases: ['Threads', 'threads'],
+    kind: 'feed',
+    order: 44,
+    color: '#000000',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'pinterest',
+    label: 'Pinterest',
+    shortLabel: 'Pinterest',
+    aliases: ['Pinterest', 'pinterest', 'pin'],
+    kind: 'feed',
+    order: 45,
+    color: '#e60023',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'telegram',
+    label: 'Telegram',
+    shortLabel: 'Telegram',
+    aliases: ['Telegram', 'telegram', '电报'],
+    kind: 'feed',
+    order: 46,
+    color: '#229ed9',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'medium',
+    label: 'Medium',
+    shortLabel: 'Medium',
+    aliases: ['Medium', 'medium'],
+    kind: 'article',
+    order: 47,
+    color: '#000000',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'substack',
+    label: 'Substack',
+    shortLabel: 'Substack',
+    aliases: ['Substack', 'substack', 'newsletter'],
+    kind: 'article',
+    order: 48,
+    color: '#ff6719',
+    surfaces: ['rules', 'repurpose'],
+    supportPublish: false,
+  },
+  {
+    key: 'reddit',
+    label: 'Reddit',
+    shortLabel: 'Reddit',
+    aliases: ['Reddit', 'reddit'],
+    kind: 'feed',
+    order: 49,
+    color: '#ff4500',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'quora',
+    label: 'Quora',
+    shortLabel: 'Quora',
+    aliases: ['Quora', 'quora'],
+    kind: 'article',
+    order: 50,
+    color: '#b92b27',
+    surfaces: ['rules', 'repurpose', 'sources'],
+    supportPublish: false,
+  },
+  {
+    key: 'tumblr',
+    label: 'Tumblr',
+    shortLabel: 'Tumblr',
+    aliases: ['Tumblr', 'tumblr'],
+    kind: 'feed',
+    order: 51,
+    color: '#35465c',
+    surfaces: ['rules', 'repurpose'],
     supportPublish: false,
   },
   {
@@ -220,6 +592,37 @@ export const PLATFORM_KEYS = [
   'zhihu',
   'x',
   'youtube',
+  'toutiao',
+  'xigua',
+  'tencent_video',
+  'baijiahao',
+  'qiehao',
+  'sohu',
+  'wangyi',
+  'douban',
+  'tieba',
+  'juejin',
+  'csdn',
+  'jianshu',
+  'xiaoyuzhou',
+  'moments',
+  'qqzone',
+  'weishi',
+  'meipai',
+  'baidu',
+  'wechat_search',
+  'tiktok',
+  'instagram',
+  'facebook',
+  'linkedin',
+  'threads',
+  'pinterest',
+  'telegram',
+  'medium',
+  'substack',
+  'reddit',
+  'quora',
+  'tumblr',
   'other',
   'saved',
 ] as const satisfies readonly PlatformKey[];
@@ -636,6 +1039,37 @@ export const COVER_DISPLAY_RATIO: Record<PlatformKey, Partial<Record<RatioKey, R
   zhihu: {},
   x: {},
   youtube: {},
+  toutiao: {},
+  xigua: {},
+  tencent_video: {},
+  baijiahao: {},
+  qiehao: {},
+  sohu: {},
+  wangyi: {},
+  douban: {},
+  tieba: {},
+  juejin: {},
+  csdn: {},
+  jianshu: {},
+  xiaoyuzhou: {},
+  moments: {},
+  qqzone: {},
+  weishi: {},
+  meipai: {},
+  baidu: {},
+  wechat_search: {},
+  tiktok: {},
+  instagram: {},
+  facebook: {},
+  linkedin: {},
+  threads: {},
+  pinterest: {},
+  telegram: {},
+  medium: {},
+  substack: {},
+  reddit: {},
+  quora: {},
+  tumblr: {},
   other: {},
   saved: {},
 };
@@ -728,7 +1162,26 @@ export type ImageModelKey =
   | 'seedream-5-0-flash'
   | 'seedream-5-0-lite'
   | 'seedream-4-7';
-export type ModelKey = VideoModelKey | ImageModelKey;
+export type BuiltinModelKey = VideoModelKey | ImageModelKey;
+/** 放宽：内置 key 保留补全，同时允许 `custom:<slug>` 等用户自定义模型 key */
+export type ModelKey = BuiltinModelKey | (string & {});
+
+/** 自定义生成模型（存 workspace_settings.generation_models，不混用文本模型 model_config） */
+export interface CustomModelCapabilities {
+  /** 空数组 = 继承该 usage 的场景全集 */
+  ratios: RatioKey[];
+  resolutions: ResolutionKey[];
+}
+export interface CustomModelDef {
+  key: string;
+  label: string;
+  usage: ModelUsage;
+  provider: string;
+  capabilities: CustomModelCapabilities;
+  builtin: false;
+  created_at: string;
+}
+export type AnyModelDef = ModelDef | CustomModelDef;
 
 export interface ModelDef {
   key: ModelKey;
@@ -832,6 +1285,56 @@ export function modelAllowsResolution(m: ModelDef, k: ResolutionKey): boolean {
   return (m.resolutions ?? base).includes(k);
 }
 
+/** 自定义模型判定：builtin === false */
+export function isCustomModel(m: AnyModelDef): m is CustomModelDef {
+  return (m as any).builtin === false;
+}
+
+/** 某 usage 下的全部模型（内置 + 自定义），按内置在前、自定义按创建顺序 */
+export function allModelsForUsage(u: ModelUsage, custom: readonly CustomModelDef[] = []): AnyModelDef[] {
+  return [...MODELS_BY_USAGE(u), ...custom.filter((m) => m.usage === u)];
+}
+
+/** 某 scene 允许的模型 key 全集：SCENE_CONFIG[scene].models ∪ 匹配 usage 的自定义模型 */
+export function allowedModelsForScene(scene: SceneKey, custom: readonly CustomModelDef[] = []): string[] {
+  const sceneUsage: ModelUsage = scene === 'video' ? 'video' : 'image';
+  const customs = custom.filter((m) => m.usage === sceneUsage).map((m) => m.key);
+  return Array.from(new Set([...SCENE_CONFIG[scene].models, ...customs]));
+}
+
+/** 取模型定义：内置优先，其次 workspace 自定义 */
+export function resolveModelDef(key: string, custom: readonly CustomModelDef[] = []): AnyModelDef | undefined {
+  return MODELS.find((m) => m.key === key) ?? custom.find((m) => m.key === key);
+}
+
+/** ratio 校验：内置沿用 modelAllowsRatio；自定义用 capabilities，空=继承场景全集 */
+export function modelAllowsRatioFor(def: AnyModelDef, ratio: RatioKey, scene?: SceneKey): boolean {
+  if (isCustomModel(def)) {
+    const caps = def.capabilities?.ratios ?? [];
+    if (caps.length === 0) {
+      if (scene) return SCENE_CONFIG[scene].ratios.includes(ratio);
+      return (def.usage === 'video' ? SCENE_CONFIG.video.ratios : SCENE_CONFIG.image.ratios).includes(ratio);
+    }
+    return caps.includes(ratio);
+  }
+  return modelAllowsRatio(def as ModelDef, ratio);
+}
+
+/** resolution 校验：内置沿用 modelAllowsResolution；自定义用 capabilities，空=继承场景全集 */
+export function modelAllowsResolutionFor(def: AnyModelDef, res: ResolutionKey, scene?: SceneKey): boolean {
+  if (isCustomModel(def)) {
+    const caps = def.capabilities?.resolutions ?? [];
+    if (caps.length === 0) {
+      if (scene === 'cover') {
+        return [...(SCENE_CONFIG.cover.resolutions.video ?? []), ...(SCENE_CONFIG.cover.resolutions.image ?? [])].includes(res);
+      }
+      return (def.usage === 'video' ? SCENE_CONFIG.video.resolutions.video : SCENE_CONFIG.image.resolutions.image ?? []).includes(res);
+    }
+    return caps.includes(res);
+  }
+  return modelAllowsResolution(def as ModelDef, res);
+}
+
 /* ---------------------------------- 场景 ---------------------------------- */
 
 export type SceneKey = 'video' | 'cover' | 'image';
@@ -877,12 +1380,12 @@ export const SCENE_CONFIG: Record<SceneKey, SceneConfig> = {
 };
 
 /** 进一步按模型过滤：给 UI 下拉与 Agent/MCP enum 用 */
-export function configForScene(scene: SceneKey, model?: ModelKey): {
+export function configForScene(scene: SceneKey, model?: ModelKey, customModels: readonly CustomModelDef[] = []): {
   ratios: RatioKey[];
   resolutions: { video?: ResolutionKey[]; image?: ResolutionKey[] };
 } {
   const c = SCENE_CONFIG[scene];
-  const m = model ? MODELS.find((x) => x.key === model) : undefined;
+  const m = model ? resolveModelDef(model, customModels) : undefined;
   if (!m) {
     return {
       ratios: [...c.ratios],
@@ -893,10 +1396,10 @@ export function configForScene(scene: SceneKey, model?: ModelKey): {
     };
   }
   return {
-    ratios: c.ratios.filter((r) => modelAllowsRatio(m, r)),
+    ratios: c.ratios.filter((r) => modelAllowsRatioFor(m, r, scene)),
     resolutions: {
-      ...(c.resolutions.video ? { video: c.resolutions.video.filter((r) => modelAllowsResolution(m, r)) } : {}),
-      ...(c.resolutions.image ? { image: c.resolutions.image.filter((r) => modelAllowsResolution(m, r)) } : {}),
+      ...(c.resolutions.video ? { video: c.resolutions.video.filter((r) => modelAllowsResolutionFor(m, r, scene)) } : {}),
+      ...(c.resolutions.image ? { image: c.resolutions.image.filter((r) => modelAllowsResolutionFor(m, r, scene)) } : {}),
     },
   };
 }
