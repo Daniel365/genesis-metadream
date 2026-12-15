@@ -64,6 +64,45 @@ export class WritingService {
     };
   }
 
+  /**
+   * 解析「原稿」：先按稿件表（contents）找，再按选题表（sources）找。
+   * 从选题页点进来带的是 sources.id，之前只查 contents 会直接 404「原稿不存在」，
+   * 这就是「从选题那边点击过来，不会把原文带进来」的服务端一半原因。
+   * sources.fulltext 可能为空（还没转写），此时退回 title，前端会提示先转写。
+   */
+  private resolveSource(
+    workspaceId: string,
+    sourceId: string,
+  ): { text: string; title: string; kind: 'content' | 'source'; hasFulltext: boolean } | null {
+    const c = this.db.get<any>('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', sourceId, workspaceId);
+    if (c) return { text: String(c.body ?? ''), title: String(c.title ?? ''), kind: 'content', hasFulltext: !!c.body };
+
+    const s = this.db.get<any>('SELECT * FROM sources WHERE id = ? AND workspace_id = ?', sourceId, workspaceId);
+    if (s) {
+      const full = String(s.fulltext ?? '').trim();
+      return {
+        text: full || String(s.title ?? ''),
+        title: String(s.title ?? ''),
+        kind: 'source',
+        hasFulltext: !!full,
+      };
+    }
+    return null;
+  }
+
+  /** 给前端「带入原文」用：选题/稿件的原文与来源类型一次取回 */
+  sourcePreview(workspaceId: string, sourceId: string) {
+    const r = this.resolveSource(workspaceId, sourceId);
+    if (!r) throw new NotFoundException('原稿或选题不存在');
+    return {
+      source_id: sourceId,
+      kind: r.kind,
+      title: r.title,
+      text: r.text,
+      has_fulltext: r.hasFulltext,
+    };
+  }
+
   private member() {
     const bal = this.billing.balance();
     return isMember({ sku: bal.member_sku, expires_at: bal.member_expires_at });
@@ -134,10 +173,10 @@ export class WritingService {
     let sourceText = dto.text ?? '';
     let sourceTitle = '';
     if (dto.source_id) {
-      const c = this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', dto.source_id, workspaceId);
-      if (!c) throw new NotFoundException('原稿不存在');
-      sourceText = sourceText || c.body;
-      sourceTitle = c.title;
+      const r = this.resolveSource(workspaceId, dto.source_id);
+      if (!r) throw new NotFoundException('原稿或选题不存在');
+      sourceText = sourceText || r.text;
+      sourceTitle = r.title;
     }
     const q = this.quoteFor(dto);
     this.billing.charge(
@@ -167,6 +206,7 @@ export class WritingService {
             length: dto.length,
             requirements: habitInput.requirements,
             avoid: habitInput.avoid,
+            skills: dto.skills,
           });
           return { variants: out };
         }

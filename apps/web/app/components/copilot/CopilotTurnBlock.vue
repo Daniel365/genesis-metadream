@@ -66,8 +66,21 @@
           @retry="emit('retry', turn)"
           @navigate="emit('navigate')"
         />
+        <!--
+          还没有 outcome（例如等待用户确认）但助手已经说了话：这段也必须显示。
+          旧实现整块挂在 v-if="turn.outcome" 上，而 outcome 要等整轮结束才生成，
+          于是「好，按这句话出片…」在等待确认期间完全不可见——用户只看到步骤卡和确认按钮，
+          既不知道助手打算做什么，也没有复制入口。
+        -->
+        <div
+          v-else-if="turn.assistantText"
+          class="mt-2 rounded-xl border border-border bg-secondary/25 px-3 py-2.5"
+          data-layer="L2-text"
+        >
+          <p class="whitespace-pre-wrap text-[12.5px] leading-relaxed text-foreground">{{ turn.assistantText }}</p>
+        </div>
         <CopilotMessageActions
-          v-if="turn.outcome"
+          v-if="turn.outcome || turn.assistantText"
           class="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/turn:opacity-100 focus-within:opacity-100"
           :message-id="assistantMessageId"
           variant="assistant"

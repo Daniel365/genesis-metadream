@@ -13,7 +13,6 @@ export type JobType =
   | 'collection'
   | 'knowledge_analysis'
   | 'deep_article'
-  | 'xhs'
   | 'cover'
   | 'review';
 
@@ -65,6 +64,9 @@ export class JobsService {
     try {
       if (!run) throw new Error('任务执行器缺失');
       const result = await run();
+      // 降级交付（如「没取到视频直链，只给了文案」）不算完成承诺的服务，不该收钱。
+      // 任务仍标 success——用户确实拿到了东西，前端要能展示；但 credits 退回去。
+      const partial = Boolean(result && typeof result === 'object' && (result as any).partial);
       this.db.run(
         'UPDATE jobs SET status=?, result=?, finished_at=? WHERE id=?',
         'success',
@@ -72,18 +74,45 @@ export class JobsService {
         now(),
         id,
       );
+      if (partial && job.credits > 0) {
+        const label = (JSON.parse(job.payload || '{}').__label as string) || '任务';
+        try {
+          this.db.tx(() => {
+            this.db.run('UPDATE jobs SET refunded=1 WHERE id=?', id);
+            this.billing.refund('refund', `${label} 降级交付自动退分`, job.credits, id, job.workspace_id);
+          });
+        } catch (refundErr: any) {
+          // 退分失败不能把已经成功的任务改成失败，也不能让异常逃出去
+          this.logger.error(`降级退分失败（任务仍是 success）：${refundErr?.message ?? String(refundErr)}`);
+        }
+      }
     } catch (e: any) {
       const label = (JSON.parse(job.payload || '{}').__label as string) || '任务';
-      this.db.tx(() => {
-        this.db.run(
-          'UPDATE jobs SET status=?, error=?, refunded=1, finished_at=? WHERE id=?',
-          'failed',
-          e?.message ?? String(e),
-          now(),
-          id,
-        );
-        this.billing.refund('refund', `${label} 失败自动退分`, job.credits, id, job.workspace_id);
-      });
+      // 失败处理本身绝不能再抛：内层 tx 若崩（历史上是嵌套 BEGIN），异常逃出 setImmediate
+      // 会杀掉整个 API 进程，用户看到的就是「点一下提取，服务直接挂」。
+      try {
+        this.db.tx(() => {
+          this.db.run(
+            'UPDATE jobs SET status=?, error=?, refunded=1, finished_at=? WHERE id=?',
+            'failed',
+            e?.message ?? String(e),
+            now(),
+            id,
+          );
+          this.billing.refund('refund', `${label} 失败自动退分`, job.credits, id, job.workspace_id);
+        });
+      } catch (nested: any) {
+        // 退分失败也要把任务标成失败，否则前端会永远轮询 running
+        try {
+          this.db.run(
+            'UPDATE jobs SET status=?, error=?, finished_at=? WHERE id=?',
+            'failed',
+            `${e?.message ?? String(e)}（退分失败：${nested?.message ?? String(nested)}）`,
+            now(),
+            id,
+          );
+        } catch { /* 数据库都不可写时只能放弃，但绝不向上抛 */ }
+      }
     } finally {
       this.registry.delete(id);
     }

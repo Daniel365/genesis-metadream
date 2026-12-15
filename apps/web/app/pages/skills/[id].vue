@@ -70,8 +70,41 @@
         </Panel>
       </div>
 
-      <Panel title="渐进披露预览" description="注入给 AI 的是这段 name + description 摘要（不会直接塞入 SKILL.md 全文）。">
-        <pre class="overflow-x-auto rounded-lg bg-secondary p-3 font-mono text-[11.5px] leading-relaxed">{{ contextPreview }}</pre>
+      <Panel
+        title="注入给 AI 的内容"
+        description="两层：先给所有挂载技能的名称+简介（第一层），用户在成稿页勾选的技能再注入 SKILL.md 正文（第二层，最多 6000 字）。"
+      >
+        <div class="space-y-3">
+          <div>
+            <div class="mb-1.5 flex items-center gap-2 text-[11.5px] text-muted">
+              <span class="rounded-full bg-secondary px-2 py-0.5 font-mono">L1 摘要</span>
+              <span>所有启用且挂载的技能都会带上</span>
+            </div>
+            <pre class="overflow-x-auto rounded-lg bg-secondary p-3 font-mono text-[11.5px] leading-relaxed">{{ contextPreview }}</pre>
+          </div>
+          <div>
+            <div class="mb-1.5 flex items-center gap-2 text-[11.5px] text-muted">
+              <span class="rounded-full bg-secondary px-2 py-0.5 font-mono">L2 正文</span>
+              <span>{{ bodyLength ? `${bodyLength} 字，勾选后全文注入` : '没有正文，勾选也不会产生约束' }}</span>
+            </div>
+            <pre
+              v-if="bodyPreview"
+              class="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg bg-secondary p-3 font-mono text-[11.5px] leading-relaxed"
+              data-skill-body
+              >{{ bodyPreview }}</pre
+            >
+            <Empty
+              v-else
+              mark="空"
+              title="这条技能只有摘要"
+              :description="
+                skill?.source === 'github'
+                  ? '重新安装一次即可拉到 SKILL.md 正文。'
+                  : '内置技能已带正文，可卸载后重装恢复。'
+              "
+            />
+          </div>
+        </div>
       </Panel>
     </template>
     <Empty v-else mark="技" title="Skill 不存在" description="可能已被卸载。" />
@@ -100,6 +133,8 @@ const pending = ref(true);
 const contextPreview = computed(() =>
   skill.value ? JSON.stringify([{ name: skill.value.name, description: skill.value.description }], null, 2) : '',
 );
+const bodyPreview = computed(() => (skill.value?.body ?? '').trim());
+const bodyLength = computed(() => bodyPreview.value.length);
 
 const load = async () => {
   pending.value = true;

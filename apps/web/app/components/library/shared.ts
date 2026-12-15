@@ -1,3 +1,5 @@
+import { normalizePlatform, platformLabel, platformsFor } from '~/constants/catalog';
+
 export interface LibraryItem {
   id: number;
   title: string;
@@ -25,22 +27,22 @@ export interface LibraryFilters {
   types: string[];
 }
 
-export const sourceOptions = [
-  { value: 'douyin', label: '抖音' },
-  { value: 'xiaohongshu', label: '小红书' },
-  { value: 'wechat', label: '微信公众号' },
-  { value: 'bilibili', label: 'B站' },
-  { value: 'youtube', label: 'YouTube' },
-  { value: 'x', label: 'X' },
-  { value: 'other', label: '其他' },
-];
+/** 素材库来源选项由目录 library surface 派生，中文名不再写死。 */
+export const sourceOptions = platformsFor('library').map((p) => ({ value: p.key, label: p.label }));
 
-export const sourceLabel = (s: string) => sourceOptions.find((o) => o.value === s)?.label ?? s ?? '—';
+export const sourceLabel = (s: string) => {
+  const key = normalizePlatform(s);
+  return sourceOptions.find((o) => o.value === key)?.label ?? platformLabel(key) ?? '—';
+};
 
-export const sourceColor = (s: string) => ({
+const SOURCE_COLOR: Record<string, string> = {
   douyin: 'bg-rose-400', xiaohongshu: 'bg-red-400', wechat: 'bg-emerald-400',
-  bilibili: 'bg-sky-400', youtube: 'bg-red-500', x: 'bg-foreground', other: 'bg-muted-foreground',
-}[s] ?? 'bg-muted-foreground');
+  wechat_channels: 'bg-emerald-500', bilibili: 'bg-sky-400', kuaishou: 'bg-orange-400',
+  weibo: 'bg-red-400', zhihu: 'bg-blue-500', youtube: 'bg-red-500', x: 'bg-foreground',
+  other: 'bg-muted-foreground', saved: 'bg-muted-foreground',
+};
+
+export const sourceColor = (s: string) => SOURCE_COLOR[normalizePlatform(s)] ?? 'bg-muted-foreground';
 
 export const formatTime = (value?: string) => {
   if (!value) return '—';

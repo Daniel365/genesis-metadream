@@ -87,6 +87,7 @@
 
 <script setup lang="ts">
 import { Plus } from 'lucide-vue-next';
+import { platformLabel } from '~/constants/catalog';
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -113,7 +114,7 @@ const allSteps = [
   { index: '02', label: '成稿', hint: '选择风格，生成并打磨口播稿', to: '/writing', stage: 'writing' },
   { index: '03', label: '成片（待开发）', hint: '视频包装与语音合成开发中', to: '/production', stage: 'production', disabled: true },
   { index: '04', label: '视频封面', hint: '用文稿、视频和人物照制作封面', to: '/cover', stage: 'cover' },
-  { index: '05', label: '一稿多吃', hint: '把定稿转成公众号长文、小红书图文和配图', to: '/repurpose', stage: 'repurpose' },
+  { index: '05', label: '一稿多吃', hint: `把定稿转成${platformLabel('wechat')}长文、${platformLabel('xiaohongshu')}图文和配图`, to: '/repurpose', stage: 'repurpose' },
   { index: '06', label: '复盘', hint: '按账号查看作品数据与表现', to: '/publish', stage: 'review' },
 ];
 const steps = computed(() => allSteps.filter((s) => stageEnabled(s.stage)));

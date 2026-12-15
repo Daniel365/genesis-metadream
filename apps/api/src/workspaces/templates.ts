@@ -5,6 +5,7 @@
  *  2) 每个阶段的默认规则（采集、写稿、封面、一稿多吃、复盘）。
  * 之后所有规则都落在 workspace_settings 上，按工作台独立保存、互不影响。
  */
+import { normalizePlatformConfig, platformLabel } from '../common/catalog/catalog';
 
 export type StageKey = 'sources' | 'writing' | 'production' | 'cover' | 'repurpose' | 'review';
 
@@ -99,14 +100,14 @@ const AI_MEDIA: WorkspaceTemplate = {
     skills: [],
   },
   cover: { ratios: ['3:4', '9:16', '1:1'], focus: 'person', style: '大字标题 + 人物抠图', title_count: 5 },
-  repurpose: { formats: ['wechat', 'xhs'], image_count: 6, theme: 'plum', article_type: '观点长文' },
+  repurpose: { formats: ['wechat', 'xiaohongshu', 'wechat_channels'], image_count: 6, theme: 'plum', article_type: '观点长文' },
   review: { window_days: 7, metrics: ['播放', '完播', '点赞', '涨粉'], auto_sync: false },
 };
 
 const XHS_GRAPHIC: WorkspaceTemplate = {
   key: 'xhs_graphic',
-  label: '小红书图文',
-  summary: '图文笔记为主，选题偏收藏率，成稿直接出 1～12 张图卡。',
+  label: `${platformLabel('xiaohongshu')}图文`,
+  summary: `${platformLabel('xiaohongshu')}图文笔记为主，选题偏收藏率，成稿直接出 1～12 张图卡。`,
   hint: '适合做生活方式、干货清单、好物种草类账号。',
   stages: { sources: true, writing: true, production: false, cover: false, repurpose: true, review: true },
   collect: {
@@ -128,14 +129,14 @@ const XHS_GRAPHIC: WorkspaceTemplate = {
     skills: ['清单体'],
   },
   cover: { ratios: ['3:4'], focus: 'title', style: '柔和背景 + 手写标题', title_count: 5 },
-  repurpose: { formats: ['xhs'], image_count: 9, theme: 'amber', article_type: '清单体' },
+  repurpose: { formats: ['xiaohongshu', 'weibo', 'zhihu'], image_count: 9, theme: 'amber', article_type: '清单体' },
   review: { window_days: 7, metrics: ['曝光', '收藏', '点赞', '涨粉'], auto_sync: false },
 };
 
 const WECHAT_LONG: WorkspaceTemplate = {
   key: 'wechat_long',
-  label: '公众号长文',
-  summary: '长文为主，重逻辑与结构，封面只做头图。',
+  label: `${platformLabel('wechat')}长文`,
+  summary: `${platformLabel('wechat')}长文为主，重逻辑与结构，封面只做头图。`,
   hint: '适合做行业分析、深度观点、品牌内容。',
   stages: { sources: true, writing: true, production: false, cover: true, repurpose: true, review: true },
   collect: {
@@ -186,7 +187,7 @@ const VIDEO_PROD: WorkspaceTemplate = {
     skills: ['口播钩子'],
   },
   cover: { ratios: ['9:16'], focus: 'person', style: '高对比标题', title_count: 5 },
-  repurpose: { formats: ['xhs', 'wechat'], image_count: 6, theme: 'green', article_type: '口播转图文' },
+  repurpose: { formats: ['xiaohongshu', 'wechat', 'wechat_channels', 'kuaishou'], image_count: 6, theme: 'green', article_type: '口播转图文' },
   review: { window_days: 7, metrics: ['播放', '完播', '点赞', '评论'], auto_sync: true },
 };
 
@@ -236,15 +237,19 @@ export const STAGE_META: Array<{ key: StageKey; index: string; label: string; pa
   { key: 'review', index: '06', label: '复盘', path: '/publish', rule: 'review_rules' },
 ];
 
-/** 由模板生成一份完整规则快照（写入 workspace_settings 的四列 JSON） */
+/** 由模板生成一份完整规则快照（写入 workspace_settings 的各列 JSON） */
 export function rulesFromTemplate(t: WorkspaceTemplate) {
+  const collect_rules = { ...t.collect };
+  const repurpose_rules = { ...t.repurpose };
   return {
     stage_enabled: { ...t.stages },
-    collect_rules: { ...t.collect },
+    collect_rules,
     writing_rules: { ...t.writing },
     cover_rules: { ...t.cover },
-    repurpose_rules: { ...t.repurpose },
+    repurpose_rules,
     review_rules: { ...t.review },
     display_rules: { grid_columns: DEFAULT_GRID_COLUMNS },
+    // 工作台统一平台配置：采集平台 ∪ 一稿多吃产出平台（归一为 catalog key）
+    platform_config: normalizePlatformConfig({ collect: collect_rules, repurpose: repurpose_rules }),
   };
 }

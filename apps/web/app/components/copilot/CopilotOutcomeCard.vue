@@ -27,8 +27,8 @@
         <div v-if="outcome.links.length || showRetry" class="mt-1 flex flex-wrap items-center gap-1.5">
           <NuxtLink
             v-for="link in outcome.links"
-            :key="link.to"
-            :to="link.to"
+            :key="`${link.to}-${link.label}`"
+            :to="link.query ? { path: link.to, query: link.query } : link.to"
             class="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] text-foreground/85 transition-colors hover:border-primary/50 hover:text-foreground"
             @click="emit('navigate')"
           >

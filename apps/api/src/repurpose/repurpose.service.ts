@@ -1,15 +1,24 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { quote, isMember } from '../common/pricing';
+import {
+  MODELS, SCENE_CONFIG, modelAllowsRatio, modelAllowsResolution, normalizePlatform,   platformsFor, platformLabel
+} from '../common/catalog/catalog';
+import type { ModelKey, PlatformKey, RatioKey, ResolutionKey } from '../common/catalog/catalog';
 import { randomUUID } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
 
 const THEMES = ['classic_blue', 'book_purple', 'fresh_green', 'warm_magazine', 'minimal_black_gold'];
+
+/** 存量兼容：读取时经 catalog 归一（xhs → xiaohongshu），新写入一律稳定 key。 */
+function canonicalFormat(format?: string): PlatformKey {
+  return normalizePlatform(format ?? '');
+}
 
 @Injectable()
 export class RepurposeService {
@@ -26,14 +35,14 @@ export class RepurposeService {
   }
 
   list(workspaceId: string, format?: string) {
-    const rows = format
-      ? this.db.all('SELECT * FROM repurpose_outputs WHERE workspace_id=? AND format=? ORDER BY created_at DESC LIMIT 50', workspaceId, format)
-      : this.db.all('SELECT * FROM repurpose_outputs WHERE workspace_id=? ORDER BY created_at DESC LIMIT 50', workspaceId);
+    const canonical = canonicalFormat(format);
+    const all = this.db.all('SELECT * FROM repurpose_outputs WHERE workspace_id=? ORDER BY created_at DESC LIMIT 200', workspaceId) as any[];
+    const rows = canonical ? all.filter((r) => canonicalFormat(r.format) === canonical).slice(0, 50) : all.slice(0, 50);
     return rows.map((r) => ({
       id: r.id,
       content_id: r.content_id,
       revision_id: r.revision_id,
-      format: r.format,
+      format: canonicalFormat(r.format),
       title: r.title,
       article_type: r.article_type,
       theme: r.theme,
@@ -52,7 +61,7 @@ export class RepurposeService {
       id: r.id,
       content_id: r.content_id,
       revision_id: r.revision_id,
-      format: r.format,
+      format: canonicalFormat(r.format),
       title: r.title,
       body: r.body,
       images: JSON.parse(r.images ?? '[]'),
@@ -62,8 +71,78 @@ export class RepurposeService {
     };
   }
 
-  quoteFor(body: { format: string; images?: number; cards?: number }) {
-    if (body.format === 'xhs') {
+  /** 工作台统一平台清单：优先 platform_config.enabledPlatforms，回落 collect_rules.platforms */
+  private workspacePlatforms(workspaceId: string): PlatformKey[] {
+    const row = this.db.get('SELECT platform_config, collect_rules FROM workspace_settings WHERE workspace_id = ?', workspaceId) as any;
+    let pc: any = {};
+    try { pc = JSON.parse(row?.platform_config || '{}'); } catch { pc = {}; }
+    if (Array.isArray(pc?.enabledPlatforms)) return pc.enabledPlatforms.map((k: string) => canonicalFormat(k));
+    let collect: any = {};
+    try { collect = JSON.parse(row?.collect_rules || '{}'); } catch { collect = {}; }
+    return Array.isArray(collect?.platforms) ? collect.platforms.map((k: string) => canonicalFormat(k)) : [];
+  }
+
+  /** 校验产出平台：format ∈ enabledPlatforms ∩ surfaces('repurpose')；enabledPlatforms 为空不限制 */
+  private assertFormatAllowed(workspaceId: string, format: PlatformKey) {
+    const allowedSurfaces = platformsFor('repurpose').map((p) => p.key);
+    const enabled = this.workspacePlatforms(workspaceId);
+    if (!enabled.length) return;
+    if (!enabled.includes(format) || !allowedSurfaces.includes(format)) {
+      throw new BadRequestException(`平台不支持：format ${format} 不在工作台已启用的一稿多吃平台内`);
+    }
+  }
+
+  /**
+   * 解析/校验即梦三件套。仅 xiaohongshu 图卡生效；其余 format 原样返回缺省值，不校验。
+   */
+  private resolveImageOptions(workspaceId: string, format: PlatformKey, body: { ratio?: string; ratios?: string[]; resolution?: string; model?: string }) {
+    const defaults = SCENE_CONFIG.image.defaults;
+    const fallback = { ratio: defaults.ratio as RatioKey, resolution: defaults.resolution as ResolutionKey, model: defaults.model as ModelKey };
+    if (format !== 'xiaohongshu') return fallback;
+    const scene = SCENE_CONFIG.image;
+    const requestedRatio = body.ratio ?? (Array.isArray(body.ratios) && body.ratios.length ? body.ratios[0] : undefined);
+    const rawRatio = requestedRatio === undefined || requestedRatio === null || String(requestedRatio).trim() === ''
+      ? fallback.ratio
+      : String(requestedRatio).trim();
+    const ratio = rawRatio as RatioKey;
+    if (!scene.ratios.includes(ratio)) {
+      throw new BadRequestException(`ratio 不支持：${rawRatio}。可选：${scene.ratios.join(' / ')}`);
+    }
+    const rawResolution = body.resolution === undefined || body.resolution === null || String(body.resolution).trim() === ''
+      ? fallback.resolution
+      : String(body.resolution).trim().toLowerCase();
+    const resolution = rawResolution as ResolutionKey;
+    const imageResolutions = scene.resolutions.image ?? [];
+    if (!imageResolutions.includes(resolution)) {
+      throw new BadRequestException(`resolution 不支持：${rawResolution}。可选：${imageResolutions.join(' / ')}`);
+    }
+    const rawModel = body.model === undefined || body.model === null || String(body.model).trim() === ''
+      ? fallback.model
+      : String(body.model).trim();
+    const modelKey = rawModel as ModelKey;
+    if (!scene.models.includes(modelKey)) {
+      throw new BadRequestException(`model 不支持：${rawModel}。可选：${scene.models.join(' / ')}`);
+    }
+    const modelDef = MODELS.find((m) => m.key === modelKey)!;
+    if (!modelAllowsRatio(modelDef, ratio)) {
+      throw new BadRequestException(`ratio 不支持：模型 ${modelDef.label} 不支持比例 ${ratio}`);
+    }
+    if (!modelAllowsResolution(modelDef, resolution)) {
+      throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
+    }
+    return { ratio, resolution, model: modelKey };
+  }
+
+  quoteFor(body: { format: string; images?: number; cards?: number; ratio?: string; ratios?: string[]; resolution?: string; model?: string; workspaceId?: string }) {
+    if (body?.format !== undefined) {
+      const format = canonicalFormat(body.format);
+      if (body.workspaceId) this.assertFormatAllowed(body.workspaceId, format);
+      if (format === 'xiaohongshu') {
+        this.resolveImageOptions(body.workspaceId ?? '', format, body);
+        return quote('deep_article', { images: 0 }, this.member());
+      }
+    }
+    if (canonicalFormat(body.format) === 'xiaohongshu') {
       const cards = Math.max(1, Math.min(12, body.cards ?? 6));
       return quote('deep_article', { images: 0 }, this.member());
     }
@@ -73,10 +152,15 @@ export class RepurposeService {
   async start(workspaceId: string, body: any) {
     const content = this.db.get('SELECT * FROM contents WHERE id = ? AND workspace_id = ?', body.content_id, workspaceId);
     if (!content) throw new NotFoundException('母稿不存在');
-    const q = this.quoteFor(body);
+    const format = canonicalFormat(body.format);
+    this.assertFormatAllowed(workspaceId, format);
+    const imageOptions = this.resolveImageOptions(workspaceId, format, body);
+    const payload = { ...body, format, ratio: imageOptions.ratio, resolution: imageOptions.resolution, model: imageOptions.model };
+    if (Array.isArray(body.ratios)) payload.ratios = body.ratios;
+    const q = this.quoteFor({ ...payload, workspaceId });
     this.billing.charge(
       'deep_article',
-      body.format === 'xhs' ? '小红书图文' : '公众号长文',
+      format === 'xiaohongshu' ? `${platformLabel('xiaohongshu')}图文` : `${platformLabel('wechat')}长文`,
       q.credits,
       body.content_id,
       workspaceId,
@@ -84,23 +168,29 @@ export class RepurposeService {
     const outId = uid();
     const job = this.jobs.enqueue({
       workspaceId,
-      type: body.format === 'xhs' ? 'xhs' : 'deep_article',
-      label: body.format === 'xhs' ? '小红书图文' : '公众号长文',
+      type: 'deep_article',
+      label: format === 'xiaohongshu' ? `${platformLabel('xiaohongshu')}图文` : `${platformLabel('wechat')}长文`,
       credits: q.credits,
-      payload: body,
+      payload,
       run: async () => {
-        if (body.format === 'xhs') {
+        if (format === 'xiaohongshu') {
           const cards = await this.ai.xhsCards(content.title, content.body, body.cards ?? 6);
+          const stamped = cards.map((c: any) => ({
+            ...c,
+            ratio: imageOptions.ratio,
+            resolution: imageOptions.resolution,
+            model: imageOptions.model,
+          }));
           this.db.run(
             'INSERT INTO repurpose_outputs (id,workspace_id,content_id,revision_id,format,title,body,images,theme,article_type,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
             outId,
             workspaceId,
             body.content_id,
             body.revision_id ?? content.revision ?? '1',
-            'xhs',
+            'xiaohongshu',
             content.title,
             cards.map((c) => `${c.heading}\n${c.text}`).join('\n\n'),
-            JSON.stringify(cards),
+            JSON.stringify(stamped),
             body.theme ?? THEMES[1],
             'cards',
             now(),
@@ -130,7 +220,15 @@ export class RepurposeService {
         return { output_id: outId };
       },
     });
-    return { job_id: job.id, output_id: outId, credits: q.credits, breakdown: q.breakdown };
+    return {
+      job_id: job.id,
+      output_id: outId,
+      credits: q.credits,
+      breakdown: q.breakdown,
+      ratio: imageOptions.ratio,
+      resolution: imageOptions.resolution,
+      model: imageOptions.model,
+    };
   }
 
   saveTheme(id: string, theme: string, workspaceId?: string) {

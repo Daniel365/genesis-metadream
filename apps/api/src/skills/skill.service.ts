@@ -1,5 +1,6 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+import { StorageService } from '../storage/storage.service';
 import {
   GithubRepoItem,
   GithubSearchResult,
@@ -50,24 +51,70 @@ const GITHUB_API = 'https://api.github.com/search/repositories';
 const RAW_BASE = 'https://raw.githubusercontent.com';
 
 /** 内置示例技能：开箱即可在「已安装」看到，并默认挂到对应环节。 */
-const BUILTIN: Array<{ id: string; name: string; description: string; surfaces: SkillSurface[] }> = [
+const BUILTIN: Array<{ id: string; name: string; description: string; surfaces: SkillSurface[]; body: string }> = [
   {
     id: 'builtin-script-polish',
     name: '口播稿润色',
     description: '把口播稿按短视频节奏润色，突出结论与钩子；触发词：润色、口播、脚本。',
     surfaces: ['writing', 'global'],
+    body: `# 口播稿润色
+
+## 何时用
+用户要把一段文字改成「能直接对着镜头念」的口播稿时。
+
+## 硬性要求
+1. 开头 3 秒必须给出信息增量：反常识判断、具体数字、或一个让人想听下去的问题。禁止「大家好」「今天想聊聊」这类暖场。
+2. 每句话不超过 25 个字。超过就断句，不要用逗号硬连。
+3. 一段只讲一件事。出现「另外」「顺便」就把那半句拆成新段落。
+4. 结论前置：先说判断，再说理由。观众随时可能划走，把最重要的放在最前面。
+5. 口语优先：把书面连接词（因此、综上、基于此）换成口语（所以说、你看、结果就是）。
+6. 删掉所有不承载信息的修饰：非常、十分、极其、可以说、某种程度上。
+7. 结尾给一个可执行动作或一个开放问题，不要用「希望对你有帮助」。
+
+## 禁止
+- 不使用「第一、第二、第三」这种念出来很硬的编号，改成自然过渡。
+- 不堆形容词，一个观点配一个具体例子。
+- 不写无法验证的绝对化表述（最好、第一、保证、100%）。`,
   },
   {
     id: 'builtin-source-digest',
     name: '素材摘要提炼',
     description: '把采集到的长素材压成三句话摘要与可复用观点；触发词：摘要、提炼、素材。',
     surfaces: ['sources'],
+    body: `# 素材摘要提炼
+
+## 输出结构
+1. 一句话结论：这条素材最值得拿走的判断。
+2. 三条支撑事实：原文里能直接引用的数字、案例或原话。
+3. 可复用观点：能迁移到其它选题的抽象结论（去掉具体人名品牌）。
+4. 可用切口：三个能直接当口播开头的角度。
+
+## 规则
+- 只用原文出现过的信息，不补充外部知识，不推测作者意图。
+- 数字必须原样保留，不改写不四舍五入。
+- 原文没有的观点标注「（原文未展开）」，不要替它编。
+- 摘要总长不超过原文的 15%。`,
   },
   {
     id: 'builtin-cover-title',
     name: '封面标题生成',
     description: '按反常识/数字钩子生成封面标题候选；触发词：标题、封面、钩子。',
     surfaces: ['production', 'cover'],
+    body: `# 封面标题生成
+
+## 生成规则
+一次给 6 条候选，覆盖四种钩子：
+1. 反常识：先给一个和直觉相反的判断（「越努力越没流量」）。
+2. 具体数字：标题里带一个真实数字（「3 个月 0 到 8 万粉」）。
+3. 身份指向：明确说给谁看（「给做知识口播的人」）。
+4. 代价/损失：说清不看会失去什么。
+
+## 硬约束
+- 每条不超过 16 个字，超过在封面会被截断。
+- 不用问号开头（问句在信息流里点击率低于陈述句）。
+- 不出现绝对化用语：最、第一、唯一、保证、100%。
+- 不用「震惊」「必看」「速看」这类已被平台判为标题党的词。
+- 数字必须能在正文里找到出处，找不到就不用。`,
   },
 ];
 
@@ -206,20 +253,86 @@ export function suggestSurfaces(description: string, name = ''): SkillSurface[] 
 }
 
 @Injectable()
-export class SkillService {
+export class SkillService implements OnModuleInit {
   private readonly logger = new Logger(SkillService.name);
+  /** 内存是读写缓存，SQLite 是真相源：进程重启后技能/挂载/启停都还在。 */
   private readonly skills = new Map<string, Skill>();
   private readonly mountStore = new Map<string, SkillMount>();
+  /** SKILL.md 正文（渐进披露第二层）：只在用户显式选中该技能时才注入模型 */
+  private readonly bodies = new Map<string, string>();
   /** 搜索缓存：key = query|sort|page，value = 结果 + 写入时间戳 */
   private readonly searchCache = new Map<string, { at: number; value: GithubSearchResult }>();
 
-  constructor() {
+  constructor(private readonly db: StorageService) {}
+
+  onModuleInit() {
+    this.load();
     this.seed();
   }
 
-  /** 内存 store，进程重启即回到初始内置技能；挂载态随 uninstall 清理。 */
+  /** 从 SQLite 读回全部技能与挂载关系 */
+  private load() {
+    try {
+      const rows = this.db.all<any>('SELECT * FROM skills');
+      for (const r of rows) {
+        this.skills.set(r.id, {
+          id: r.id,
+          name: r.name ?? '',
+          description: r.description ?? '',
+          source: (r.source ?? 'local') as SkillSource,
+          owner: r.owner ?? undefined,
+          repo: r.repo ?? undefined,
+          ref: r.ref ?? undefined,
+          subdir: r.subdir ?? undefined,
+          enabled: !!r.enabled,
+          mountedSurfaces: [],
+          sha256: r.sha256 ?? undefined,
+          installedAt: r.installed_at ?? now(),
+          manifestPath: r.manifest_path ?? undefined,
+        });
+        if (r.body) this.bodies.set(r.id, String(r.body));
+      }
+      const mounts = this.db.all<any>('SELECT * FROM skill_mounts');
+      for (const m of mounts) {
+        if (!isSkillSurface(m.surface)) continue;
+        this.mountStore.set(`${m.skill_id}::${m.surface}`, {
+          skillId: m.skill_id,
+          surface: m.surface,
+          enabled: !!m.enabled,
+        });
+        const s = this.skills.get(m.skill_id);
+        if (s && m.enabled) s.mountedSurfaces.push(m.surface);
+      }
+      if (rows.length) this.logger.log(`技能已从库载入：${rows.length} 个技能 / ${mounts.length} 条挂载`);
+    } catch (e) {
+      this.logger.warn(`技能载入失败，退回内置：${(e as Error).message}`);
+    }
+  }
+
+  /**
+   * 内置技能只在库里没有时写入一次；用户后续的启停/卸载不会被重启覆盖。
+   * 另有一种历史状态要自愈：skills 表已有行但 skill_mounts 全空
+   * （旧版本只写内存、升级后第一次 load 会读到空挂载），此时按内置定义补一次挂载。
+   */
   private seed() {
+    const mountTableEmpty = this.mountStore.size === 0;
     for (const b of BUILTIN) {
+      if (this.skills.has(b.id)) {
+        // 旧版本只存摘要不存正文，内置技能要补回 body，否则「注入正文」是空转
+        if (!this.bodies.get(b.id)?.trim()) {
+          this.bodies.set(b.id, b.body);
+          this.persist(this.skills.get(b.id)!);
+        }
+        if (mountTableEmpty && !this.skills.get(b.id)!.mountedSurfaces.length) {
+          const cur = this.skills.get(b.id)!;
+          cur.mountedSurfaces = [...b.surfaces];
+          for (const surface of b.surfaces) {
+            this.mountStore.set(`${b.id}::${surface}`, { skillId: b.id, surface, enabled: true });
+            this.persistMount(b.id, surface, true);
+          }
+        }
+        continue;
+      }
       const skill: Skill = {
         id: b.id,
         name: b.name,
@@ -230,15 +343,106 @@ export class SkillService {
         installedAt: now(),
       };
       this.skills.set(skill.id, skill);
+      this.bodies.set(skill.id, b.body);
       for (const surface of b.surfaces) {
         this.mountStore.set(`${skill.id}::${surface}`, { skillId: skill.id, surface, enabled: true });
+        this.persistMount(skill.id, surface, true);
       }
+      this.persist(skill);
     }
+  }
+
+  /** 写穿：任何技能字段变化都落库，避免只改内存 */
+  private persist(s: Skill) {
+    try {
+      this.db.run(
+        `INSERT INTO skills (id,name,description,source,owner,repo,ref,subdir,enabled,sha256,installed_at,manifest_path,body)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET
+           name=excluded.name, description=excluded.description, source=excluded.source,
+           owner=excluded.owner, repo=excluded.repo, ref=excluded.ref, subdir=excluded.subdir,
+           enabled=excluded.enabled, sha256=excluded.sha256, installed_at=excluded.installed_at,
+           manifest_path=excluded.manifest_path,
+           body=COALESCE(excluded.body, skills.body)`,
+        s.id,
+        s.name,
+        s.description,
+        s.source,
+        s.owner ?? null,
+        s.repo ?? null,
+        s.ref ?? null,
+        s.subdir ?? null,
+        s.enabled ? 1 : 0,
+        s.sha256 ?? null,
+        s.installedAt,
+        s.manifestPath ?? null,
+        this.bodies.get(s.id) ?? null,
+      );
+    } catch (e) {
+      this.logger.warn(`技能落库失败 ${s.id}: ${(e as Error).message}`);
+    }
+  }
+
+  private persistMount(skillId: string, surface: string, enabled: boolean) {
+    try {
+      if (enabled) {
+        this.db.run(
+          'INSERT INTO skill_mounts (skill_id,surface,enabled) VALUES (?,?,1) ON CONFLICT(skill_id,surface) DO UPDATE SET enabled=1',
+          skillId,
+          surface,
+        );
+      } else {
+        this.db.run('DELETE FROM skill_mounts WHERE skill_id=? AND surface=?', skillId, surface);
+      }
+    } catch (e) {
+      this.logger.warn(`挂载落库失败 ${skillId}::${surface}: ${(e as Error).message}`);
+    }
+  }
+
+  /** 技能正文（SKILL.md body）：显式选中时注入模型；没有正文则退回 description */
+  body(id: string): string {
+    return this.bodies.get(id) ?? '';
+  }
+
+  /**
+   * 生成「会拼进 system 的那段技能上下文」。格式放这里而不是 ai.service，
+   * 是为了让 /skills/inject-preview 能原样复现模型实际收到的内容，不用复制一份逻辑。
+   */
+  injectPreview(surface: string, picked: string[] = []): string {
+    const parts: string[] = [];
+    const hits = this.context(isSkillSurface(surface) ? surface : 'global');
+    if (hits.length) {
+      parts.push(`[本环节可用技能，命中再读详情]\n${hits.map((s) => `- ${s.name}: ${s.description}`).join('\n')}`);
+    }
+    for (const s of this.selected(picked)) {
+      const body = (s.body || '').trim();
+      parts.push(
+        body
+          ? `[本次必须遵循的技能：${s.name}]\n${body.slice(0, 6000)}`
+          : `[本次必须遵循的技能：${s.name}]\n${s.description}`,
+      );
+    }
+    return parts.length ? `\n\n${parts.join('\n\n')}` : '';
+  }
+
+  /** 按 id 批量取正文，供 ai.service 注入显式选中的技能 */
+  selected(ids: string[]): Array<{ id: string; name: string; body: string; description: string }> {
+    const out: Array<{ id: string; name: string; body: string; description: string }> = [];
+    for (const id of ids) {
+      const s = this.skills.get(id);
+      if (!s || !s.enabled) continue;
+      out.push({ id: s.id, name: s.name, body: this.body(s.id), description: s.description });
+    }
+    return out;
   }
 
   /** ?surface= 过滤：只返回已启用且挂在该环节（含 global）的技能。 */
   list(surface?: string): Skill[] {
-    const all = Array.from(this.skills.values()).map((s) => ({ ...s, mountedSurfaces: [...s.mountedSurfaces] }));
+    const all = Array.from(this.skills.values()).map((s) => ({
+      ...s,
+      mountedSurfaces: [...s.mountedSurfaces],
+      bodyLength: (this.bodies.get(s.id) ?? '').length,
+    }));
     if (!isSkillSurface(surface)) return all;
     return all.filter(
       (s) => s.enabled && (s.mountedSurfaces.includes(surface) || s.mountedSurfaces.includes('global')),
@@ -247,7 +451,8 @@ export class SkillService {
 
   detail(id: string): Skill | null {
     const s = this.skills.get(id);
-    return s ? { ...s, mountedSurfaces: [...s.mountedSurfaces] } : null;
+    if (!s) return null;
+    return { ...s, mountedSurfaces: [...s.mountedSurfaces], body: this.bodies.get(s.id) ?? '' };
   }
 
   /** 人工精选目录（curated 标记），与 GitHub 实时搜索区分。 */
@@ -385,6 +590,7 @@ export class SkillService {
       installedAt: now(),
     };
     this.skills.set(id, skill);
+    this.persist(skill);
     return { ...skill, mountedSurfaces: [] };
   }
 
@@ -489,6 +695,8 @@ export class SkillService {
       manifestPath: manifest.path,
     };
     this.skills.set(id, skill);
+    this.bodies.set(id, fm.body ?? '');
+    this.persist(skill);
     this.logger.log(`已安装 ${id} ← ${manifest.path} (${digest.slice(0, 8)})`);
 
     return {
@@ -506,6 +714,7 @@ export class SkillService {
     const s = this.skills.get(id);
     if (!s) return null;
     s.enabled = !!enabled;
+    this.persist(s);
     return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
   }
 
@@ -513,7 +722,14 @@ export class SkillService {
     const s = this.skills.get(id);
     if (!s) return null;
     this.skills.delete(id);
+    this.bodies.delete(id);
     for (const [key, m] of this.mountStore) if (m.skillId === id) this.mountStore.delete(key);
+    try {
+      this.db.run('DELETE FROM skill_mounts WHERE skill_id=?', id);
+      this.db.run('DELETE FROM skills WHERE id=?', id);
+    } catch (e) {
+      this.logger.warn(`技能删除落库失败 ${id}: ${(e as Error).message}`);
+    }
     return { ...s, mountedSurfaces: [...s.mountedSurfaces] };
   }
 
@@ -524,6 +740,7 @@ export class SkillService {
     const key = `${id}::${surface}`;
     if (enabled) this.mountStore.set(key, { skillId: id, surface, enabled: true });
     else this.mountStore.delete(key);
+    this.persistMount(id, surface, !!enabled);
     s.mountedSurfaces = Array.from(this.mountStore.values())
       .filter((m) => m.skillId === id && m.enabled)
       .map((m) => m.surface);

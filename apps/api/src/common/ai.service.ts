@@ -14,6 +14,7 @@ export interface GenerateOptions {
   length?: 'keep' | 'shorter' | 'longer';
   requirements?: string;
   avoid?: string[];
+  /** 用户在成稿页显式勾选的技能 id：命中即注入正文（渐进披露第二层） */
   skills?: string[];
   ip?: string;
   track?: string;
@@ -90,18 +91,29 @@ export class AiService {
     }
   }
 
+  /**
+   * 技能上下文（注入到 system 末尾）。统一由 SkillService.injectPreview 生成，
+   * 同一份逻辑也给 /skills/inject-preview 用，避免「页面看到的」和「模型收到的」不一致。
+   *
+   * 两层：
+   * 1) 环节已挂载的技能只给 name+description（渐进披露，省 token）；
+   * 2) 用户在页面上显式勾选的技能给全文（SKILL.md body），真正按它的方法改稿。
+   */
+  skillSystem(surface: SkillSurface | string, picked: string[] = []): string {
+    try {
+      return this.skills.injectPreview(surface, picked);
+    } catch {
+      return '';
+    }
+  }
+
   async chat(
     prompt: string,
     system = '你是一位中文口播稿编导，输出自然、口语化、有节奏感的中文。',
     surface: SkillSurface | string = 'writing',
+    picked: string[] = [],
   ): Promise<string> {
-    try {
-      // 非环节标识（如 copilot / copilot-agent）只吃 global 技能，避免误注入环节专属技能
-      const hits = this.skills.context(isSkillSurface(surface) ? surface : 'global');
-      if (hits.length) {
-        system += `\n\n[可用技能，命中再读详情]\n${hits.map((s) => `- ${s.name}: ${s.description}`).join('\n')}`;
-      }
-    } catch { /* 技能模块不可用时不阻塞 AI */ }
+    system += this.skillSystem(surface, picked);
     const { base, key, model, localAgent } = this.cfg();
     if (localAgent === 'codex') {
       const out = await this.codexComplete(prompt, system);
@@ -208,7 +220,7 @@ export class AiService {
     opts: GenerateOptions,
     surface: SkillSurface = 'writing',
   ): Promise<{ title: string; body: string; changelog: string[] }> {
-    const live = await this.chat(this.promptFor(opts), undefined, surface);
+    const live = await this.chat(this.promptFor(opts), undefined, surface, opts.skills ?? []);
     if (live) {
       const [first, ...rest] = live.split(/\n{2,}/);
       return { title: (first || '').replace(/^#+\s*/, '').slice(0, 40), body: rest.join('\n\n') || live, changelog: ['模型直出'] };

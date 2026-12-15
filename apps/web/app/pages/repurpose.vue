@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="一稿多吃" description="选一篇已确认的稿件，制作公众号长文或小红书图文。">
+    <PageHeader title="一稿多吃" :description="`选一篇已确认的稿件，制作${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文。`">
       <template #actions>
         <Button size="sm" @click="navigateTo('/publish')">去复盘 →</Button>
         <Button size="sm" :disabled="busy" @click="load">刷新</Button>
@@ -22,7 +22,7 @@
 
     <div class="grid gap-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
       <Panel>
-        <template #header><h2 class="text-[15px] font-bold">{{ format === 'wechat' ? '生成公众号长文' : '生成小红书图文' }}</h2></template>
+        <template #header><h2 class="text-[15px] font-bold">生成{{ formatLabel(format) }}{{ format === 'wechat' ? '长文' : '图文' }}</h2></template>
         <div class="grid gap-3">
           <p class="text-[11.5px] text-muted">选择成稿中已确认的稿件版本。</p>
           <Label label="母稿">
@@ -42,20 +42,35 @@
               <option value="opinion">观点深读</option>
             </Select>
           </Label>
+          <template v-if="format === 'xiaohongshu'">
+            <Label label="图卡画幅">
+              <Segmented v-model="imageRatio" :options="imageRatioOptions" />
+            </Label>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <Label label="清晰度">
+                <Segmented v-model="imageResolution" :options="imageResolutionOptions" />
+              </Label>
+              <Label label="出图模型">
+                <Select :model-value="imageModel" @update:model-value="pickImageModel($event as ModelKey)">
+                  <option v-for="m in imageModelOptions" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </Select>
+              </Label>
+            </div>
+          </template>
           <Label label="改写要求（选填）"><Textarea v-model="requirements" rows="3" maxlength="3000" placeholder="希望强调的重点、需要的结构" smart target-id="repurpose.requirement" field-hint="改写要求" ai-mode="polish" /></Label>
           <p class="rounded-[10px] bg-selected/50 px-3 py-2 text-[11px] leading-relaxed text-muted">
             正文按标准写稿计费（会员 2 积分/篇）；配图会根据文章章节与内容篇幅动态规划（1~6 张），按实际生图张数动态计费（4 积分/张，本地文字图解免费）。
           </p>
           <p class="text-[11.5px] text-muted" aria-live="polite">本次预计 <b class="text-ink">{{ quote?.credits ?? 0 }}</b> 积分<template v-if="quote?.breakdown?.length">（{{ quote.breakdown.map((b: any) => `${b.label} ${b.credits}`).join(' + ') }}）</template></p>
-          <Button variant="primary" :disabled="busy" class="w-fit" @click="generate">{{ busy ? '生成中…' : format === 'wechat' ? '生成公众号长文' : '生成小红书图文' }}</Button>
+          <Button variant="primary" :disabled="busy" class="w-fit" @click="generate">{{ busy ? '生成中…' : `生成${formatLabel(format)}${format === 'wechat' ? '长文' : '图文'}` }}</Button>
           <p v-if="!result" class="text-[11.5px] text-muted">生成后可在这里查看成稿。</p>
         </div>
       </Panel>
 
       <div class="grid content-start gap-4">
-        <Panel v-if="result" title="公众号图文排版">
+        <Panel v-if="result" :title="`${formatLabel(format)}图文排版`">
           <template #actions>
-            <Button size="sm" @click="copyHtml">复制公众号富文本</Button>
+            <Button size="sm" @click="copyHtml">复制{{ formatLabel('wechat') }}富文本</Button>
             <Button size="sm" @click="downloadHtml">下载排版 HTML</Button>
           </template>
           <div class="grid gap-3">
@@ -75,29 +90,29 @@
             </div>
             <div class="mx-auto w-full max-w-[430px] overflow-hidden rounded-[20px] border-[6px] border-[#1b1824] bg-white shadow-lg">
               <div class="flex items-center justify-between bg-[#1b1824] px-3 py-1.5 text-[10px] text-white/70">
-                <span>{{ result?.format === 'wechat' ? '微信公众号 · 图文预览' : '小红书 · 图文预览' }}</span>
+                <span>{{ formatLabel(result?.format ?? format) }} · 图文预览</span>
                 <span>{{ themeLabel }}</span>
               </div>
               <iframe :srcdoc="resultHtml" class="h-[560px] w-full bg-white" title="排版预览" sandbox="allow-same-origin" />
             </div>
           </div>
         </Panel>
-        <Empty v-else mark="长" title="还没有生成多端内容" description="左侧选一篇定稿，生成公众号长文或小红书图文，成稿会在这里预览、复制和下载。" />
+        <Empty v-else mark="长" title="还没有生成多端内容" :description="`左侧选一篇定稿，生成${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文，成稿会在这里预览、复制和下载。`" />
       </div>
     </div>
 
-    <Panel title="公众号长文任务记录" description="最近 30 条 · 每 3 秒刷新">
+    <Panel :title="`${formatLabel('wechat')}长文任务记录`" description="最近 30 条 · 每 3 秒刷新">
       <SkeletonRows v-if="showRecordsSkeleton" :count="4" />
       <div v-else-if="records.length" class="grid gap-1.5">
         <div v-for="r in records" :key="r.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2 text-[12.5px]">
           <span class="min-w-0 flex-1 truncate">{{ r.title }}</span>
           <div class="flex items-center gap-1.5">
-            <Badge tone="muted">{{ r.format === 'wechat' ? '公众号长文' : '小红书图文' }}</Badge>
+            <Badge tone="muted">{{ formatLabel(r.format) }}{{ r.format === 'wechat' ? '长文' : '图文' }}</Badge>
             <Button size="sm" @click="openRecord(r)">查看</Button>
           </div>
         </div>
       </div>
-      <p v-else class="text-[12.5px] text-muted">暂无公众号长文任务。</p>
+      <p v-else class="text-[12.5px] text-muted">暂无{{ formatLabel('wechat') }}长文任务。</p>
       <p class="mt-3 text-[11.5px] leading-relaxed text-muted">💡 选择已保存的定稿，生成其他内容形式；生成的改写稿单独保存；发布后的表现到「06 复盘」查看。</p>
     </Panel>
   </div>
@@ -105,15 +120,44 @@
 
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
+import {
+  PLATFORMS,
+  SCENE_CONFIG,
+  configForScene,
+  normalizePlatform,
+  normalizePlatformConfig,
+  platformLabel,
+  modelLabel,
+  resolutionLabel,
+  type ModelKey,
+  type RatioKey,
+  type ResolutionKey,
+} from '~/constants/catalog';
+
+const formatLabel = (key: string) => platformLabel(normalizePlatform(key));
 
 const api = useApi();
+const { pollJob } = useJobPolling();
 const stageOn = computed(() => stageEnabled('repurpose'));
 const workspace = useWorkspace();
 
-const formats = [
-  { key: 'wechat', label: '公众号长文' },
-  { key: 'xiaohongshu', label: '小红书图文' },
-];
+/** 产出平台从工作台统一 platform_config.enabledPlatforms ∩ repurpose 能力派生；空清单回退能力全集 */
+const workspaceSettings = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? ''] ?? {});
+const enabledPlatforms = computed(() => {
+  const s = workspaceSettings.value;
+  return normalizePlatformConfig({ platform_config: s?.platform_config, collect: s?.collect, repurpose: s?.repurpose }).enabledPlatforms;
+});
+/** 后端目前只实现「公众号长文 / 小红书图文」两条产出线，取 repurpose 能力与已实现集的交集 */
+const IMPLEMENTED_FORMATS = ['wechat', 'xiaohongshu'] as const;
+const formats = computed(() => {
+  const capable = PLATFORMS.filter((p) => p.surfaces?.includes('repurpose') && (IMPLEMENTED_FORMATS as readonly string[]).includes(p.key));
+  const source = enabledPlatforms.value.length ? capable.filter((p) => enabledPlatforms.value.includes(p.key)) : capable;
+  const list = (source.length ? source : capable).map((p) => ({
+    key: p.key,
+    label: `${p.label}${p.key === 'wechat' ? '长文' : '图文'}`,
+  }));
+  return list;
+});
 const themes = [
   { key: 'classic_blue', label: '经典蓝', color: '#1f5f9e' },
   { key: 'book_purple', label: '书卷紫', color: '#843d60' },
@@ -121,6 +165,25 @@ const themes = [
   { key: 'warm_magazine', label: '暖色杂志', color: '#b3653a' },
   { key: 'minimal_black_gold', label: '极简黑金', color: '#1b1824' },
 ];
+
+/** 图卡场景三件套：从 SCENE_CONFIG.image 派生，切模型时按 configForScene 收窄比例/清晰度 */
+const imageScene = SCENE_CONFIG.image;
+const imageRatioOptions = imageScene.ratios.map((r) => ({ key: r, label: r }));
+const imageModelOptions = imageScene.models.map((m) => ({ key: m, label: modelLabel(m) }));
+const imageRatio = ref<RatioKey>(imageScene.defaults.ratio as RatioKey);
+const imageResolution = ref<ResolutionKey>(imageScene.defaults.resolution as ResolutionKey);
+const imageModel = ref<ModelKey>(imageScene.defaults.model as ModelKey);
+const imageResolutionOptions = computed(() => {
+  const keys = configForScene('image', imageModel.value).resolutions.image ?? [];
+  return keys.map((r) => ({ key: r, label: resolutionLabel(r, 'image') }));
+});
+const pickImageModel = (m: ModelKey) => {
+  imageModel.value = m;
+  const narrowed = configForScene('image', m);
+  if (narrowed.ratios.length && !(narrowed.ratios as readonly string[]).includes(imageRatio.value)) imageRatio.value = narrowed.ratios[0];
+  const res = narrowed.resolutions.image ?? [];
+  if (res.length && !(res as readonly string[]).includes(imageResolution.value)) imageResolution.value = res[0];
+};
 
 const format = ref('wechat');
 const articleType = ref('auto');
@@ -141,8 +204,8 @@ const themeLabel = computed(() => themes.find((t) => t.key === theme.value)?.lab
 /** 一稿多吃的默认产出 / 主题色来自工作台规则；用户手点后不再覆盖 */
 const repurposeRules = computed(() => useWorkspaceSettings().value[workspace.value?.id ?? '']?.repurpose ?? {});
 const themeMap: Record<string, string> = { plum: 'book_purple', blue: 'classic_blue', green: 'fresh_green', amber: 'warm_magazine' };
-/** 规则里写 xhs，页面上的 key 是 xiaohongshu，两边对齐一次 */
-const formatMap: Record<string, string> = { xhs: 'xiaohongshu', wechat: 'wechat', xiaohongshu: 'xiaohongshu' };
+/** 存量规则别名归一统一走 catalog（xhs → xiaohongshu） */
+const normalizeFormat = (key: string) => normalizePlatform(key);
 const ruleTouched = ref(false);
 const pickFormat = (k: string) => {
   ruleTouched.value = true;
@@ -150,8 +213,8 @@ const pickFormat = (k: string) => {
 };
 watch(repurposeRules, (r) => {
   if (ruleTouched.value || !r) return;
-  const firstFormat = formatMap[r.formats?.[0]];
-  if (firstFormat && formats.some((f) => f.key === firstFormat)) format.value = firstFormat;
+  const firstFormat = normalizeFormat(r.formats?.[0] ?? '');
+  if (formats.value.some((f) => f.key === firstFormat)) format.value = firstFormat;
   const mapped = themeMap[r.theme];
   if (mapped) theme.value = mapped;
   if (r.article_type) articleType.value = r.article_type;
@@ -211,22 +274,18 @@ const generate = async () => {
   if (!id) return;
   busy.value = true;
   try {
-    const res = await api.post(`/workspaces/${id}/repurpose`, { format: format.value, content_id: pickedContent.value, article_type: articleType.value, requirements: requirements.value, images: format.value === 'wechat' ? 3 : 0 });
-    await waitJob(id, res.job_id);
-    await loadRecords();
-  } catch (e: any) {
-    notify(e.message ?? '生成失败');
-  } finally {
-    busy.value = false;
-  }
-};
-
-const waitJob = async (id: string, jobId: string) => {
-  for (let i = 0; i < 60; i += 1) {
-    await new Promise((r) => setTimeout(r, 400));
-    try {
-      const job = await api.get(`/workspaces/${id}/jobs/${jobId}`);
-      if (job.status === 'success') {
+    const res = await api.post(`/workspaces/${id}/repurpose`, {
+      format: format.value,
+      content_id: pickedContent.value,
+      article_type: articleType.value,
+      requirements: requirements.value,
+      images: format.value === 'wechat' ? 3 : 0,
+      ...(format.value === 'xiaohongshu' ? { ratio: imageRatio.value, resolution: imageResolution.value, model: imageModel.value } : {}),
+    });
+    await pollJob(id, res.job_id, {
+      interval: 400,
+      maxAttempts: 60,
+      onSuccess: async (job) => {
         const outId = job.result?.output_id ?? job.result?.id;
         if (outId) {
           result.value = await api.get(`/workspaces/${id}/repurpose/${outId}`);
@@ -235,13 +294,15 @@ const waitJob = async (id: string, jobId: string) => {
         }
         await renderPreview();
         notify(`已生成 · 消耗 ${job.credits} 积分`);
-        return;
-      }
-      if (job.status === 'failed' || job.status === 'cancelled') {
-        notify(job.error ?? '生成失败，积分已退回');
-        return;
-      }
-    } catch { /* retry */ }
+      },
+      onFailure: (job) => notify(job?.error ?? '生成失败，积分已退回'),
+      onTimeout: () => notify('生成超时，可在任务与成果里查看'),
+    });
+    await loadRecords();
+  } catch (e: any) {
+    notify(e.message ?? '生成失败');
+  } finally {
+    busy.value = false;
   }
 };
 

@@ -117,6 +117,7 @@
 
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, ExternalLink, RotateCw, X } from 'lucide-vue-next';
+import { normalizePlatform, platformLabel } from '~/constants/catalog';
 
 const props = defineProps<{ open: boolean; items: any[]; index: number; workspaceId?: string }>();
 const emit = defineEmits<{ 'update:open': [boolean]; 'update:index': [number] }>();
@@ -176,8 +177,7 @@ const normaliseItem = (item: any) => ({
   comments_source: 'unavailable',
 });
 const fmt = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0);
-const SOURCE_LABELS: Record<string, string> = { douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号', bilibili: 'B站', youtube: 'YouTube', x: 'X', other: '其他' };
-const sourceLabelOf = (v?: string) => SOURCE_LABELS[String(v ?? 'other')] ?? String(v ?? '其他');
+const sourceLabelOf = (v?: string) => platformLabel(normalizePlatform(v ?? 'other')) || '其他来源';
 const commentSourceLabel = computed(() => ({ upstream: '来自上游', apify: '来自热评抓取', upstream_empty: '上游暂无评论', unavailable: '评论暂不可用' }[detail.value?.comments_source] ?? '评论'));
 const commentNote = computed(() => detail.value?.comments_source === 'unavailable' || detail.value?.comments_source === 'upstream_empty' ? (detail.value?.comments_note ?? '评论区暂不可用') : '');
 

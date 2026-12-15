@@ -185,7 +185,13 @@ const lowFans = computed(() => {
   const likes = Number(item?.likes ?? 0);
   return fans > 0 && fans <= 10000 && likes >= 1000 && likes >= fans;
 });
-const hasFulltext = computed(() => String(props.item?.fulltext ?? '').trim().length > 40);
+const hasFulltext = computed(() => {
+  const text = String(props.item?.fulltext ?? '').trim();
+  // 「原链接：」是后端文案兜底的标记：只有文案、没有口播稿。
+  // 这种情况不能显示成「查看全文」，否则用户点开发现不是全文，还以为提取坏了。
+  const isPlaceholder = text.includes('原链接：') && text.length < 2000;
+  return text.length > 40 && !isPlaceholder;
+});
 const kindText = computed(() => {
   const kind = props.item?.kind;
   if (kind === 'image') return '图文';

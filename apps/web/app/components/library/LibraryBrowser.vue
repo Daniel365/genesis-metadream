@@ -192,7 +192,7 @@ const countBy = (pick: (item: LibraryItem) => string | undefined): SideTreeGroup
     map.set(key, (map.get(key) ?? 0) + 1);
   }
   return [...map.entries()]
-    .map(([value, count]) => ({ value, count, label: value === 'other' ? '其他' : sourceLabel(value) }))
+    .map(([value, count]) => ({ value, count, label: sourceLabel(value) }))
     .sort((a, b) => b.count - a.count);
 };
 

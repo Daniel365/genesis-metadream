@@ -13,7 +13,8 @@
       </template>
     </PageHeader>
 
-    <SkillQuickPicker v-model="skillPickerOpen" surface="writing" />
+    <SkillQuickPicker v-model="skillPickerOpen" surface="writing" @manage="skillManagerOpen = true" />
+    <SkillManagerDrawer v-model="skillManagerOpen" focus-surface="writing" />
 
     <StageNotice v-if="!stageOn" index="02" label="成稿" />
 
@@ -27,6 +28,8 @@
         <Panel>
           <template #header><h2 class="flex items-center gap-2 text-[15px] font-bold"><span class="font-mono text-[11px] text-accent">1</span>原稿</h2></template>
           <div class="grid gap-3">
+            <p v-if="sourceLoading" class="text-[11.5px] text-muted">正在带入原文…</p>
+            <p v-else-if="sourceHint" class="rounded-[8px] bg-selected/50 px-2.5 py-1.5 text-[11.5px] text-muted" data-source-hint>{{ sourceHint }}</p>
             <template v-if="mode === 'rewrite'">
               <Segmented v-model="sourceMode" :options="[{ key: 'existing', label: '选已有原稿' }, { key: 'input', label: '自己输入文案' }]" />
               <Label v-if="sourceMode === 'existing'" label="请选择原稿">
@@ -53,27 +56,40 @@
           <template #header><h2 class="flex items-center gap-2 text-[15px] font-bold"><span class="font-mono text-[11px] text-accent">2</span>想怎么改？</h2></template>
           <div class="grid gap-3">
             <p class="text-[11.5px] leading-relaxed text-muted">改写会逐字保留原稿开头，从后面的正文开始改。</p>
-            <div class="flex flex-wrap gap-1.5">
-              <button
-                v-for="g in goals"
-                :key="g"
-                type="button"
-                :aria-pressed="goal === g"
-                :class="cn('rounded-full border px-3 py-1 text-[12.5px] transition-colors', goal === g ? 'border-accent bg-selected font-semibold text-accent' : 'border-border text-muted hover:text-ink')"
-                @click="pickGoal(g)"
-              >{{ g }}</button>
-            </div>
+            <ChipGroup
+              :model-value="goal"
+              :options="goals.map((g) => ({ key: g, label: g }))"
+              aria-label="改稿目的"
+              @update:model-value="pickGoal(String($event))"
+            />
             <Label label="篇幅">
-              <Select :model-value="length" @update:model-value="pickLength">
-                <option value="keep">维持原有篇幅</option>
-                <option value="shorter">更短</option>
-                <option value="longer">略长，补足解释</option>
-              </Select>
+              <ChipGroup
+                :model-value="length"
+                :options="lengthOptions"
+                aria-label="篇幅"
+                @update:model-value="pickLength(String($event))"
+              />
             </Label>
-            <details class="rounded-[10px] border border-border px-3 py-2">
+            <details class="rounded-[10px] border border-border px-3 py-2" open>
               <summary class="cursor-pointer text-[12px] font-semibold text-muted">更多改稿选项（Skill、个人 IP、换案例、规避词）</summary>
               <div class="mt-2.5 grid gap-2.5">
-                <div class="flex flex-wrap items-center gap-2 text-[12px] text-muted">改稿方法<Button size="sm" variant="link" @click="notify('Skill 库将随工作台逐步开放')">已选 0 个 Skill · 展开 Skill 库</Button></div>
+                <div class="grid gap-1.5">
+                  <div class="flex flex-wrap items-center gap-2 text-[12px] text-muted">
+                    改稿技能
+                    <span class="font-mono text-[10.5px] opacity-70">{{ activeSkills.length }}/{{ writingSkills.length }}</span>
+                    <button type="button" class="ml-auto text-[11.5px] text-accent hover:underline" @click="skillPickerOpen = true">管理技能 →</button>
+                  </div>
+                  <ChipGroup
+                    v-if="writingSkills.length"
+                    v-model="activeSkills"
+                    multiple
+                    :options="writingSkills.map((s) => ({ key: s.id, label: s.name, hint: s.description }))"
+                    aria-label="改稿技能"
+                  />
+                  <p v-else class="text-[11.5px] text-muted">
+                    成稿环节还没有可用技能，去<NuxtLink to="/skills" class="text-accent hover:underline">技能管理</NuxtLink>启用或安装。
+                  </p>
+                </div>
                 <label class="flex items-center gap-1.5 text-[12px]"><input v-model="useIp" type="checkbox" class="accent-[var(--accent)]" />结合个人 IP 素材 · {{ useIp ? '已启用' : '未启用' }}</label>
                 <Label label="换案例（可选）"><Input v-model="swapCase" placeholder="例如：把健身案例换成职场案例" smart target-id="writing.swapCase" field-hint="换案例要求" ai-mode="polish" /></Label>
                 <Label label="指定规避词"><Input v-model="avoid" placeholder="逗号或换行分隔，可选" smart target-id="writing.avoid" :supports-ai="false" field-hint="规避词表" /></Label>
@@ -98,7 +114,7 @@
             </div>
           </template>
           <template #actions>
-            <Segmented v-model="resultView" :options="[{ key: 'diff', label: '原文 / 改稿对照' }, { key: 'edit', label: '编辑定稿' }]" />
+            <Segmented v-model="resultView" :options="[{ key: 'diff', label: '查看高亮' }, { key: 'edit', label: '编辑定稿' }]" />
           </template>
 
           <div v-if="!result" class="grid gap-3 sm:grid-cols-2">
@@ -122,16 +138,31 @@
               </div>
               <div class="rounded-[10px] bg-selected/40 p-3">
                 <h4 class="text-[12.5px] font-semibold">改写后</h4>
-                <pre class="mt-1 whitespace-pre-wrap font-sans text-[12.5px] leading-[1.85]">{{ result.body }}</pre>
+                <p class="mt-1 whitespace-pre-wrap break-words font-sans text-[12.5px] leading-[1.9]">
+                  <template v-for="(seg, si) in resultHighlightSegments" :key="si"><mark v-if="seg.hit" :class="cn('rounded px-0.5 font-semibold', seg.hit.level === 'block' ? 'bg-danger/20 text-danger' : seg.hit.level === 'warn' ? 'bg-warning/20 text-warning' : 'bg-selected text-accent')">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template>
+                </p>
               </div>
             </div>
             <ul v-if="result.changelog?.length" class="grid gap-1 pl-4 text-[11.5px] text-muted">
               <li v-for="c in result.changelog" :key="c" class="list-disc">{{ c }}</li>
             </ul>
-            <div class="flex flex-wrap gap-2">
-              <Button variant="primary" @click="saveFinal">保存定稿</Button>
-              <Button @click="navigateTo('/repurpose')">进入一稿多吃 →</Button>
-            </div>
+          </div>
+
+          <!-- 检测对象：有结果查结果，没结果先查原稿，改写前就能发现问题 -->
+          <div class="mt-3 border-t border-border pt-3">
+            <CompliancePanel ref="compliancePanel" :text="complianceText" :content-id="result?.content_id ?? ''" @update:verdict="onVerdict" @replace="applyReplace" />
+          </div>
+
+          <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+            <Button variant="primary" :disabled="!result || !canFinal" @click="saveFinal">保存定稿</Button>
+            <Button :disabled="!result" @click="navigateTo('/repurpose')">进入一稿多吃 →</Button>
+            <Button
+              variant="outline"
+              :disabled="!result?.content_id"
+              @click="navigateTo(`/production?content=${encodeURIComponent(result.content_id)}&source=writing&title=${encodeURIComponent(String(result.title ?? displayTitle))}`)"
+            >去成片 →</Button>
+            <span v-if="result && !canFinal" class="text-[11.5px] text-danger" data-final-blocked>有必拦项，先按建议改完再定稿</span>
+            <span v-else-if="!result" class="text-[11.5px] text-muted">生成结果后可定稿</span>
           </div>
         </Panel>
       </div>
@@ -152,21 +183,30 @@
 <script setup lang="ts">
 import { Sparkles } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import type { SkillItem } from '~/composables/useSkills';
+import { readComplianceJob, saveComplianceJob, clearComplianceJob, highlightSegments, type ComplianceHit, type ComplianceReport } from '~/composables/useCompliance';
 
 const api = useApi();
+const { pollJob } = useJobPolling();
 
-/* 环节技能入口：只读当前环节已挂载且已启用的技能数 */
+/* 环节技能：这里不只是「显示几个」，而是真的能勾选并让 AI 按技能正文改稿 */
 const skillApi = useSkills();
 const skillPickerOpen = ref(false);
-const mountedSkillCount = ref(0);
-const loadSkillCount = async () => {
+const skillManagerOpen = ref(false);
+const writingSkills = ref<SkillItem[]>([]);
+/** 勾选的技能 id，随请求以 skills[] 传给后端注入 SKILL.md 正文 */
+const activeSkills = ref<string[]>([]);
+const mountedSkillCount = computed(() => writingSkills.value.length);
+const loadSkills = async () => {
   try {
-    mountedSkillCount.value = ((await skillApi.list('writing')).skills ?? []).filter((s) => s.enabled).length;
+    writingSkills.value = ((await skillApi.list('writing')).skills ?? []).filter((s) => s.enabled);
+    // 默认勾上成稿环节的技能，用户可取消
+    if (!activeSkills.value.length) activeSkills.value = writingSkills.value.map((s) => s.id);
+    else activeSkills.value = activeSkills.value.filter((id) => writingSkills.value.some((s) => s.id === id));
   } catch {
-    mountedSkillCount.value = 0;
+    writingSkills.value = [];
   }
 };
-onMounted(loadSkillCount);
 const stageOn = computed(() => stageEnabled('writing'));
 const workspace = useWorkspace();
 const route = useRoute();
@@ -177,6 +217,12 @@ const modeOptions = [
   { key: 'continuation', label: '按原稿开头续写' },
 ];
 const goals = ['更适合口播', '理顺逻辑', '重构表达', '展开讲清楚', '内容延伸'];
+/** 篇幅：与上方「改稿目的」同款胶囊单选，不再是下拉 */
+const lengthOptions = [
+  { key: 'keep', label: '维持原有篇幅' },
+  { key: 'shorter', label: '更短' },
+  { key: 'longer', label: '略长，补足解释' },
+];
 
 const mode = ref(String(route.query.mode ?? 'rewrite'));
 const modeLabel = computed(() => modeOptions.find((m) => m.key === mode.value)?.label ?? '单篇改写');
@@ -226,17 +272,21 @@ const displayTitle = computed(() => {
 
 const modeLabelOf = (m: string) => (m === 'rewrite' ? '单篇改写' : m === 'original' ? '按主题原创' : m === 'continuation' ? '开头续写' : m);
 
+/**
+ * 字段名对齐后端 WritingDto：goals[] / requirements / skills[]。
+ * 之前发的是 goal（单数）、extra、swap_case，后端一律忽略 —— 用户选的改稿目的其实没进 prompt。
+ */
 const payload = (variants = false) => ({
   mode: mode.value,
   source_id: sourceMode.value === 'existing' ? pickedContent.value : undefined,
   text: draftText.value,
   topic: topic.value,
-  goal: goal.value,
+  goals: [goal.value, ...(swapCase.value.trim() ? [`换案例：${swapCase.value.trim()}`] : [])],
   length: length.value,
+  requirements: extra.value,
   use_ip: useIp.value,
-  swap_case: swapCase.value,
   avoid: avoid.value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean),
-  extra: extra.value,
+  skills: activeSkills.value,
   variants,
 });
 
@@ -260,22 +310,41 @@ const loadContents = async () => {
 };
 
 const waitJob = async (id: string, jobId: string) => {
-  for (let i = 0; i < 40; i += 1) {
-    await new Promise((r) => setTimeout(r, 350));
-    try {
-      const job = await api.get(`/workspaces/${id}/jobs/${jobId}`);
-      if (job.status === 'success') {
-        result.value = normalize(job.result);
-        notify(`生成完成 · 消耗 ${job.credits} 积分`);
-        return;
-      }
-      if (job.status === 'failed' || job.status === 'cancelled') {
-        notify(job.error ?? '生成失败，积分已退回');
-        return;
-      }
-    } catch { /* retry */ }
+  const job = await pollJob<any>(id, jobId, {
+    interval: 350,
+    maxAttempts: 40,
+    onSuccess: (j) => {
+      result.value = normalize(j.result);
+      notify(`生成完成 · 消耗 ${j.credits} 积分`);
+      saveComplianceJob(id, result.value?.content_id ?? '', jobId);
+    },
+    onFailure: (j) => notify(j?.error ?? '生成失败，积分已退回'),
+    onTimeout: () => notify('生成超时，可在任务与成果里查看'),
+  });
+  return job;
+};
+
+/** 跨页面/刷新后从 localStorage 恢复上次未完成的生成任务。 */
+const resumeRunningJob = async () => {
+  const id = workspace.value?.id;
+  const stored = id ? readComplianceJob(id, String(route.query.content ?? '')) : null;
+  if (!id || !stored || result.value) return;
+  busy.value = true;
+  try {
+    const job = await pollJob<any>(id, stored, {
+      interval: 500,
+      maxAttempts: 60,
+      immediate: true,
+      onSuccess: (j) => {
+        result.value = normalize(j.result);
+        notify('已恢复并加载上次生成结果');
+      },
+      onFailure: () => clearComplianceJob(id, String(route.query.content ?? '')),
+    });
+    if (job?.status === 'success' || job?.status === 'failed' || job?.status === 'cancelled') clearComplianceJob(id, String(route.query.content ?? ''));
+  } finally {
+    busy.value = false;
   }
-  notify('生成超时，可在任务与成果里查看');
 };
 
 const normalize = (r: any) => {
@@ -313,6 +382,40 @@ const start = async (variants: boolean) => {
   }
 };
 
+/** 有必拦命中时不允许定稿：发布环节会被平台直接拦，不如在成稿就改掉 */
+const canFinal = ref(true);
+
+/** 检测对象：优先查改写结果，还没生成就先查原稿，让人在点「开始改写」之前就看到风险 */
+const complianceText = computed(() => {
+  const body = String(result.value?.body ?? '').trim();
+  return body || String(draftText.value ?? '');
+});
+const onVerdict = (v: string | null) => {
+  canFinal.value = v !== 'blocked';
+};
+
+const compliancePanel = ref<{ run: () => Promise<void>; report: ComplianceReport | null } | null>(null);
+const resultHighlightSegments = computed(() =>
+  result.value?.body && compliancePanel.value?.report
+    ? highlightSegments(String(result.value.body), compliancePanel.value.report.hits)
+    : [{ text: String(result.value?.body ?? '') }],
+);
+
+/** 按命中词 index/length 替换正文；仍按 report.hits 的原坐标，从后往前改避免偏移。 */
+const applyReplace = async ({ index, length, replacement }: { index: number; length: number; replacement: string }) => {
+  const report = compliancePanel.value?.report;
+  const hit = report?.hits.find((h: ComplianceHit) => h.index === index && h.length === length);
+  if (!hit || index < 0 || length <= 0) return;
+  if (result.value?.body) {
+    result.value.body = result.value.body.slice(0, index) + replacement + result.value.body.slice(index + length);
+  } else {
+    draftText.value = draftText.value.slice(0, index) + replacement + draftText.value.slice(index + length);
+  }
+  notify(`已按建议替换「${hit.word}」为「${replacement}」`);
+  await nextTick();
+  await compliancePanel.value?.run();
+};
+
 const saveFinal = async () => {
   if (!result.value?.content_id) return notify('定稿已保存');
   try {
@@ -320,6 +423,76 @@ const saveFinal = async () => {
     notify('已保存定稿版本');
   } catch (e: any) {
     notify(e.message ?? '保存失败');
+  }
+};
+
+/**
+ * 从选题页带原文进来。
+ * 选题页给的 query 有三种：source=<sources.id|contents.id>、pkg=<base64 JSON 含 hook/storyboard/samples>、
+ * 只有 topic（推荐选题条目）。以前这里完全没读 source/pkg，所以「点过来原文是空的」。
+ */
+const sourceLoading = ref(false);
+const sourceHint = ref('');
+const sourceKind = ref<'content' | 'source' | ''>('');
+
+const composeFromPkg = (raw: string): string => {
+  try {
+    const json = JSON.parse(decodeURIComponent(raw));
+    const parts: string[] = [];
+    if (json.title) parts.push(`选题：${json.title}`);
+    if (json.hook) parts.push(`开场钩子：${json.hook}`);
+    if (Array.isArray(json.storyboard) && json.storyboard.length) {
+      parts.push(`分镜建议：\n${json.storyboard.map((x: any, i: number) => `${i + 1}. ${typeof x === 'string' ? x : x?.text ?? x?.shot ?? ''}`).join('\n')}`);
+    }
+    if (Array.isArray(json.samples) && json.samples.length) {
+      parts.push(`参考样本：\n${json.samples.map((x: any) => `- ${typeof x === 'string' ? x : x?.title ?? ''}`).join('\n')}`);
+    }
+    if (json.heat || json.growth) parts.push(`热度：${json.heat ?? '-'} / 增长：${json.growth ?? '-'}`);
+    return parts.filter(Boolean).join('\n\n');
+  } catch {
+    return '';
+  }
+};
+
+const loadRouteSource = async () => {
+  const ws = await ensureWorkspace();
+  const id = ws?.id;
+  if (!id) return;
+
+  const pkg = String(route.query.pkg ?? '');
+  if (pkg) {
+    const text = composeFromPkg(pkg);
+    if (text) {
+      sourceMode.value = 'input';
+      draftText.value = text;
+      sourceHint.value = '已按选题包带入开场钩子与分镜，可直接改写。';
+    }
+  }
+
+  const sid = String(route.query.source ?? '');
+  if (!sid) {
+    if (!pkg && route.query.topic) sourceHint.value = '已带入选题标题，原文需要先采集或粘贴。';
+    return;
+  }
+
+  sourceLoading.value = true;
+  try {
+    const r = await api.get(`/workspaces/${id}/writing/source/${encodeURIComponent(sid)}`);
+    sourceMode.value = 'input';
+    draftText.value = r.text || '';
+    sourceKind.value = r.kind;
+    if (r.kind === 'source') {
+      sourceHint.value = r.has_fulltext
+        ? `已带入选题原文（${r.title}）。`
+        : `选题「${r.title}」还没转写正文，已先带入标题；可回选题页点「提取文案」后再来。`;
+    } else {
+      sourceHint.value = `已带入原稿（${r.title}）。`;
+    }
+    if (!topic.value && r.title) topic.value = r.title;
+  } catch (e: any) {
+    sourceHint.value = e?.message ?? '带入选题原文失败，可手动粘贴。';
+  } finally {
+    sourceLoading.value = false;
   }
 };
 
@@ -332,7 +505,13 @@ const openContent = async (c: any) => {
   } catch { /* noop */ }
 };
 
-watch([mode, goal, length, useIp, swapCase, avoid, extra, pickedContent, draftText], refreshQuote);
-watch(() => workspace.value?.id, async () => { await loadContents(); await refreshQuote(); });
-onMounted(async () => { await loadContents(); await refreshQuote(); });
+watch([mode, goal, length, useIp, swapCase, avoid, extra, pickedContent, draftText, activeSkills], refreshQuote);
+watch(() => workspace.value?.id, async () => { await loadContents(); await refreshQuote(); await resumeRunningJob(); });
+onMounted(async () => {
+  await loadContents();
+  await loadRouteSource();
+  await loadSkills();
+  await refreshQuote();
+  await resumeRunningJob();
+});
 </script>

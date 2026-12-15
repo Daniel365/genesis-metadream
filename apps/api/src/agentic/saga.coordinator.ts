@@ -124,7 +124,12 @@ export class SagaCoordinator implements OnModuleInit {
         continue;
       }
 
-      // 重复 tool_call 检测：同工具 + 同参数在 plan 内只允许出现一次
+      // 占位符必须在下发时就回填：模型二次规划时常把 {{generateDraft.body}} 原样带回来，
+      // 若不回填，这一步会带着字面模板去执行（脚本为空 → 失败 → 补偿把已生成稿件一起回滚）。
+      params = this.resolvePlaceholders(state, params, undefined, undefined) as Record<string, unknown>;
+
+      // 重复 tool_call 检测：同工具 + 同参数在 plan 内只允许出现一次。
+      // 放在回填之后，才能真正识别「模型把同一步重复规划一遍」的情况。
       const signature = `${name}:${JSON.stringify(params)}`;
       if (state.seen.has(signature)) {
         this.emit(state, stepId, actionType, 'skipped', `重复 tool_call 已跳过：${name}`);
@@ -151,7 +156,9 @@ export class SagaCoordinator implements OnModuleInit {
       accepted.push(call);
     }
 
-    if (state.plan.status === 'planning') this.syncStatus(state);
+    // 任何时刻追加步骤都要重算状态：plan 已 completed 时再规划新步骤，
+    // 若不同步就会带着 'completed' 状态返回，前端认为整轮结束，新步骤永不执行。
+    this.syncStatus(state);
     this.persist(planId);
     return { plan: this.snapshot(planId), tool_calls: accepted, done: false };
   }

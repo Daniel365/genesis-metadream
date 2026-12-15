@@ -9,7 +9,7 @@ export class RepurposeController {
   list(@Param('id') id: string, @Query('format') format?: string) { return this.svc.list(id, format); }
 
   @Post('quote')
-  quote(@Body() body: any) { return this.svc.quoteFor(body); }
+  quote(@Param('id') id: string, @Body() body: any) { return this.svc.quoteFor({ ...body, workspaceId: id }); }
 
   @Post()
   start(@Param('id') id: string, @Body() body: any) { return this.svc.start(id, body); }

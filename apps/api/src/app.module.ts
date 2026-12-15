@@ -19,6 +19,7 @@ import { PluginModule } from './plugins/plugin.module';
 import { ProductionModule } from './production/production.module';
 import { LibraryModule } from './library/library.module';
 import { SkillModule } from './skills/skill.module';
+import { ComplianceModule } from './compliance/compliance.module';
 import { AgenticModule } from './agentic/agentic.module';
 import { TraceModule } from './trace';
 import { McpModule } from './mcp/mcp.module';
@@ -43,6 +44,7 @@ import { McpModule } from './mcp/mcp.module';
     ProductionModule,
     LibraryModule,
     SkillModule,
+    ComplianceModule,
     AgenticModule,
     TraceModule,
     McpModule,

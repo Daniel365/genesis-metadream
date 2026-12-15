@@ -12,13 +12,21 @@ AI 自媒体内容工作台：NestJS 后端 + Nuxt 前端，Tailwind + shadcn �
 
 ```bash
 pnpm install --allow-build=esbuild     # pnpm 12 默认拦截 build script，必须显式放行 esbuild
-pnpm dev                               # 同时起 api(3001) + web(3000)
+pnpm dev                               # 同时起 api(3101) + web(3100)，两端都热更新
 ```
 
-打开 http://localhost:3000 会自动进入 `#/today`。
+打开 http://127.0.0.1:3100 会自动进入 `#/today`。
 
-> 后端 `dev` 脚本走 `tsc -p tsconfig.json && node dist/main.js`，因为容器里用 tsx 直跑 `src/main.ts`
-> 会丢失 `emitDecoratorMetadata`，导致 Nest 依赖注入拿到 undefined。
+**开发态不需要 build。** `pnpm dev` 起的是：
+
+- web：`nuxt dev`（Vite HMR），改 `.vue` / `.ts` / `main.css` 保存即生效，**不整页刷新、不丢组件状态**
+- api：`tsc --watch` 增量编译，解析到 `Found 0 errors` 才重启 node，改 `apps/api/src` 保存后自动重编译重启（约 1–3s）
+
+`pnpm build` 只用于出生产包（`pnpm start` 跑 `.output` + `dist`）。开发时不要再手动 build —— 之前的坑就是
+3100 上跑的是 `.output/server/index.mjs` 生产包，源码改了页面永远不动，只能每次 `nuxt build` + 重启。
+
+> 后端为什么不用 tsx 直跑：容器里用 tsx 跑 `src/main.ts` 会丢失 `emitDecoratorMetadata`，
+> Nest 依赖注入拿到 undefined。所以 watch 模式编译产物后跑 node，而不是绕过 tsc。
 
 ## 功能
 

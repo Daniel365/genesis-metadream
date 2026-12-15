@@ -136,7 +136,7 @@
             本机 Agent 已启用：写稿、拆解、建档等由你电脑上的 <strong class="text-foreground">{{ model.local_agent }}</strong> 用你自己的账户运行，内容在本机生成。可在服务端环境变量 <code class="rounded bg-muted px-1">AI_LOCAL_AGENT</code> 关闭。
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
-            <div class="grid gap-0.5"><strong class="text-[13px]">采集服务</strong><small class="text-[11.5px] text-muted">抖音 / 小红书 / 视频号榜单与作品采集</small></div>
+            <div class="grid gap-0.5"><strong class="text-[13px]">采集服务</strong><small class="text-[11.5px] text-muted">{{ [platformLabel('douyin'), platformLabel('xiaohongshu'), platformLabel('wechat_channels')].join(' / ') }}榜单与作品采集</small></div>
             <Badge tone="muted">未连接</Badge>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
@@ -212,6 +212,7 @@
 <script setup lang="ts">
 import { Monitor, Moon, Sun } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import { platformLabel } from '~/constants/catalog';
 
 const api = useApi();
 const workspace = useWorkspace();

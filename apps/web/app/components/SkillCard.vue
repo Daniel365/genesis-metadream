@@ -1,5 +1,5 @@
 <template>
-  <Panel class="skill-card flex h-full flex-col">
+  <Panel :padded="!compact" :class="cn('skill-card flex h-full flex-col', compact && 'rounded-lg border border-border bg-background p-3 shadow-none')">
     <template #header>
       <div class="flex min-w-0 items-center gap-2">
         <span class="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-secondary text-accent">
@@ -23,6 +23,18 @@
     </template>
 
     <p class="line-clamp-2 text-[12.5px] leading-relaxed text-muted-foreground">{{ skill.description }}</p>
+
+    <!-- 正文状态：没有正文的技能勾选了也不会约束模型，这里必须让人一眼看见 -->
+    <div class="mt-1.5 flex items-center gap-1 text-[11px]">
+      <template v-if="skill.bodyLength">
+        <FileText class="h-3 w-3 shrink-0 text-success" />
+        <span class="text-muted-foreground">正文 {{ skill.bodyLength }} 字，勾选即注入</span>
+      </template>
+      <template v-else>
+        <FileWarning class="h-3 w-3 shrink-0 text-warning" />
+        <span class="text-warning">只有摘要，无正文可注入</span>
+      </template>
+    </div>
 
     <!-- 来源：内置显示徽标，GitHub/本地显示 owner/repo 等宽字体 -->
     <div class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
@@ -59,12 +71,12 @@
       <span class="ml-auto text-[11px] text-accent">管理</span>
     </button>
 
-    <div class="mt-auto flex items-center gap-2 border-t border-border pt-3">
+    <div :class="cn('mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3', compact && 'gap-x-2 gap-y-1.5')">
       <Button size="sm" :variant="skill.enabled ? 'secondary' : 'primary'" @click="emit('toggle-enabled', skill)">
         {{ skill.enabled ? '停用' : '启用' }}
       </Button>
       <Button size="sm" variant="outline" @click="mountOpen = true">挂载环节</Button>
-      <NuxtLink :to="`/skills/${skill.id}`" class="ml-auto text-[12px] text-accent hover:underline">查看 →</NuxtLink>
+      <NuxtLink :to="`/skills/${skill.id}`" :class="cn('text-[12px] text-accent hover:underline', !compact && 'ml-auto')">查看 →</NuxtLink>
       <button type="button" class="text-[12px] text-destructive hover:underline" @click="emit('remove', skill)">卸载</button>
     </div>
 
@@ -97,11 +109,11 @@
 </template>
 
 <script setup lang="ts">
-import { Boxes, FolderOpen, Github, Layers, ShieldCheck, Sparkles } from 'lucide-vue-next';
+import { Boxes, FolderOpen, Github, Layers, ShieldCheck, Sparkles, FileText, FileWarning } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import { SKILL_SURFACES, SURFACE_LABEL, type SkillItem, type SkillSurface } from '~/composables/useSkills';
 
-const props = defineProps<{ skill: SkillItem }>();
+const props = withDefaults(defineProps<{ skill: SkillItem; compact?: boolean }>(), { compact: false });
 const emit = defineEmits<{
   'toggle-enabled': [SkillItem];
   'toggle-mount': [SkillItem, SkillSurface];

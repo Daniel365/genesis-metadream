@@ -299,7 +299,22 @@ export async function ensureLogin(page) {
 export async function gotoApp(page, route = '') {
   await ensureLogin(page);
   const path = String(route).replace(/^#/, '').replace(/^\/+/, '');
-  await page.goto(`${BASE}/${path}`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  const url = `${BASE}/${path}`;
+  // ego lite 对 127.0.0.1 偶发首帧导航超时（停在 chrome://new-tab-page）；
+  // 重试同一 URL 即可提交挂起的导航。最多 4 次，每次失败后 short wait。
+  let navigated = false;
+  for (let attempt = 0; attempt < 4 && !navigated; attempt++) {
+    try {
+      // ego 提示：挂起的导航要用「更长超时」的 goto 才能提交，故重试时递增。
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 + attempt * 15000 });
+      navigated = true;
+    } catch (e) {
+      const msg = String(e?.message || e);
+      if (!/navigat|time[d ]?out|did not answer/i.test(msg)) throw e;
+      if (attempt === 3) throw e;
+      await page.waitForTimeout(500);
+    }
+  }
   await page.waitForTimeout(1200);
   if ((await page.url()).includes('/login')) {
     await ensureLogin(page);

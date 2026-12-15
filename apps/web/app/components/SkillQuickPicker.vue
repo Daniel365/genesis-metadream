@@ -47,7 +47,7 @@
     </div>
 
     <template #footer>
-      <NuxtLink to="/skills" class="mr-auto text-[12px] text-accent hover:underline" @click="open = false">管理全部技能 →</NuxtLink>
+      <button type="button" class="mr-auto text-[12px] text-accent hover:underline" @click="emit('manage'); open = false">管理全部技能 →</button>
       <Button size="sm" variant="secondary" @click="open = false">完成</Button>
     </template>
   </Dialog>
@@ -59,6 +59,7 @@ import { cn } from '~/lib/utils';
 import { SURFACE_LABEL, type SkillItem, type SkillSurface } from '~/composables/useSkills';
 
 const props = defineProps<{ surface: SkillSurface }>();
+const emit = defineEmits<{ manage: [] }>();
 const open = defineModel<boolean>({ default: false });
 
 const api = useSkills();

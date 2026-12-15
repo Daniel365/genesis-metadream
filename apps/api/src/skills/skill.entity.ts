@@ -35,6 +35,10 @@ export interface Skill {
   installedAt: string;
   /** 安装时命中的 SKILL.md 路径，便于排查来源 */
   manifestPath?: string;
+  /** 列表接口附带的正文字数（0 = 只有摘要，注入不会生效） */
+  bodyLength?: number;
+  /** 详情接口附带的 SKILL.md 正文 */
+  body?: string;
 }
 
 export interface SkillMount {

@@ -17,6 +17,7 @@ import {
   SOURCE_PLATFORMS,
   type SourcesFilterBridgeParams,
 } from './useSourcesFilter';
+import { normalizeRatio, SCENE_CONFIG, configForScene } from '~/constants/catalog';
 
 /**
  * 文档 §4.2 首批 16 个原子动作（这里含 saveSource 扩展，共 17 个；
@@ -373,21 +374,44 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
       if (!cleanScript) {
         return { ok: false, error: '缺少口播稿正文，请先生成稿件再成片' };
       }
-      const ratio = value(params.ratio) === '16:9' ? '16:9' : '9:16';
+      const videoScene = SCENE_CONFIG.video;
+      const requestedRatio = normalizeRatio(value(params.ratio) || videoScene.defaults.ratio);
+      // 只在场景允许的画幅集合内接受，非法回落默认；清晰度/模型按场景契约校验并透传
+      const ratio = (videoScene.ratios as readonly string[]).includes(requestedRatio) ? requestedRatio : videoScene.defaults.ratio;
+      const requestedModel = value(params.model);
+      const model = (videoScene.models as readonly string[]).includes(requestedModel) ? requestedModel : videoScene.defaults.model;
+      const allowedRes = (model ? configForScene('video', model as any).resolutions.video : videoScene.resolutions.video) ?? [];
+      const requestedRes = value(params.resolution) || videoScene.defaults.resolution;
+      const resolution = (allowedRes as readonly string[]).includes(requestedRes) ? requestedRes : videoScene.defaults.resolution;
       const title = value(params.title).replace(/\{\{[^}]+\}\}/g, '').trim() || value(topic?.title) || '一句话成片';
+      const contentId = value(params.contentId);
+      const topicId = value(params.topicId);
+      const sourceType = contentId ? 'content' : topicId ? 'topic' : 'sentence';
       const res = await ctx.api.post(`/workspaces/${ctx.workspaceId}/production/jobs`, {
         script: cleanScript,
         title,
         ratio,
+        resolution,
+        model,
         voice: value(params.voice) || 'Tingting',
-        source_id: value(params.contentId) || value(params.topicId) || undefined,
+        source_id: contentId || topicId || undefined,
+        source_type: sourceType,
+        content_id: contentId || undefined,
+        topic_id: topicId || undefined,
       });
       const jobId = value(res?.id ?? res?.job_id);
+      // 带参跳回成片页：任务角标 + 来源预填，结果卡也能复用同一条深链
+      const query = new URLSearchParams({ job: jobId, source: sourceType, title });
+      if (contentId) query.set('content', contentId);
+      if (topicId) query.set('topic', topicId);
+      const deepLink = `/production?${query.toString()}`;
       if (typeof window !== 'undefined') {
         (window as any).__METADREAM_COPILOT_LAST_JOB__ = jobId;
+        (window as any).__METADREAM_COPILOT_LAST_DEEP_LINK__ = deepLink;
+        (window as any).__METADREAM_COPILOT_LAST_PRODUCE__ = { jobId, contentId, topicId, title };
       }
-      await bridge().navigate('/production');
-      return { ok: true, data: { jobId, ratio, title, chars: cleanScript.length } };
+      await bridge().navigate(deepLink);
+      return { ok: true, data: { jobId, ratio, title, chars: cleanScript.length, deepLink, contentId, topicId } };
     },
   },
   cancelProduction: {
@@ -475,7 +499,7 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
     async run(params, ctx) {
       const message = value(params.message) || value(params.content) || value(params.text);
       if (message) {
-        try { (ctx.ui?.notify as (s: string) => void)?.(message); } catch { /* noop */ }
+        try { ((ctx.ui as any)?.notify as ((s: string) => void) | undefined)?.(message); } catch { /* noop */ }
       }
       return { ok: true, data: { message } };
     },

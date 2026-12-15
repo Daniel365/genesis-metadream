@@ -26,7 +26,7 @@
             :class="cn('rounded-full border px-3 py-1 text-[12.5px]', activeAccount === a.id ? 'border-accent bg-selected font-semibold text-accent' : 'border-border text-muted')"
             @click="activeAccount = a.id"
           >{{ a.handle }}</button>
-          <span v-if="!accounts.length" class="text-[12.5px] text-muted">还没有添加抖音/小红书/视频号账号。</span>
+          <span v-if="!accounts.length" class="text-[12.5px] text-muted">还没有添加{{ platformLabel('douyin') }}账号。</span>
         </template>
       </div>
     </Panel>
@@ -149,7 +149,7 @@
       </div>
     </details>
 
-    <Dialog v-model="addOpen" title="添加复盘账号" description="支持抖音、小红书、视频号；导入作品 CSV 后即可生成报告。">
+    <Dialog v-model="addOpen" title="添加复盘账号" :description="`当前支持${platformLabel('douyin')}账号主页链接；导入作品 CSV 后即可生成报告。`">
       <form class="grid gap-3" @submit.prevent="addAccount">
         <Label label="账号主页链接"><Input v-model="newHandle" placeholder="https://www.douyin.com/user/…" /></Label>
         <Button variant="primary" type="submit" :disabled="!newHandle || adding">{{ adding ? '添加中…' : '添加账号' }}</Button>
@@ -171,6 +171,7 @@
 
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
+import { platformLabel } from '~/constants/catalog';
 
 const api = useApi();
 const stageOn = computed(() => stageEnabled('review'));

@@ -148,10 +148,35 @@
     </Panel>
 
     <!-- 03 成片 -->
-    <Panel v-if="isOn('production')" title="03 成片 · 剪辑规则" description="成片阶段沿用写作规则的语气偏好，这里只配输出形态。">
-      <p class="text-[12px] leading-relaxed text-muted-foreground">
-        成片阶段当前与「成稿」共用写作规则；如需独立的剪辑参数（时长、字幕样式、BGM），在后续版本单独拆出。
-      </p>
+    <Panel v-if="isOn('production')" title="03 成片 · 剪辑规则" description="成片默认画幅、清晰度与模型；不勾表示开放该场景全部可选值。">
+      <div class="grid gap-3">
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">默认画幅</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="r in videoRatioOptions"
+              :key="r"
+              type="button"
+              :class="cn('rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition-colors', platformConfig.scene.video?.ratios?.includes(r) ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-border text-muted-foreground hover:text-foreground')"
+              @click="toggleSceneValue('video', 'ratios', r)"
+            >{{ r }}</button>
+          </div>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <Label label="默认清晰度">
+            <Select :model-value="platformConfig.scene.video?.resolutions?.video?.[0] ?? ''" @update:model-value="setSceneResolution('video', 'video', $event as string)">
+              <option value="">开放全部</option>
+              <option v-for="o in videoResolutionOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+            </Select>
+          </Label>
+          <Label label="默认模型">
+            <Select :model-value="platformConfig.scene.video?.models?.[0] ?? ''" @update:model-value="setSceneModel('video', $event as string)">
+              <option value="">开放全部</option>
+              <option v-for="o in videoModelOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+            </Select>
+          </Label>
+        </div>
+      </div>
     </Panel>
 
     <!-- 04 封面 -->
@@ -175,6 +200,18 @@
               @click="toggleRatio(r)"
             >{{ r }}</button>
           </div>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <Label label="默认清晰度">
+            <Select v-model="cover.resolution">
+              <option v-for="o in coverResolutionOptions(modelMedia(cover.model))" :key="o.key" :value="o.key">{{ o.label }}</option>
+            </Select>
+          </Label>
+          <Label label="默认模型">
+            <Select v-model="cover.model">
+              <option v-for="o in coverModelOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+            </Select>
+          </Label>
         </div>
         <div class="grid gap-3 sm:grid-cols-3">
           <Label label="画面主体">
@@ -212,6 +249,23 @@
             >{{ f.label }}</button>
           </div>
         </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <Label label="图卡画幅">
+            <Select v-model="repurpose.ratios[0]">
+              <option v-for="r in imageRatioOptions" :key="r" :value="r">{{ r }}</option>
+            </Select>
+          </Label>
+          <Label label="图卡清晰度">
+            <Select v-model="repurpose.resolution">
+              <option v-for="o in imageResolutionOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+            </Select>
+          </Label>
+        </div>
+        <Label label="图卡模型">
+          <Select v-model="repurpose.model">
+            <option v-for="o in imageModelOptions" :key="o.key" :value="o.key">{{ o.label }}</option>
+          </Select>
+        </Label>
         <div class="grid gap-3 sm:grid-cols-3">
           <Label label="图卡数量"><Input v-model.number="repurpose.image_count" type="number" min="0" max="12" /></Label>
           <Label label="文章类型"><Input v-model="repurpose.article_type" placeholder="观点长文 / 清单体" /></Label>
@@ -259,6 +313,20 @@
 
 <script setup lang="ts">
 import { cn } from '~/lib/utils';
+import {
+  PLATFORMS,
+  SCENE_CONFIG,
+  configForScene,
+  MODELS,
+  normalizePlatform,
+  normalizePlatformConfig,
+  modelLabel,
+  resolutionLabel,
+  type ModelKey,
+  type RatioKey,
+  type ResolutionKey,
+  type SceneKey,
+} from '~/constants/catalog';
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -278,27 +346,36 @@ const stageList = [
   { key: 'repurpose', index: '05', label: '一稿多吃' },
   { key: 'review', index: '06', label: '复盘' },
 ];
-const platformOptions = [
-  { key: 'douyin', label: '抖音' },
-  { key: 'xiaohongshu', label: '小红书' },
-  { key: 'wechat', label: '视频号' },
-  { key: 'x', label: 'X' },
-  { key: 'youtube', label: 'YouTube' },
-];
+/** 平台与选项一律从统一目录派生；01 采集 与 05 产出共用 enabledPlatforms 一份清单 */
+const platformOptions = PLATFORMS.filter((p) => p.surfaces?.includes('rules')).map((p) => ({ key: p.key, label: p.label }));
 const goalOptions = ['更适合口播', '理顺逻辑', '重构表达', '保留原味'];
-const ratioOptions = ['3:4', '9:16', '1:1', '16:9'];
-const formatOptions = [
-  { key: 'wechat', label: '公众号长文' },
-  { key: 'xhs', label: '小红书图文' },
-];
+/** 封面规则可选画幅：场景契约 cover 全集 */
+const ratioOptions = SCENE_CONFIG.cover.ratios as readonly string[];
+/** 一稿多吃产出格式：repurpose 能力平台 ∩ 已实现产出线，标签从 catalog 取 */
+const formatOptions = PLATFORMS
+  .filter((p) => p.surfaces?.includes('repurpose') && ['wechat', 'xiaohongshu'].includes(p.key))
+  .map((p) => ({ key: p.key, label: `${p.label}${p.key === 'wechat' ? '长文' : '图文'}` }));
+/** 成片/封面/图卡的场景选项 */
+const videoRatioOptions = SCENE_CONFIG.video.ratios;
+const videoResolutionOptions = (SCENE_CONFIG.video.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') }));
+const videoModelOptions = SCENE_CONFIG.video.models.map((m) => ({ key: m, label: modelLabel(m) }));
+const coverResolutionOptions = (media: 'video' | 'image') =>
+  (SCENE_CONFIG.cover.resolutions[media] ?? []).map((r) => ({ key: r, label: resolutionLabel(r, media) }));
+const coverModelOptions = SCENE_CONFIG.cover.models.map((m) => ({ key: m, label: modelLabel(m) }));
+const imageRatioOptions = SCENE_CONFIG.image.ratios;
+const imageResolutionOptions = (SCENE_CONFIG.image.resolutions.image ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'image') }));
+const imageModelOptions = SCENE_CONFIG.image.models.map((m) => ({ key: m, label: modelLabel(m) }));
+const modelMedia = (m: string): 'video' | 'image' => (MODELS.find((x) => x.key === m)?.usage ?? 'image') as 'video' | 'image';
 
 const collect = ref<any>({ platforms: [], keywords: [], per_platform: 10, low_fans_max: 10000, low_fans_min_likes: 1000, days: 7, exclude: [] });
 const writing = ref<any>({ default_goal: '理顺逻辑', length: 'keep', variants: 1, use_ip: true, avoid_words: [], retention_days: 30, skills: [] });
-const cover = ref<any>({ ratios: ['3:4'], focus: 'title', style: '', title_count: 3 });
-const repurpose = ref<any>({ formats: ['wechat'], image_count: 3, theme: 'plum', article_type: '' });
+const cover = ref<any>({ ratios: ['3:4'], focus: 'title', style: '', title_count: 3, resolution: SCENE_CONFIG.cover.defaults.resolution, model: SCENE_CONFIG.cover.defaults.model });
+const repurpose = ref<any>({ formats: ['wechat'], image_count: 3, theme: 'plum', article_type: '', ratios: [SCENE_CONFIG.image.defaults.ratio], resolution: SCENE_CONFIG.image.defaults.resolution, model: SCENE_CONFIG.image.defaults.model });
 const review = ref<any>({ window_days: 7, metrics: [], auto_sync: false });
 const display = ref<any>({ grid_columns: 6 });
 const stages = ref<Record<string, boolean>>({});
+/** 01 采集 与 05 产出共用这一份平台清单，任何一处点选两处同步 */
+const platformConfig = ref<{ enabledPlatforms: string[]; scene: Record<string, any> }>({ enabledPlatforms: [], scene: {} });
 
 const keywordsText = ref('');
 const excludeText = ref('');
@@ -312,10 +389,12 @@ const hydrate = (s: any) => {
   hydrating = true;
   settings.value = s;
   stages.value = { ...(s?.stages ?? {}) };
-  collect.value = { ...collect.value, ...(s?.collect ?? {}) };
+  const pc = normalizePlatformConfig({ platform_config: s?.platform_config, collect: s?.collect, repurpose: s?.repurpose });
+  platformConfig.value = { enabledPlatforms: [...pc.enabledPlatforms], scene: { ...(pc.scene ?? {}) } };
+  collect.value = { ...collect.value, ...(s?.collect ?? {}), platforms: [...platformConfig.value.enabledPlatforms] };
   writing.value = { ...writing.value, ...(s?.writing ?? {}) };
   cover.value = { ...cover.value, ...(s?.cover ?? {}) };
-  repurpose.value = { ...repurpose.value, ...(s?.repurpose ?? {}) };
+  repurpose.value = { ...repurpose.value, ...(s?.repurpose ?? {}), formats: platformConfig.value.enabledPlatforms.filter((k) => ['wechat', 'xiaohongshu'].includes(k)) };
   review.value = { ...review.value, ...(s?.review ?? {}) };
   display.value = { ...display.value, ...(s?.display ?? {}) };
   keywordsText.value = (collect.value.keywords ?? []).join(', ');
@@ -350,9 +429,13 @@ const toggleStage = (key: string) => {
   touch();
 };
 
+/** 一份清单驱动两处 UI：01 采集平台 与 05 默认产出同时更新 */
 const togglePlatform = (key: string) => {
-  const list: string[] = collect.value.platforms ?? [];
-  collect.value.platforms = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+  const list: string[] = platformConfig.value.enabledPlatforms ?? [];
+  const next = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
+  platformConfig.value.enabledPlatforms = next;
+  collect.value.platforms = [...next];
+  repurpose.value.formats = next.filter((k) => ['wechat', 'xiaohongshu'].includes(k));
   touch();
 };
 
@@ -363,10 +446,36 @@ const toggleRatio = (r: string) => {
   touch();
 };
 
+/** 05 产出点选同步回同一份 platform_config */
 const toggleFormat = (key: string) => {
-  const list: string[] = repurpose.value.formats ?? [];
-  const next = list.includes(key) ? list.filter((x) => x !== key) : [...list, key];
-  repurpose.value.formats = next.length ? next : [key];
+  const norm = normalizePlatform(key);
+  const list: string[] = platformConfig.value.enabledPlatforms ?? [];
+  const next = list.includes(norm) ? list.filter((x) => x !== norm) : [...list, norm];
+  platformConfig.value.enabledPlatforms = next;
+  collect.value.platforms = [...next];
+  repurpose.value.formats = next.filter((k) => ['wechat', 'xiaohongshu'].includes(k));
+  touch();
+};
+
+const toggleSceneValue = (scene: SceneKey, field: 'ratios' | 'models', value: string) => {
+  const cfg = platformConfig.value.scene[scene] ?? {};
+  const list: string[] = [...(cfg[field] ?? [])];
+  cfg[field] = list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
+  platformConfig.value.scene = { ...platformConfig.value.scene, [scene]: cfg };
+  touch();
+};
+
+const setSceneResolution = (scene: SceneKey, media: 'video' | 'image', value: string) => {
+  const cfg = platformConfig.value.scene[scene] ?? {};
+  cfg.resolutions = { ...(cfg.resolutions ?? {}), [media]: value ? [value] : [] };
+  platformConfig.value.scene = { ...platformConfig.value.scene, [scene]: cfg };
+  touch();
+};
+
+const setSceneModel = (scene: SceneKey, value: string) => {
+  const cfg = platformConfig.value.scene[scene] ?? {};
+  cfg.models = value ? [value] : [];
+  platformConfig.value.scene = { ...platformConfig.value.scene, [scene]: cfg };
   touch();
 };
 
@@ -380,6 +489,10 @@ const save = async () => {
     const s = await saveWorkspaceSettings(
       {
         stages: stages.value,
+        platform_config: {
+          enabledPlatforms: platformConfig.value.enabledPlatforms.map((k) => normalizePlatform(k)),
+          scene: platformConfig.value.scene,
+        },
         collect: { ...collect.value, keywords: split(keywordsText.value), exclude: split(excludeText.value) },
         writing: { ...writing.value, avoid_words: split(avoidText.value), skills: split(skillsText.value) },
         cover: cover.value,

@@ -475,6 +475,11 @@ const applyRules = (r: any) => {
   if (!r) return;
   if (Array.isArray(r.keywords) && r.keywords.length) filters.value.keywords = r.keywords.join(', ');
   if (r.per_platform) filters.value.limit = r.per_platform;
+  /** 平台清单优先读工作台统一 platform_config.enabledPlatforms，回落 collect.platforms */
+  const wsSettings = useWorkspaceSettings().value[workspace.value?.id ?? ''] ?? {};
+  const pc = r.platform_config ?? wsSettings.platform_config;
+  const enabled = Array.isArray(pc?.enabledPlatforms) ? pc.enabledPlatforms : (Array.isArray(r.platforms) ? r.platforms : null);
+  if (enabled?.length) filters.value.platforms = enabled;
 };
 
 /** 并发去重：onMounted 与 workspace watch 会同时触发，重复请求既浪费又会互相覆盖错误态 */
@@ -566,7 +571,10 @@ const extractTranscript = async (item: any) => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   if (!id || transcribingId.value) return;
   const existing = (item.fulltext ?? '').trim();
-  if (existing.length > 40) {
+  // 「原链接：」是后端文案兜底的标记。它不算真转写，用户再点一次必须重新走流程，
+  // 否则会永远停在这段占位文案上，拿不到完整口播稿。
+  const isPlaceholder = existing.includes('原链接：') && existing.length < 2000;
+  if (existing.length > 40 && !isPlaceholder) {
     transcriptTitle.value = item.title;
     transcriptText.value = existing;
     transcriptOpen.value = true;
@@ -589,12 +597,16 @@ const extractTranscript = async (item: any) => {
     }
     if (done?.status !== 'success') throw new Error(done?.error ?? '转写超时，请稍后再试');
     const text = String(done?.result?.fulltext ?? '');
-    transcriptTitle.value = `${item.title} · ${done.result?.segments ?? 0} 段 / ${done.result?.duration?.toFixed?.(0) ?? 0} 秒`;
-    transcriptText.value = text;
+    const partial = Boolean(done?.result?.partial);
+    const reason = String(done?.result?.reason ?? '');
+    transcriptTitle.value = partial
+      ? `${item.title} · 文案信息（未取到视频）`
+      : `${item.title} · ${done.result?.segments ?? 0} 段 / ${done.result?.duration?.toFixed?.(0) ?? 0} 秒`;
+    transcriptText.value = reason ? `${reason}\n\n${'—'.repeat(12)}\n\n${text}` : text;
     item.fulltext = text;
     const idx = items.value.findIndex((i) => i.id === item.id);
     if (idx >= 0) items.value[idx] = { ...item };
-    notify(`转写完成，共 ${text.length} 字`);
+    notify(partial ? '没有取到视频直链，已提取文案信息' : `转写完成，共 ${text.length} 字`);
   } catch (e: any) {
     transcriptTitle.value = `转写失败：${item.title}`;
     transcriptText.value = '';

@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Post, Query } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { RATIOS, platformLabel } from '../common/catalog/catalog';
 import { randomUUID } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
@@ -128,6 +129,22 @@ export class SettingsController {
   }
 }
 
+/** 比例用途从目录反查，避免帮助文案和 RATIOS 漂移。 */
+const ratioUsageLine = (key: string) => {
+  const r = RATIOS.find((x) => x.key === key);
+  if (!r) return '';
+  const usage: Record<string, string> = {
+    video: '短视频', cover: '封面', graphic: '图文', header: '头图',
+  };
+  const platforms = r.platforms.map((p) => platformLabel(p)).join('、');
+  const targets = [platforms, ...r.usage.map((u) => usage[u] ?? u)].filter(Boolean).join(' / ');
+  return `${r.key} ${targets || r.label}`;
+};
+const RATIO_HELP = RATIOS.filter((r) => !r.legacy)
+  .map((r) => ratioUsageLine(r.key))
+  .filter(Boolean)
+  .join('；');
+
 const HELP = {
   toc: [
     { id: 'quickstart', title: '五分钟跑通第一条稿' },
@@ -150,7 +167,7 @@ const HELP = {
     },
     {
       q: '一稿多吃能生成几种格式？',
-      a: '公众号长文与小红书图文两种。公众号支持 5 套排版主题，小红书支持 1~12 张图卡。',
+      a: `${platformLabel('wechat')}长文与${platformLabel('xiaohongshu')}图文两种。${platformLabel('wechat')}支持 5 套排版主题，${platformLabel('xiaohongshu')}支持 1~12 张图卡。`,
     },
     {
       q: '返佣什么时候到账？',
@@ -166,7 +183,7 @@ const HELP = {
       '在「选题」里挑一条素材，点「提取全文」。',
       '到「成稿」选择改稿目的（更适合口播 / 理顺逻辑 / 内容延伸），点生成。',
       '在右侧对比区确认没有改坏，点「定稿」。',
-      '到「一稿多吃」选公众号或小红书，确认配图张数后生成。',
+      `到「一稿多吃」选${platformLabel('wechat')}或${platformLabel('xiaohongshu')}，确认配图张数后生成。`,
       '发布后到「复盘」导入数据，看四个指标和归因。',
     ],
     sources: [
@@ -187,15 +204,15 @@ const HELP = {
       '有文稿时直接用文稿出标题；只上传 MP4 时，系统会读取开头最多 90 秒的口播做标题提取。',
       '封面标题建议 12~20 字，超过 20 字在手机上会被压成三行，观感会散。',
       '人物照片只用于出图参考，确认出图时才会送至生图服务；不想上传也可以只用大字排版。',
-      '3:4 竖版用于抖音、小红书；4:3 横版用于视频号封面和公众号头图。',
+      `比例用途以目录为准：${RATIO_HELP}。`,
       '封面生成 4 积分 / 张，本地文字排版免费，失败自动退分。',
     ],
     repurpose: [
       '先有定稿，才有母稿。一稿多吃只读取「已保存的正式版本」，草稿不会出现在下拉框里。',
-      '公众号长文按「正文 + 实际配图张数」计费：正文会员 2 积分 / 篇，配图 4 积分 / 张，1~6 张由文章结构决定。',
+      `${platformLabel('wechat')}长文按「正文 + 实际配图张数」计费：正文会员 2 积分 / 篇，配图 4 积分 / 张，1~6 张由文章结构决定。`,
       '五套排版主题（经典蓝 / 书卷紫 / 清爽绿 / 暖色杂志 / 极简黑金）随时切换，切换不重新计费。',
-      '「复制公众号富文本」可以直接粘进公众号编辑器，样式会保留；「下载排版 HTML」适合自己再改。',
-      '小红书图文默认按图卡张数计费，4 积分 / 张，需要几张生成几张。',
+      `「复制${platformLabel('wechat')}富文本」可以直接粘进${platformLabel('wechat')}编辑器，样式会保留；「下载排版 HTML」适合自己再改。`,
+      `${platformLabel('xiaohongshu')}图文默认按图卡张数计费，4 积分 / 张，需要几张生成几张。`,
     ],
     review: [
       '四个核心指标：播放 / 阅读、涨粉、点赞、收藏，评论作为辅助信号。',
@@ -206,7 +223,7 @@ const HELP = {
     ],
     credits: [
       '基础兑换 ¥1 = 10 积分，积分长期有效，可与会员权益叠加。',
-      '会员写稿统一 2 积分 / 篇（改写、原创、开头续写、公众号长文正文），非会员 4 积分 / 篇。',
+      `会员写稿统一 2 积分 / 篇（改写、原创、开头续写、${platformLabel('wechat')}长文正文），非会员 4 积分 / 篇。`,
       '动态计费：转写每 5 分钟 5 积分向上取整；知识库分析按条数 ×2（5~60）；采集按请求次数 ×2。',
       '每次提交任务前都能看到预估积分，平台原因失败自动原路退回，重新查看或下载同一结果免费。',
       '积分变动明细在「会员与积分 → 积分变动明细」，每一笔都有来源和余额。',

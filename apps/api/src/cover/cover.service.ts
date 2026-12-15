@@ -1,9 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { quote } from '../common/pricing';
+import {
+  MODELS, SCENE_CONFIG, modelAllowsRatio, modelAllowsResolution,
+  type ModelKey, type RatioKey, type ResolutionKey,
+} from '../common/catalog/catalog';
 import { randomUUID } from 'node:crypto';
 
 const uid = () => randomUUID().replace(/-/g, '');
@@ -29,7 +33,7 @@ export class CoverService {
           id: `${r.id}-${img.index}`,
           project_id: r.id,
           title: img.title ?? payload.title ?? '封面标题',
-          ratio: img.ratio ?? '3:4',
+          ratio: img.ratio ?? SCENE_CONFIG.cover.defaults.ratio,
           caption: img.caption ?? '',
           focus: payload.focus ?? '',
           portrait: payload.portrait ?? '',
@@ -50,6 +54,53 @@ export class CoverService {
   }
 
   start(workspaceId: string, body: any) {
+    const coverScene = SCENE_CONFIG.cover;
+    // 缺省不变：ratio 3:4（SCENE_CONFIG.cover.defaults.ratio）/ resolution auto / model seedream-5-5
+    const defaultRatio = coverScene.defaults.ratio;
+    const requestedRatios: string[] = Array.isArray(body?.ratios) && body.ratios.length
+      ? body.ratios.map((r: any) => String(r))
+      : body?.ratio !== undefined && body?.ratio !== null && String(body.ratio).trim() !== ''
+        ? [String(body.ratio)]
+        : [defaultRatio];
+    for (const r of requestedRatios) {
+      if (!coverScene.ratios.includes(r as RatioKey)) {
+        throw new BadRequestException(`ratio 不支持：${r}。可选：${coverScene.ratios.join(' / ')}`);
+      }
+    }
+    const ratios = requestedRatios as RatioKey[];
+    const rawResolution = body?.resolution === undefined || body?.resolution === null || String(body.resolution).trim() === ''
+      ? coverScene.defaults.resolution
+      : String(body.resolution).trim().toLowerCase();
+    const resolution = rawResolution as ResolutionKey;
+    const coverResolutions = [
+      ...(coverScene.resolutions.video ?? []),
+      ...(coverScene.resolutions.image ?? []),
+    ];
+    if (!coverResolutions.includes(resolution)) {
+      throw new BadRequestException(`resolution 不支持：${rawResolution}。可选：${Array.from(new Set(coverResolutions)).join(' / ')}`);
+    }
+    const rawModel = body?.model === undefined || body?.model === null || String(body.model).trim() === ''
+      ? coverScene.defaults.model
+      : String(body.model).trim();
+    const modelKey = rawModel as ModelKey;
+    if (!coverScene.models.includes(modelKey)) {
+      throw new BadRequestException(`model 不支持：${rawModel}。可选：${coverScene.models.join(' / ')}`);
+    }
+    const modelDef = MODELS.find((m) => m.key === modelKey)!;
+    for (const ratio of ratios) {
+      if (!modelAllowsRatio(modelDef, ratio)) {
+        throw new BadRequestException(`ratio 不支持：模型 ${modelDef.label} 不支持比例 ${ratio}`);
+      }
+    }
+    if (!modelAllowsResolution(modelDef, resolution)) {
+      throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
+    }
+    const normalizedBody = {
+      ...body,
+      ratios,
+      resolution,
+      model: modelKey,
+    };
     const q = this.quoteFor();
     this.billing.charge('video_cover', '视频封面生图', q.credits, '', workspaceId);
     const id = uid();
@@ -58,16 +109,13 @@ export class CoverService {
       type: 'cover',
       label: '视频封面',
       credits: q.credits,
-      payload: { title: body.title },
+      payload: { title: body.title, resolution, model: modelKey, ratios },
       run: () => {
-        const ratios: string[] = body.ratios?.length
-          ? body.ratios
-          : body.ratio
-            ? [String(body.ratio)]
-            : ['3:4'];
         const images = ratios.map((r, i) => ({
           index: i + 1,
           ratio: r,
+          resolution,
+          model: modelKey,
           url: '',
           title: body.title ?? '封面标题',
           caption: ['深色背景 + 大字压边', '浅色纸张 + 手写标注'][i % 2],
@@ -77,7 +125,7 @@ export class CoverService {
           'INSERT INTO cover_projects (id,workspace_id,payload,images,created_at) VALUES (?,?,?,?,?)',
           id,
           workspaceId,
-          JSON.stringify(body),
+          JSON.stringify(normalizedBody),
           JSON.stringify(images),
           now(),
         );

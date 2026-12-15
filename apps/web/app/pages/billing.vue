@@ -4,7 +4,7 @@
       <span class="flex items-center gap-2"><span class="font-mono text-[10.5px] uppercase tracking-wider text-accent">ACCOUNT &amp; CREDITS · 会员与积分</span><ScopeBadge scope="account" /></span>
       <h1 class="mt-1.5 font-serif text-[24px] font-bold leading-tight sm:text-[30px]">把会员特权、积分充值与透明计费，收在同一处。</h1>
       <p class="mt-2 max-w-3xl text-[12.5px] leading-relaxed text-muted">
-        基础兑换 <b class="text-ink">¥1 = 10 积分</b> · 会员写稿统一 <b class="text-ink">2 积分 / 篇</b> · 公众号深度长文按
+        基础兑换 <b class="text-ink">¥1 = 10 积分</b> · 会员写稿统一 <b class="text-ink">2 积分 / 篇</b> · {{ wechatLabel }}深度长文按
         <b class="text-ink">正文 + 实际动态配图张数</b> 计费 · 平台原因失败自动退分。
       </p>
       <div class="mt-4 flex flex-wrap gap-2">
@@ -26,7 +26,7 @@
         <div class="rounded-[12px] border border-border bg-paper p-3.5">
           <div class="flex items-center justify-between gap-2"><span class="text-[12px] text-muted">会员写稿与长文单价</span><span class="rounded-full bg-selected px-2 py-0.5 text-[10.5px] text-muted">立省 75%~83%</span></div>
           <strong class="mt-1 block font-serif text-[22px]">2<span class="ml-1 text-[12px] font-normal text-muted">积分 / 篇</span></strong>
-          <p class="mt-1 text-[11px] leading-relaxed text-muted">会员改写、原创、开头续写、公众号长文正文统一 2 积分/篇（写一篇扣 2 分）。</p>
+          <p class="mt-1 text-[11px] leading-relaxed text-muted">会员改写、原创、开头续写、{{ wechatLabel }}长文正文统一 2 积分/篇（写一篇扣 2 分）。</p>
         </div>
       </div>
     </header>
@@ -34,7 +34,7 @@
     <Tabs v-model="tab" :tabs="tabs" />
 
     <template v-if="tab === 'products'">
-      <Panel title="01 月度创作会员套餐（含大额积分 + 写稿 2 积分/篇 + 多任务优先排队）" description="开通即刻到账对应积分，会员有效期内写稿及公众号长文正文仅需 2 积分/篇；多任务并行排队优先级：高频创作会员（最高优先） ＞ 日常创作会员（优先处理） ＞ 普通用户（无排队优先级）。">
+      <Panel title="01 月度创作会员套餐（含大额积分 + 写稿 2 积分/篇 + 多任务优先排队）" :description="`开通即刻到账对应积分，会员有效期内写稿及${wechatLabel}长文正文仅需 2 积分/篇；多任务并行排队优先级：高频创作会员（最高优先） ＞ 日常创作会员（优先处理） ＞ 普通用户（无排队优先级）。`">
         <div class="grid gap-3 sm:grid-cols-2">
           <article v-for="p in memberProducts" :key="p.sku" class="grid gap-2.5 rounded-[13px] border p-4" :class="p.featured ? 'border-accent bg-selected/40 shadow-sm' : 'border-border'">
             <div class="flex items-start justify-between gap-2">
@@ -53,7 +53,7 @@
         </div>
       </Panel>
 
-      <Panel title="02 单次积分充值包（随用随充 · 长期有效）" description="可与会员权益叠加使用，适合补充全网采集、音视频转写、公众号/小红书动态配图与可复用知识库分析额度">
+      <Panel title="02 单次积分充值包（随用随充 · 长期有效）" :description="`可与会员权益叠加使用，适合补充全网采集、音视频转写、${wechatLabel}/${xhsLabel}动态配图与可复用知识库分析额度`">
         <div class="grid gap-3 sm:grid-cols-3">
           <article v-for="p in creditProducts" :key="p.sku" class="grid gap-2.5 rounded-[13px] border p-4" :class="p.featured ? 'border-accent bg-selected/40 shadow-sm' : 'border-border'">
             <div class="flex items-start justify-between gap-2">
@@ -145,6 +145,13 @@
 </template>
 
 <script setup lang="ts">
+import { platformLabel } from '~/constants/catalog';
+
+const wechatLabel = platformLabel('wechat');
+const xhsLabel = platformLabel('xiaohongshu');
+const videoAccountLabel = platformLabel('wechat_channels');
+const douyinLabel = platformLabel('douyin');
+
 const api = useApi();
 const workspace = useWorkspace();
 const data = ref<any>(null);
@@ -170,7 +177,7 @@ const PERKS: Record<string, { tag: string; featured?: boolean; perks: string[] }
     perks: [
       '到账 1,100 积分（价值 ¥110，含赠送 210 积分）',
       '会员期内写稿统一 2 积分 / 篇（改写 / 原创 / 开头续写）',
-      '公众号深度长文正文仅 2 积分 / 篇，配图按需动态计费（4 积分/张）',
+      `${wechatLabel}深度长文正文仅 2 积分 / 篇，配图按需动态计费（4 积分/张）`,
       '后台多任务并行排队时，享有「优先排队」特权（优先于普通用户处理）',
       '积分通用于转写、拆解、知识库分析、配图与 AI 复盘',
     ],
@@ -181,7 +188,7 @@ const PERKS: Record<string, { tag: string; featured?: boolean; perks: string[] }
     perks: [
       '到账 1,800 积分（价值 ¥180，含赠送 410 积分，单分成本最低）',
       '会员期内写稿统一 2 积分 / 篇（改写 / 原创 / 开头续写）',
-      '公众号深度长文正文仅 2 积分 / 篇，配图按需动态计费（4 积分/张）',
+      `${wechatLabel}深度长文正文仅 2 积分 / 篇，配图按需动态计费（4 积分/张）`,
       '后台多任务并行排队时，享有「最高优先级极速插队」特权（优先于日常会员与普通用户处理）',
       '大额积分充足覆盖高频全网采集、多篇长文动态配图与团队复盘',
     ],
@@ -206,18 +213,18 @@ const memberProducts = computed(() => (data.value?.products ?? []).filter((p: an
 const creditProducts = computed(() => (data.value?.products ?? []).filter((p: any) => p.kind !== 'membership').map(decorate));
 
 const dynamicRules = [
-  { tag: '按实际内容动态计算', title: '公众号深度长文（动态计费）', formula: '正文（会员 2/篇）+ 实际配图张数 × 4', desc: '不捆绑高价套餐、不固定死 3 张配图。长文正文按普通写稿计费（会员仅 2 积分/篇，非会员 4 积分/篇）；配图张数根据文章内容、章节结构与篇幅动态规划（1~6 张）。' },
+  { tag: '按实际内容动态计算', title: `${wechatLabel}深度长文（动态计费）`, formula: '正文（会员 2/篇）+ 实际配图张数 × 4', desc: '不捆绑高价套餐、不固定死 3 张配图。长文正文按普通写稿计费（会员仅 2 积分/篇，非会员 4 积分/篇）；配图张数根据文章内容、章节结构与篇幅动态规划（1~6 张）。' },
   { tag: '按条数动态计费', title: '可复用知识库全面分析', formula: '参与分析的素材条数 × 2（5~60 积分）', desc: '根据实际纳入分析的爆款作品/文稿数量动态计算，提炼跨作品共性钩子、骨架模板与行动清单（最低 5 积分，单次上限 60 积分）。' },
-  { tag: '按时长动态计费', title: '链接提取与音视频转写', formula: '每 5 分钟 5 积分（向上取整）', desc: '支持抖音、小红书、微信视频号及本地音视频文件。图文直提免费；音视频转写按系统探测的真实媒体时长计费。' },
+  { tag: '按时长动态计费', title: '链接提取与音视频转写', formula: '每 5 分钟 5 积分（向上取整）', desc: `支持${douyinLabel}、${xhsLabel}、${videoAccountLabel}及本地音视频文件。图文直提免费；音视频转写按系统探测的真实媒体时长计费。` },
 ];
 
 const priceGroups = [
   {
-    index: '01', title: '写稿与公众号长文', note: '核心创作',
+    index: '01', title: `写稿与${wechatLabel}长文`, note: '核心创作',
     items: [
       { name: '会员写稿（改写 / 原创 / 开头续写）', cost: '2 积分 / 篇', highlight: true, desc: '会员写一篇扣 2 积分，直接明了，无日包套路' },
-      { name: '公众号深度长文（正文）', cost: '2 积分 / 篇', highlight: true, desc: '非会员 4 积分/篇；仅收文稿费，不强制捆绑配图包' },
-      { name: '公众号长文动态配图', cost: '4 积分 / 张', desc: '按文章内容与章节动态规划 1~6 张，实际生成几张扣几张（本地图解 0 积分）' },
+      { name: `${wechatLabel}深度长文（正文）`, cost: '2 积分 / 篇', highlight: true, desc: '非会员 4 积分/篇；仅收文稿费，不强制捆绑配图包' },
+      { name: `${wechatLabel}长文动态配图`, cost: '4 积分 / 张', desc: '按文章内容与章节动态规划 1~6 张，实际生成几张扣几张（本地图解 0 积分）' },
       { name: '非会员单篇改写', cost: '4 积分 / 篇', desc: '未开通会员时，按单篇标准口播改写计费' },
       { name: '非会员按主题原创 / 开头续写 / 选题成稿', cost: '4 积分 / 篇', desc: '未开通会员时，按主题原创、开头续写或热点/爆款选题生成完整稿（与普通写稿同价）' },
       { name: '一键生成三版口播', cost: '12 积分 / 组', desc: '同一原稿一次产出 3 个不同切口版本，单版失败按比例自动退分' },
@@ -227,7 +234,7 @@ const priceGroups = [
     index: '02', title: '选题、提取与知识库', note: '选题与素材',
     items: [
       { name: '今日选题推荐', cost: '0 积分', desc: '每日 07:00 平台统一采集 AI 自媒体热点，自动同步、查看和刷新均为 0 积分' },
-      { name: '抖音 / 小红书 / 视频号提取转写', cost: '5 积分 / 5 分钟', desc: '按实际音视频时长每 5 分钟 5 积分向上取整；纯图文提取不扣转写分' },
+      { name: `${douyinLabel} / ${xhsLabel} / ${videoAccountLabel}提取转写`, cost: '5 积分 / 5 分钟', desc: '按实际音视频时长每 5 分钟 5 积分向上取整；纯图文提取不扣转写分' },
       { name: '爆款文案拆解 / 爆款衍生', cost: '5 积分 / 次', desc: '拆解原作品钩子、结构与证据链，并生成可迁移衍生选题' },
       { name: '可复用知识库全面分析（动态）', cost: '2 积分 / 份', desc: '按实际勾选分析的可复用知识素材数量动态计算（最低 5 分，上限 60 分）' },
       { name: '全网关键词主动采集', cost: '2 积分 / 次请求', desc: '按实际标准检索请求次数计费（如 5 个词 × 3 平台 = 15 次 = 30 积分），未达标请求自动退分' },
@@ -236,7 +243,7 @@ const priceGroups = [
   {
     index: '03', title: '多端视觉与复盘诊断', note: '分发与复盘',
     items: [
-      { name: '小红书图文卡片配图（动态）', cost: '4 积分 / 张', desc: '按实际生成的图卡张数动态计费，需要几张算几张' },
+      { name: `${xhsLabel}图文卡片配图（动态）`, cost: '4 积分 / 张', desc: '按实际生成的图卡张数动态计费，需要几张算几张' },
       { name: 'AI 账号复盘分析报告', cost: '15 积分 / 份', desc: '提炼高表现作品共性规律、问题诊断与下周测试计划' },
       { name: '视频封面排版 / 报表导入 / 趋势看板', cost: '0 积分（免费）', desc: '本地视频封面设计、作品数据报表导入与复盘看板均免费使用' },
     ],

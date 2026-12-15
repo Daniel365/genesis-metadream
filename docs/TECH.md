@@ -464,11 +464,40 @@ GET  /api/workspaces/:id/jobs   GET /jobs/:jid   POST /jobs/:jid/cancel
 ```bash
 cd metadream-media
 pnpm install --allow-build=esbuild     # pnpm 12 必须显式放行 esbuild
-# 后端（必须 tsc 编译后跑 node，tsx 直跑会丢 DI 元数据）
-cd apps/api && npx tsc -p tsconfig.json && node dist/main.js
-# 前端
-cd apps/web && pnpm dev                # http://localhost:3000
+pnpm dev                               # api(3101) + web(3100) 同时起，两端都热更新
 ```
+
+**开发态不 build。** 分工：
+
+| 进程 | dev 脚本 | 热更新机制 | 生效延迟 |
+| --- | --- | --- | --- |
+| web | `nuxt dev --port 3100 --host 127.0.0.1` | Vite HMR（HMR 边界内组件替换，不整页 reload） | < 300ms |
+| api | `node scripts/dev.mjs` | tsc 增量编译，解析输出里的 `Found 0 errors` 才重启（一次编译一次重启） | 1–3s |
+
+`pnpm build` / `pnpm start` 只用于生产包（`.output` + `dist`）。
+
+> **为什么 `--host 127.0.0.1`**：不带 host 时 Nuxt 4 默认只监听 `[::1]`，`http://127.0.0.1:3100` 会
+> `ECONNREFUSED`，而 e2e 底座 `e2e/ego-harness.mjs` 里的 `BASE` 写死 `127.0.0.1:3100`。显式绑 IPv4 后
+> `localhost` 与 `127.0.0.1` 都可访问。
+
+> **为什么 api 不用 tsx**：tsx 走 esbuild，不支持 `emitDecoratorMetadata`，Nest DI 会拿到 undefined。
+> 所以 watch 模式仍是「tsc 编译产物 + node 跑产物」，只是把一次性的 `tsc && node` 换成常驻 watch。
+
+> **为什么不用 `node --watch dist/main.js`**：tsc 一次编译要写几十个 `.js`，`node --watch` 监听整个
+> `dist` 会在一次编译里触发多次重启（实测 14 次编译 → 9 次重启），而且类型报错时也会拿半新半旧的
+> 产物起服务。`scripts/dev.mjs` 改为解析 `tsc --watch` 的 stdout：只有出现 `Found 0 errors` 才重启，
+> 有错误就打印并跳过重启，一次编译严格对应一次重启。
+
+### 6.4.1 热更新故障排查
+
+| 现象 | 根因 | 处置 |
+| --- | --- | --- |
+| 改前端页面完全不动 | 3100 上跑的是 `node .output/server/index.mjs` 生产包 | 杀掉该进程，改用 `pnpm dev` |
+| 改前端不动但控制台有 vite 连接 | 浏览器开的是 `localhost`，dev 只绑了 `[::1]`，命中的是另一个旧进程 | `lsof -nP -iTCP:3100 -sTCP:LISTEN` 查实际进程 |
+| 起第二个 dev 报 "Another Nuxt dev server is already running" | `.nuxt/dev` 锁残留 | 按提示 kill 旧 PID，或 `NUXT_IGNORE_LOCK=1` |
+| 改 api 源码无反应 | 用的是 `pnpm --filter @metadream/api dev:once` 或手动 `node dist/main.js` | 改用 `pnpm dev:api`（watch 版） |
+| 起 dev 前提示端口被占用 | 上次 `pnpm start` 或手起的生产包还在 | `pnpm guard` 查占用；`kill <pid>` 后重跑（`MD_DEV_GUARD=strict` 可让它直接失败） |
+
 
 ### 6.5 与线上的已知差异
 

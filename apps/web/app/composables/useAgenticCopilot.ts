@@ -24,6 +24,8 @@ import {
   registerCopilotVoiceBridge,
 } from './copilotActions';
 import { registerSourcesFilterBridge, unregisterSourcesFilterBridge, normalizeSourcesFilterPatch } from './useSourcesFilter';
+import { resolveCopyText } from './copilotCopyText';
+import { PLATFORMS, normalizePlatform } from '~/constants/catalog';
 
 
 export type AgenticCopilotMode = 'chat' | 'commands';
@@ -79,7 +81,7 @@ export interface CopilotStepEvent {
 export interface PlanOutcome {
   summary: string;
   changed: Array<{ label: string; detail?: string }>;
-  links: Array<{ label: string; to: string }>;
+  links: Array<{ label: string; to: string; query?: Record<string, string> }>;
   undoable: boolean;
   failed?: boolean;
   errorText?: string;
@@ -499,13 +501,29 @@ export function buildOutcome(turn: CopilotTurn): PlanOutcome {
   const failed = turn.steps.filter((s) => s.status === 'failed');
   const compensated = turn.steps.filter((s) => s.status === 'compensated');
   const links: Array<{ label: string; to: string }> = [];
-  const pushLink = (to: string, label: string) => {
-    if (!links.some((l) => l.to === to)) links.push({ label, to });
+  const pushLink = (to: string, label: string, query?: Record<string, string>) => {
+    if (!links.some((l) => l.to === to && JSON.stringify(l.query ?? {}) === JSON.stringify(query ?? {}))) {
+      links.push({ label, to, query });
+    }
   };
   succeeded.forEach((s) => {
     if (s.action === 'setFilter' || s.action === 'searchTopics' || s.action === 'selectTopic') pushLink('/sources', '打开选题页');
     if (s.action === 'generateDraft' || s.action === 'saveDraft' || s.action === 'newDraft') pushLink('/writing', '打开成稿页');
     if (s.action === 'importMaterials' || s.action === 'saveSource') pushLink('/library', '打开素材库');
+    if (s.action === 'produceVideo') {
+      // 动作执行器把深链与 ids 落在 window 上（步骤本身只存摘要），结果卡据此复用同一条深链
+      const last = typeof window !== 'undefined' ? (window as any).__METADREAM_COPILOT_LAST_PRODUCE__ : null;
+      const deepLink = typeof window !== 'undefined' ? String((window as any).__METADREAM_COPILOT_LAST_DEEP_LINK__ ?? '') : '';
+      const data = last ?? (s as any).result?.data ?? (s as any).data;
+      const query: Record<string, string> = {};
+      if (data?.jobId) query.job = String(data.jobId);
+      if (data?.contentId) query.content = String(data.contentId);
+      if (data?.topicId) query.topic = String(data.topicId);
+      if (data?.title) query.title = String(data.title);
+      query.source = data?.contentId ? 'content' : data?.topicId ? 'topic' : 'sentence';
+      const to = deepLink || `/production?${new URLSearchParams(query).toString()}`;
+      pushLink(to.split('?')[0], '查看成片', Object.fromEntries(new URLSearchParams(to.split('?')[1] ?? '')));
+    }
   });
 
   const changed = succeeded.slice(0, 6).map((s) => ({
@@ -611,13 +629,14 @@ function mockPlan(message: string, routePath: string): AgentRunResponse {
     // 场景1：跳转选题页 + 设置筛选（真实驱动 sources.vue 的筛选 state）。
     st.scenario = 'filter';
     if (!routePath.startsWith('/sources')) track(mkCall('navigate', { path: '/sources' }));
-    const platformTable: Array<[string, string]> = [
-      ['抖音', 'douyin'], ['小红书', 'xiaohongshu'], ['微信', 'wechat'], ['公众号', 'wechat'],
-      ['youtube', 'youtube'], ['推特', 'x'], ['x', 'x'],
-    ];
-    const platforms = platformTable
-      .filter(([label]) => text.includes(label.toLowerCase()))
-      .map(([, key]) => key);
+    // 触发词从 catalog 的别名/标签派生，归一后的 key 交 setFilter；单字母 x 用词边界避免误命中 codex。
+    const platforms = PLATFORMS.flatMap((p) => {
+      const aliases = [p.label, p.shortLabel, p.key, ...(p.aliases ?? [])].filter(Boolean);
+      const hit = aliases.some((a) => a === 'x' ? /\bx\b/i.test(text) : text.toLowerCase().includes(String(a).toLowerCase()));
+      if (!hit) return [];
+      const key = normalizePlatform(p.key);
+      return key === 'other' ? [] : [key];
+    });
     const keywordMatch = text.match(/(?:关于|关键词|找|搜|搜索)\s*([^\s，,。]+)/);
     const keyword = keywordMatch?.[1] && !/^(抖音|小红书|今天|最近|所有|一下|一个)$/.test(keywordMatch[1]) ? keywordMatch[1] : '';
     const days = /最近|近期|近7|7天/.test(text) ? '近 7 天' : /今天|今日|24/.test(text) ? '近 24 小时' : /30天|近30/.test(text) ? '近 30 天' : undefined;
@@ -1061,10 +1080,20 @@ export function useAgenticCopilot() {
 
     /** 复制消息文本：clipboard API 优先，失败回退 execCommand；toast「已复制」 */
     copyMessage: async (rawId: string): Promise<boolean> => {
-      const messageId = rawId.startsWith('assistant-') ? rawId.slice('assistant-'.length) : rawId;
-      const msg = state.messages.find((m) => m.id === messageId);
-      const text = msg?.content ?? state.turns.find((t) => t.messageId === messageId)?.userText ?? '';
-      if (!text) return false;
+      // 三种 id 来源都要能解析，否则助手回复永远复制不出来：
+      //   msg-N                常规消息（用户消息的 id 就是 turn.messageId，形如 msg-12）
+      //   assistant-<turnId>   CopilotTurnBlock 用 'assistant-' + turn.id 合成助手消息 id
+      //   turn-xxx             直接传 turn.id
+      // 旧实现去掉 'assistant-' 后得到 turn.id，却只在 state.messages（id 全是 msg-N）和
+      // turns.messageId（也是 msg-N）里找，必然落空 → 静默 return false，用户以为复制坏了。
+      // 解析逻辑抽到 copilotCopyText.ts 的纯函数里，便于单测覆盖三种 id 形态。
+      const resolved = resolveCopyText(rawId, state.messages, state.turns);
+      if (!resolved.text) {
+        // 不再静默失败：告诉用户为什么，而不是让按钮看起来没反应
+        ui.notify(resolved.reason ?? '这条内容还没生成完，暂时没有可复制的文字');
+        return false;
+      }
+      const text = resolved.text;
       try {
         if (navigator?.clipboard?.writeText) {
           await navigator.clipboard.writeText(text);
@@ -1268,10 +1297,22 @@ export function useAgenticCopilot() {
       if (pending.turnId) state.activeTurnId = pending.turnId;
       const resumeTurn = currentTurn();
       if (!confirmed) {
-        const content = JSON.stringify({ ok: false, error: '用户取消执行' });
+        const content = JSON.stringify({ ok: false, error: '用户取消执行', confirmed: false });
         state.messages.push({ id: nextMessageId(), role: 'tool', content, at: now() });
         setStepStatus(pending.toolCallId, 'skipped', '用户取消了操作');
         pushAssistant('已取消该操作。');
+        // 取消也必须回填给后端，否则 plan 永远挂在 awaiting_confirm 上：
+        // 用户下次发消息时 saga 仍认为上一轮在等确认，新指令会被卡住。
+        try {
+          await requestResult(api, pending.planId, {
+            tool_call_id: pending.toolCallId,
+            results: [{ tool_call_id: pending.toolCallId, content, confirmed: false }],
+            message: content,
+            confirm: { tool_call_id: pending.toolCallId, approved: false },
+          });
+        } catch {
+          // 回填失败不影响本地收尾：用户看到的是「已取消」，plan 过期由后端兜底
+        }
         if (resumeTurn) finishTurn(resumeTurn, 'completed');
         state.phase = 'idle';
         void drainQueue({ api });
@@ -1282,12 +1323,15 @@ export function useAgenticCopilot() {
       state.phase = 'streaming';
       try {
         const result = await executeCall({ id: pending.toolCallId, name: pending.action, params: pending.params });
-        const content = JSON.stringify({ ok: result.ok, data: result.data ?? null, error: result.error });
+        // confirmed: true 必须回填：saga 用 result.confirmed 判定二次确认是否通过，
+        // 缺这个字段它会认为「用户还没确认」而继续挂起，后续步骤（如 produceVideo）永远不执行。
+        const content = JSON.stringify({ ok: result.ok, data: result.data ?? null, error: result.error, confirmed: true });
         state.messages.push({ id: nextMessageId(), role: 'tool', content, at: now() });
         const response = await requestResult(api, pending.planId, {
           tool_call_id: pending.toolCallId,
-          results: [{ tool_call_id: pending.toolCallId, content }],
+          results: [{ tool_call_id: pending.toolCallId, content, confirmed: true }],
           message: content,
+          confirm: { tool_call_id: pending.toolCallId, approved: true },
         });
         const loopResult = await runLoop(api, response);
         if (resumeTurn) {

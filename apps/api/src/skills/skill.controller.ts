@@ -34,6 +34,20 @@ export class SkillController {
     return { skills: this.svc.context(surface) };
   }
 
+  /**
+   * 调试/验收用：返回「勾选这些技能后，模型 system 末尾实际会收到什么」。
+   * 让「技能是否真的生效」从阅读代码变成可断言的事实。
+   */
+  @Get('inject-preview')
+  injectPreview(@Query('surface') surface?: string, @Query('ids') ids?: string) {
+    const picked = String(ids ?? '')
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const text = this.svc.injectPreview(surface ?? 'writing', picked);
+    return { surface: surface ?? 'writing', picked, length: text.length, text };
+  }
+
   @Get('mounts')
   mounts() {
     return { mounts: this.svc.mounts() };

@@ -1,4 +1,14 @@
 import { AgentActionType } from './schema';
+import {
+  MODELS, PLATFORMS, PLATFORM_KEYS, RATIOS, SCENE_CONFIG, modelLabel, ratioLabel, ratiosFor, resolutionsFor,
+} from '../common/catalog/catalog';
+
+const SET_FILTER_PLATFORM_DESCRIPTION = [
+  `设置选题筛选（场景1核心）。平台用稳定 key：${PLATFORM_KEYS.join('/')}（共 ${PLATFORM_KEYS.length} 个）。`,
+  `中文别名：${PLATFORMS.filter((p) => p.key !== 'other').map((p) => `${p.aliases.slice(0, 3).join('/')}→${p.key}`).join('；')}。`,
+  '「微信视频号 / 视频号」= wechat_channels，「微信公众号 / 微信」= wechat，不可混淆；「我的收藏」= saved（虚拟筛选项）。',
+  `成片默认比例 ${RATIOS[0].key}（${ratioLabel(RATIOS[0].key)}）；「最近」归一化为「近 7 天」。`,
+].join('');
 
 /**
  * §4.1 的类型含 12 个动作；§4.2 首批暴露 16 个原子动作，P0 追加第 17 个 produceVideo。
@@ -64,9 +74,21 @@ const SORT = {
 const MODE = {
   type: 'string', enum: ['rewrite', 'original', 'continuation'], description: '成稿模式：改写/原创/续写。',
 } as const;
-const PLATFORM_KEYS = ['douyin', 'xiaohongshu', 'wechat', 'x', 'youtube', 'other', 'saved'];
+
 const PRODUCTION_RATIO = {
-  type: 'string', enum: ['9:16', '16:9'], description: '成片画幅，默认 9:16。',
+  type: 'string',
+  enum: SCENE_CONFIG.video.ratios,
+  description: `成片画幅（即梦视频口径，共 ${SCENE_CONFIG.video.ratios.length} 项）：${SCENE_CONFIG.video.ratios.join(' / ')}；默认 ${SCENE_CONFIG.video.defaults.ratio}。`,
+} as const;
+const PRODUCTION_RESOLUTION = {
+  type: 'string',
+  enum: SCENE_CONFIG.video.resolutions.video,
+  description: `成片清晰度，默认 ${SCENE_CONFIG.video.defaults.resolution}；可选：${(SCENE_CONFIG.video.resolutions.video ?? []).join(' / ')}。`,
+} as const;
+const PRODUCTION_MODEL = {
+  type: 'string',
+  enum: SCENE_CONFIG.video.models,
+  description: `成片模型，默认 ${SCENE_CONFIG.video.defaults.model}；可选：${SCENE_CONFIG.video.models.map((k) => `${k}（${modelLabel(k)}）`).join(' / ')}。`,
 } as const;
 
 /**
@@ -87,7 +109,7 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
   },
   {
     name: 'setFilter',
-    description: '设置选题筛选（场景1核心）。平台用 key：douyin/xiaohongshu/wechat/x/youtube/other/saved；中文别名由 schema 告知模型平台：抖音=douyin、小红书=xiaohongshu、微信/wechat、X/推特=x、YouTube=youtube。「最近」归一化为「近 7 天」。',
+    description: SET_FILTER_PLATFORM_DESCRIPTION,
     parameters: {
       type: 'object',
       required: ['platforms'],
@@ -265,6 +287,8 @@ export const TOOL_REGISTRY: ToolDefinition[] = [
           description: '成片模式：auto=按前序结果自动选择，draft=按稿件，script=按脚本。',
         },
         ratio: PRODUCTION_RATIO,
+        resolution: PRODUCTION_RESOLUTION,
+        model: PRODUCTION_MODEL,
         voice: S('配音音色标识（可选，透传 production jobs）。'),
         source_id: S('素材来源 id（可选，透传 production jobs）。'),
       },

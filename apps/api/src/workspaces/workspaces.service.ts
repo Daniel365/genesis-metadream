@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
+import { normalizePlatform, normalizePlatformConfig, type WorkspacePlatformConfig } from '../common/catalog/catalog';
 
 const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
 const now = () => new Date().toISOString();
@@ -114,8 +115,8 @@ export class WorkspacesService {
       this.db.run('INSERT INTO editorial_profiles (workspace_id) VALUES (?)', id);
       this.db.run(
         `INSERT INTO workspace_settings
-           (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+           (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,platform_config,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
         id,
         tpl.key,
         JSON.stringify(rules.stage_enabled),
@@ -125,6 +126,7 @@ export class WorkspacesService {
         JSON.stringify(rules.repurpose_rules),
         JSON.stringify(rules.review_rules),
         JSON.stringify(rules.display_rules),
+        JSON.stringify(rules.platform_config),
         ts,
       );
     });
@@ -137,6 +139,9 @@ export class WorkspacesService {
     const row = this.db.get('SELECT * FROM workspace_settings WHERE workspace_id = ?', id);
     const tpl = getTemplate(row?.template);
     const defaults = rulesFromTemplate(tpl);
+    const collect = this.parseJson(row?.collect_rules, defaults.collect_rules);
+    const repurpose = this.parseJson(row?.repurpose_rules, defaults.repurpose_rules);
+    const platformConfig = this.platformConfigOf(row, collect, repurpose, defaults.platform_config);
     return {
       workspace_id: id,
       name: ws.name,
@@ -144,14 +149,36 @@ export class WorkspacesService {
       template_label: tpl.label,
       template_summary: tpl.summary,
       stages: this.parseJson(row?.stage_enabled, defaults.stage_enabled),
-      collect: this.parseJson(row?.collect_rules, defaults.collect_rules),
+      collect,
       writing: this.parseJson(row?.writing_rules, defaults.writing_rules),
       cover: this.parseJson(row?.cover_rules, defaults.cover_rules),
-      repurpose: this.parseJson(row?.repurpose_rules, defaults.repurpose_rules),
+      repurpose,
       review: this.parseJson(row?.review_rules, defaults.review_rules),
       display: { ...defaults.display_rules, ...this.parseJson(row?.display_rules, {}) },
+      platform_config: platformConfig,
       updated_at: row?.updated_at ?? null,
       counts: this.counts(id),
+    };
+  }
+
+  /** 读取 platform_config；老库没有该列 / 空对象时由 collect ∪ repurpose 派生 */
+  private platformConfigOf(row: any, collect: any, repurpose: any, fallback?: WorkspacePlatformConfig): WorkspacePlatformConfig {
+    const stored = this.parseJson(row?.platform_config, {});
+    const hasEnabled = !!stored && typeof stored === 'object' && Array.isArray(stored.enabledPlatforms) && stored.enabledPlatforms.length > 0;
+    if (hasEnabled) return normalizePlatformConfig({ platform_config: stored, collect, repurpose });
+    // 空数组是用户显式「一个平台都不开」的语义？老库默认 '{}' 解析后无字段，走派生
+    if (stored && Array.isArray(stored.enabledPlatforms) && stored.enabledPlatforms.length === 0) {
+      return { ...fallback, ...stored, enabledPlatforms: [] };
+    }
+    return normalizePlatformConfig({ platform_config: stored, collect, repurpose });
+  }
+
+  /** 把统一平台清单回填到 collect.platforms 与 repurpose.formats，保证三处一致 */
+  private syncPlatforms(collect: any, repurpose: any, enabled: string[]) {
+    const keys = enabled.map((k) => normalizePlatform(k));
+    return {
+      collect: { ...collect, platforms: keys },
+      repurpose: { ...repurpose, formats: keys },
     };
   }
 
@@ -161,17 +188,20 @@ export class WorkspacesService {
     const row = this.db.get('SELECT * FROM workspace_settings WHERE workspace_id = ?', id);
     const tpl = getTemplate(row?.template ?? body.template);
     const defaults = rulesFromTemplate(tpl);
+    const currentCollect = this.parseJson(row?.collect_rules, defaults.collect_rules);
+    const currentRepurpose = this.parseJson(row?.repurpose_rules, defaults.repurpose_rules);
     const current = {
       template: row?.template ?? tpl.key,
       stage_enabled: this.parseJson(row?.stage_enabled, defaults.stage_enabled),
-      collect_rules: this.parseJson(row?.collect_rules, defaults.collect_rules),
+      collect_rules: currentCollect,
       writing_rules: this.parseJson(row?.writing_rules, defaults.writing_rules),
       cover_rules: this.parseJson(row?.cover_rules, defaults.cover_rules),
-      repurpose_rules: this.parseJson(row?.repurpose_rules, defaults.repurpose_rules),
+      repurpose_rules: currentRepurpose,
       review_rules: this.parseJson(row?.review_rules, defaults.review_rules),
       display_rules: { ...defaults.display_rules, ...this.parseJson(row?.display_rules, {}) },
+      platform_config: this.platformConfigOf(row, currentCollect, currentRepurpose, defaults.platform_config),
     };
-    const next = {
+    let next = {
       template: body.template ?? current.template,
       stage_enabled: body.stages ? { ...current.stage_enabled, ...body.stages } : current.stage_enabled,
       collect_rules: body.collect ? { ...current.collect_rules, ...body.collect } : current.collect_rules,
@@ -180,16 +210,36 @@ export class WorkspacesService {
       repurpose_rules: body.repurpose ? { ...current.repurpose_rules, ...body.repurpose } : current.repurpose_rules,
       review_rules: body.review ? { ...current.review_rules, ...body.review } : current.review_rules,
       display_rules: body.display ? { ...current.display_rules, ...body.display } : current.display_rules,
+      platform_config: body.platform_config ? { ...current.platform_config, ...body.platform_config } : current.platform_config,
     };
+    // 统一平台派生：platform_config 或 collect / repurpose 任一变更，都回填三处一致。
+    const platformTouched = !!(body.platform_config || body.collect || body.repurpose);
+    if (platformTouched) {
+      const hasExplicitEnabled = !!body.platform_config && Array.isArray((body.platform_config as any).enabledPlatforms);
+      const derived = normalizePlatformConfig({
+        platform_config: hasExplicitEnabled ? next.platform_config : undefined,
+        collect: next.collect_rules,
+        repurpose: next.repurpose_rules,
+      });
+      // 显式传空数组：保留空数组语义，同时 collect/repurpose 也同步为空
+      const enabled = derived.enabledPlatforms;
+      const synced = this.syncPlatforms(next.collect_rules, next.repurpose_rules, enabled);
+      next = {
+        ...next,
+        platform_config: { ...next.platform_config, ...derived, enabledPlatforms: enabled },
+        collect_rules: synced.collect,
+        repurpose_rules: synced.repurpose,
+      };
+    }
     this.db.run(
       `INSERT INTO workspace_settings
-         (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)
+         (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,platform_config,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(workspace_id) DO UPDATE SET
          template=excluded.template, stage_enabled=excluded.stage_enabled, collect_rules=excluded.collect_rules,
          writing_rules=excluded.writing_rules, cover_rules=excluded.cover_rules,
          repurpose_rules=excluded.repurpose_rules, review_rules=excluded.review_rules,
-         display_rules=excluded.display_rules, updated_at=excluded.updated_at`,
+         display_rules=excluded.display_rules, platform_config=excluded.platform_config, updated_at=excluded.updated_at`,
       id,
       next.template,
       JSON.stringify(next.stage_enabled),
@@ -199,6 +249,7 @@ export class WorkspacesService {
       JSON.stringify(next.repurpose_rules),
       JSON.stringify(next.review_rules),
       JSON.stringify(next.display_rules),
+      JSON.stringify(next.platform_config),
       now(),
     );
     return this.settings(id);
@@ -211,7 +262,7 @@ export class WorkspacesService {
     const rules = rulesFromTemplate(tpl);
     this.db.run(
       `UPDATE workspace_settings SET template=?, stage_enabled=?, collect_rules=?, writing_rules=?,
-         cover_rules=?, repurpose_rules=?, review_rules=?, display_rules=?, updated_at=? WHERE workspace_id=?`,
+         cover_rules=?, repurpose_rules=?, review_rules=?, display_rules=?, platform_config=?, updated_at=? WHERE workspace_id=?`,
       tpl.key,
       JSON.stringify(rules.stage_enabled),
       JSON.stringify(rules.collect_rules),
@@ -220,6 +271,7 @@ export class WorkspacesService {
       JSON.stringify(rules.repurpose_rules),
       JSON.stringify(rules.review_rules),
       JSON.stringify(rules.display_rules),
+      JSON.stringify(rules.platform_config),
       now(),
       id,
     );
@@ -275,8 +327,8 @@ export class WorkspacesService {
       }
       this.db.run(
         `INSERT INTO workspace_settings
-           (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+           (workspace_id,template,stage_enabled,collect_rules,writing_rules,cover_rules,repurpose_rules,review_rules,display_rules,platform_config,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
         nid,
         s.template,
         JSON.stringify(s.stages),
@@ -286,6 +338,7 @@ export class WorkspacesService {
         JSON.stringify(s.repurpose),
         JSON.stringify(s.review),
         JSON.stringify(s.display),
+        JSON.stringify(s.platform_config),
         ts,
       );
       if (withData) {

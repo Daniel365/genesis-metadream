@@ -253,8 +253,31 @@ CREATE TABLE IF NOT EXISTS workspace_settings (
   review_rules TEXT DEFAULT '{}',
   display_rules TEXT DEFAULT '{}',
   model_config TEXT DEFAULT '{}',
+  platform_config TEXT DEFAULT '{}',
   updated_at TEXT
 );
+
+-- 成片任务：ratio/resolution/model 为即梦口径三件套
+CREATE TABLE IF NOT EXISTS production_jobs (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  title TEXT,
+  script TEXT,
+  ratio TEXT,
+  resolution TEXT DEFAULT 'auto',
+  model TEXT DEFAULT 'seedance-2-5',
+  voice TEXT,
+  source_id TEXT,
+  status TEXT,
+  progress INTEGER DEFAULT 0,
+  output_name TEXT,
+  srt_name TEXT,
+  error TEXT,
+  result TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_production_jobs_ws ON production_jobs(workspace_id, created_at);
 
 CREATE TABLE IF NOT EXISTS ip_materials (
   id TEXT PRIMARY KEY,
@@ -330,6 +353,61 @@ CREATE TABLE IF NOT EXISTS video_intel_jobs (
   created_at TEXT,
   updated_at TEXT
 );
+
+-- 技能：原先是进程内存 Map，重启即回到内置三条，用户装的/改的启停全丢。
+-- body 存 SKILL.md 正文，供「命中即注入」使用（渐进披露第二层）。
+CREATE TABLE IF NOT EXISTS skills (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  description TEXT,
+  source TEXT,
+  owner TEXT,
+  repo TEXT,
+  ref TEXT,
+  subdir TEXT,
+  enabled INTEGER DEFAULT 0,
+  sha256 TEXT,
+  installed_at TEXT,
+  manifest_path TEXT,
+  body TEXT
+);
+
+-- 技能 × 环节 的挂载关系，一个技能可挂多个环节
+CREATE TABLE IF NOT EXISTS skill_mounts (
+  skill_id TEXT,
+  surface TEXT,
+  enabled INTEGER DEFAULT 1,
+  PRIMARY KEY (skill_id, surface)
+);
+
+-- 违禁词规则：内置词库随代码走，用户/运营可在此追加自定义规则（workspace_id 为空即全局）
+CREATE TABLE IF NOT EXISTS compliance_rules (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  category TEXT,
+  level TEXT,
+  pattern TEXT,
+  is_regex INTEGER DEFAULT 0,
+  flags TEXT,
+  suggestion TEXT,
+  platforms TEXT,
+  enabled INTEGER DEFAULT 1,
+  created_at TEXT
+);
+
+-- 检测记录：便于复盘「这条稿子当时命中了什么」
+CREATE TABLE IF NOT EXISTS compliance_checks (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  content_id TEXT,
+  text_len INTEGER,
+  hit_count INTEGER,
+  block_count INTEGER,
+  warn_count INTEGER,
+  platforms TEXT,
+  result TEXT,
+  created_at TEXT
+);
 `;
 
 const uid = () => randomUUID().replace(/-/g, '');
@@ -378,6 +456,10 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         this.db.exec("ALTER TABLE workspace_settings ADD COLUMN display_rules TEXT DEFAULT '{}'");
         this.logger.log('migrate: workspace_settings.display_rules added');
       }
+      if (settingCols.length && !settingCols.includes('platform_config')) {
+        this.db.exec("ALTER TABLE workspace_settings ADD COLUMN platform_config TEXT DEFAULT '{}'");
+        this.logger.log('migrate: workspace_settings.platform_config added');
+      }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
     }
@@ -405,6 +487,20 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       if (migrated) this.logger.log(`migrate: display_rules grid_columns 4 -> 6 (${migrated})`);
     } catch (e) {
       this.logger.warn(`migrate display_rules failed: ${(e as Error).message}`);
+    }
+    // 成片任务三件套：老库补 resolution / model 列
+    try {
+      const prodCols = cols('production_jobs').map((c) => c.name);
+      if (prodCols.length && !prodCols.includes('resolution')) {
+        this.db.exec("ALTER TABLE production_jobs ADD COLUMN resolution TEXT DEFAULT 'auto'");
+        this.logger.log('migrate: production_jobs.resolution added');
+      }
+      if (prodCols.length && !prodCols.includes('model')) {
+        this.db.exec("ALTER TABLE production_jobs ADD COLUMN model TEXT DEFAULT 'seedance-2-5'");
+        this.logger.log('migrate: production_jobs.model added');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate production_jobs failed: ${(e as Error).message}`);
     }
     // 老库补 users.password_hash：登录即注册要存密码摘要
     try {
@@ -442,15 +538,33 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     return this.db.exec(sql);
   }
 
+  /**
+   * 事务。SQLite 不支持嵌套 BEGIN（会抛 "cannot start a transaction within a transaction"，
+   * 未捕获就是整个进程退出），所以这里必须支持重入：
+   *   - 最外层用 BEGIN IMMEDIATE / COMMIT / ROLLBACK
+   *   - 嵌套层用 SAVEPOINT spN / RELEASE / ROLLBACK TO，语义与真事务一致（内层失败只回滚内层）
+   * 典型调用链：JobsService.execute 的 tx → BillingService.refund 里再 tx。
+   */
+  private txDepth = 0;
+
   tx<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    const depth = this.txDepth++;
+    const savepoint = `sp_${depth}`;
+    if (depth === 0) this.db.exec('BEGIN IMMEDIATE');
+    else this.db.exec(`SAVEPOINT ${savepoint}`);
     try {
       const out = fn();
-      this.db.exec('COMMIT');
+      if (depth === 0) this.db.exec('COMMIT');
+      else this.db.exec(`RELEASE ${savepoint}`);
       return out;
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      try {
+        if (depth === 0) this.db.exec('ROLLBACK');
+        else this.db.exec(`ROLLBACK TO ${savepoint}`);
+      } catch { /* 连接已失效时回滚本身也会失败，吞掉避免二次抛出掩盖原始错误 */ }
       throw e;
+    } finally {
+      this.txDepth--;
     }
   }
 

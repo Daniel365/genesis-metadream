@@ -1,5 +1,6 @@
 import type { Ref } from 'vue';
 import { SOURCE_TAXONOMY, matchTaxonomy, taxonomyLabel } from '~/components/sources/sourceTaxonomy';
+import { PLATFORMS, normalizePlatform } from '~/constants/catalog';
 
 /**
  * sources 页的平铺筛选状态。
@@ -26,15 +27,10 @@ export interface SourcesFilterState {
   limit: number;
 }
 
-export const SOURCE_PLATFORMS = [
-  { key: 'douyin', label: '抖音' },
-  { key: 'xiaohongshu', label: '小红书' },
-  { key: 'wechat', label: '微信公众号' },
-  { key: 'x', label: 'X' },
-  { key: 'youtube', label: 'YouTube' },
-  { key: 'other', label: '其他来源' },
-  { key: 'saved', label: '我的收藏' },
-] as const;
+/** 选项从统一 catalog 派生（sources 业务面），保留 saved 虚拟筛选项 */
+export const SOURCE_PLATFORMS = PLATFORMS.filter((p) =>
+  p.surfaces?.includes('sources') || p.key === 'saved',
+).map((p) => ({ key: p.key, label: p.shortLabel }));
 
 export const ANGLE_OPTIONS = ['全部', '低粉爆款', '上升热点', '今日热搜'] as const;
 export const SOURCE_OPTIONS = ['全部', '已采榜单', '我的收藏'] as const;
@@ -115,19 +111,11 @@ export function normalizeSourcesFilterPatch(params: SourcesFilterBridgeParams): 
     : typeof params.platforms === 'string'
       ? params.platforms.split(/[,，\s]+/)
       : [];
-  const platformMap: Record<string, string> = {
-    douyin: 'douyin', 抖音: 'douyin',
-    xiaohongshu: 'xiaohongshu', 小红书: 'xiaohongshu', redbook: 'xiaohongshu',
-    wechat: 'wechat', 微信: 'wechat', 微信公众号: 'wechat', weixin: 'wechat',
-    x: 'x', 推特: 'x', twitter: 'x',
-    youtube: 'youtube', yt: 'youtube',
-    other: 'other', 其他: 'other', 其他来源: 'other',
-    saved: 'saved', 收藏: 'saved', 我的收藏: 'saved',
-  };
+  // 别名归一统一走 catalog 的 normalizePlatform（xhs/红书/视频号等别名由目录维护）
   const platforms = Array.from(new Set(
     rawPlatforms
-      .map((p) => platformMap[String(p ?? '').trim()] ?? platformMap[String(p ?? '').trim().toLowerCase()])
-      .filter(Boolean),
+      .map((p) => normalizePlatform(String(p ?? '')))
+      .filter((key) => SOURCE_PLATFORMS.some((o) => o.key === key)),
   ));
   if (platforms.length) patch.platforms = platforms;
 

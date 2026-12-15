@@ -5,6 +5,7 @@ import { JobsService } from '../tasks/jobs.service';
 import { UpstreamProxyService } from '../video-intel/upstream-proxy.service';
 import { ApifyDouyinAdapter } from '../video-intel/apify-douyin.adapter';
 import { quote } from '../common/pricing';
+import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
 import { request, requestJson } from '../common/net';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -16,8 +17,6 @@ const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
 const fmt = (n?: number) => (n ?? 0) >= 10000 ? `${((n ?? 0) / 10000).toFixed(1)}万` : String(n ?? 0);
 const TRANSCRIBE_SCRIPT = path.resolve(__dirname, '../../scripts/transcribe.py');
-
-const PLATFORMS = ['douyin', 'xiaohongshu', 'wechat', 'x', 'youtube', 'other', 'saved'];
 
 /** 演示用榜单种子：低粉爆款 / 热榜线索 */
 const SEED_TITLES: Record<string, string[]> = {
@@ -103,7 +102,7 @@ export class SourcesService {
     return {
       total: rows.length,
       platforms: Object.fromEntries(
-        PLATFORMS.filter((p) => p !== 'saved').map((p) => [p, by((r) => r.platform === p)]),
+        platformsFor('sources').map((p) => [p.key, by((r) => r.platform === p.key)]),
       ),
       saved: by((r) => !!r.saved),
       types: {
@@ -480,8 +479,20 @@ export class SourcesService {
       }
     }
     if (/^https?:\/\//.test(url)) {
-      const referer = /douyin/.test(url) ? 'https://www.douyin.com/' : /bilibili/.test(url) ? 'https://www.bilibili.com/' : '';
-      return { url, referer };
+      // 关键防线：这里只接受「真的能当视频流打开」的直链。
+      // 历史 bug——抖音重抓失败后直接把 https://www.douyin.com/video/xxx 当直链交给 ffmpeg，
+      // 拿到的是一张 HTML 页面，ffmpeg 报 "Invalid data found when processing input"，
+      // 用户侧表现为「提取原文用不了」。页面型 URL 一律不认。
+      const isPage = /\/(video|note|explore|watch|status|p|discovery)\//i.test(url)
+        || /douyin\.com|bilibili\.com\/video|youtube\.com\/watch|xiaohongshu\.com|xhslink\.com/i.test(url);
+      const isDirect = /\.(mp4|m4v|mov|webm|m3u8|flv|mkv|mp3|m4a|wav)(\?|#|$)/i.test(url)
+        || /\/(aweme|video\/tos|upos|mime_type=video)/i.test(url);
+      if (isDirect && !isPage) {
+        const referer = /douyin/.test(url) ? 'https://www.douyin.com/' : /bilibili/.test(url) ? 'https://www.bilibili.com/' : '';
+        return { url, referer };
+      }
+      this.logger.warn(`不是可播放直链，已拒绝交给转写器: ${url.slice(0, 120)}`);
+      return null;
     }
     return null;
   }
@@ -522,6 +533,22 @@ export class SourcesService {
     });
   }
 
+  /**
+   * 文案兜底：拿不到视频直链时，至少把这条素材「已有的文字」交给用户——
+   * 标题、作者、平台、原始链接。抖音/小红书的标题本身就是发布者写的完整文案，
+   * 对「提取原文去改写」这个真实用途来说，它比一个空白面板有用得多。
+   */
+  private metadataText(src: any): string {
+    const lines: string[] = [];
+    const title = String(src.title ?? '').trim();
+    const author = String(src.author ?? '').trim();
+    const platform = String(src.platform ?? '').trim();
+    if (title) lines.push(title);
+    if (author || platform) lines.push(`作者：${author || '未知'}${platform ? `（${platform}）` : ''}`);
+    if (src.url) lines.push(`原链接：${src.url}`);
+    return lines.join('\n');
+  }
+
   extract(workspaceId: string, id: string, seconds = 300) {
     const src = this.detail(id, workspaceId);
     const q = this.extractQuote({ seconds });
@@ -533,14 +560,48 @@ export class SourcesService {
       credits: q.credits,
       payload: { source_id: id },
       run: async () => {
-        // 已转写过的直接返回，避免重复扣算力
-        if (src.fulltext && src.fulltext.trim().length > 40) {
-          return { source_id: id, chars: src.fulltext.length, fulltext: src.fulltext, cached: true };
+        // 已转写过的直接返回，避免重复扣算力。
+        // 但「文案兜底」写进去的占位内容不算真转写——它是靠 `原链接：` 这行标记识别的，
+        // 否则用户点第二次会被缓存挡住，永远拿不到完整口播稿。
+        const cached = String(src.fulltext ?? '');
+        const isMetadataPlaceholder = cached.includes('原链接：') && cached.length < 2000;
+        if (cached.trim().length > 40 && !isMetadataPlaceholder) {
+          return { source_id: id, chars: cached.length, fulltext: cached, cached: true };
         }
         const target = await this.playableUrl(src);
-        if (!target) throw new Error('该素材没有可播放的视频直链，无法本地转写');
+        if (!target) {
+          // 拿不到直链不再让整个任务失败：降级交付文案，并明确告诉用户缺的是哪一段。
+          const text = this.metadataText(src);
+          if (text.trim().length > 0) {
+            this.db.run('UPDATE sources SET fulltext=? WHERE id=?', text, id);
+            return {
+              source_id: id,
+              chars: text.length,
+              fulltext: text,
+              partial: true,
+              engine: 'metadata-fallback',
+              reason:
+                '没有取到可播放的视频直链（上游抓取配额不足或平台改版），已改为提取这条素材的文案信息。完整口播稿需要视频直链恢复后再试。',
+            };
+          }
+          throw new Error('该素材既没有可播放的视频直链，也没有可用的文案信息');
+        }
         const result = await this.runTranscription(target.url, target.referer, seconds);
-        if (!result) throw new Error('本地语音转写失败，请检查 python/faster-whisper 与视频直链');
+        if (!result) {
+          // 有直链但转写失败：同样降级到文案，避免用户白等一场拿到空白
+          const text = this.metadataText(src);
+          if (text.trim().length > 0) {
+            return {
+              source_id: id,
+              chars: text.length,
+              fulltext: text,
+              partial: true,
+              engine: 'metadata-fallback',
+              reason: '视频直链已取到但本地语音转写失败，已改为提取这条素材的文案信息。请检查 faster-whisper 环境后重试完整转写。',
+            };
+          }
+          throw new Error('本地语音转写失败，请检查 python/faster-whisper 与视频直链');
+        }
         this.db.run('UPDATE sources SET fulltext=? WHERE id=?', result.fulltext, id);
         return { source_id: id, chars: result.fulltext.length, fulltext: result.fulltext, duration: result.duration, segments: result.segments, engine: 'faster-whisper', model: process.env.TRANSCRIBE_MODEL || 'small' };
       },
@@ -606,7 +667,7 @@ export class SourcesService {
     };
     const top = [...rows].sort((a, b) => (b.likes ?? 0) - (a.likes ?? 0)).slice(0, 4);
     const maxLikes = Math.max(1, ...top.map((r) => r.likes ?? 0));
-    const platformName = (p: string) => ({ douyin: '抖音', xiaohongshu: '小红书', wechat: '公众号', x: 'X', youtube: 'YouTube' }[p] ?? p ?? '其他');
+    const platformName = (p: string) => platformLabel(p) || '其他来源';
     const topics = top.map((r, i) => {
       const title = String(r.title || '未命名选题').slice(0, 24);
       const key = title.slice(0, 10);
@@ -663,14 +724,32 @@ export class SourcesService {
 
   /** 当前工作台的采集规则：没配过就回落到中性默认值 */
   private rules(workspaceId: string) {
-    const row = this.db.get('SELECT collect_rules FROM workspace_settings WHERE workspace_id = ?', workspaceId) as any;
+    const row = this.db.get('SELECT collect_rules, platform_config FROM workspace_settings WHERE workspace_id = ?', workspaceId) as any;
     let parsed: any = {};
     if (row?.collect_rules) {
       try { parsed = JSON.parse(row.collect_rules); } catch { parsed = {}; }
     }
+    let pc: any = {};
+    if (row?.platform_config) {
+      try { pc = JSON.parse(row.platform_config); } catch { pc = {}; }
+    }
+    const sourceKeys = platformsFor('sources').map((p) => p.key) as string[];
+    const sourceKeySet = new Set(sourceKeys);
+    // 优先统一配置 platform_config.enabledPlatforms ∩ sources 面；为空或缺省回落 collect_rules.platforms
+    const enabledKeys = Array.isArray(pc?.enabledPlatforms)
+      ? pc.enabledPlatforms.map((k: string) => normalizePlatform(String(k ?? ''))).filter((k: string) => sourceKeySet.has(k))
+      : [];
+    const fallbackKeys = Array.isArray(parsed.platforms) && parsed.platforms.length
+      ? parsed.platforms.map((k: string) => normalizePlatform(String(k ?? ''))).filter((k: string) => sourceKeySet.has(k))
+      : [];
+    const platforms = enabledKeys.length
+      ? enabledKeys
+      : fallbackKeys.length
+        ? fallbackKeys
+        : sourceKeys.slice(0, 3);
     return {
       keywords: Array.isArray(parsed.keywords) ? parsed.keywords.filter(Boolean) : [],
-      platforms: Array.isArray(parsed.platforms) && parsed.platforms.length ? parsed.platforms : ['douyin', 'xiaohongshu', 'wechat'],
+      platforms,
       per_platform: Number(parsed.per_platform ?? 10),
       low_fans_max: Number(parsed.low_fans_max ?? 10000),
       low_fans_min_likes: Number(parsed.low_fans_min_likes ?? 1000),
@@ -699,7 +778,12 @@ export class SourcesService {
       credits: q.credits,
       payload: { ...body, rules: r, words },
       run: async () => {
-        if (this.upstream.configured) {
+        // 采集任务按当前工作台开放的平台清单过滤（空清单 = 不限制）
+        const allowed = new Set<string>(
+          Array.isArray(r.platforms) && r.platforms.length ? r.platforms : platformsFor('sources').map((p) => p.key),
+        );
+        const allowDouyin = allowed.has('douyin');
+        if (this.upstream.configured && allowDouyin) {
           try {
             await this.upstream.collect('hot-board', { max_items: Math.min(10, r.per_platform) });
             const live = await this.upsertRealSources(workspaceId);
@@ -708,8 +792,9 @@ export class SourcesService {
             this.logger.warn(`选题雷达上游采集失败，回退种子: ${(e as Error).message}`);
           }
         }
-        const added = this.ensureSeed(workspaceId, true);
-        return { added: added.length, total: this.ensureSeed(workspaceId).length, rules: r, words };
+        const added = this.ensureSeed(workspaceId, true, allowed).filter((row: any) => allowed.has(row.platform));
+        const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
+        return { added: added.length, total, rules: r, words };
       },
     });
     return { job_id: job.id, credits: q.credits, breakdown: q.breakdown, rules: r, words };
@@ -750,11 +835,10 @@ export class SourcesService {
     return this.ensureSeed(workspaceId).map((r) => this.decorate(r, workspaceId));
   }
 
-  private ensureSeed(workspaceId: string, force = false) {
+  private ensureSeed(workspaceId: string, force = false, allowed?: Set<string>) {
     const existing = this.db.all('SELECT * FROM sources WHERE workspace_id = ?', workspaceId);
     if (existing.length && !force) return existing;
-    const platforms = Object.keys(SEED_TITLES);
-    const pick = force ? 2 : platforms.length;
+    const platforms = Object.keys(SEED_TITLES).filter((p) => !allowed || allowed.has(p));
     const seedPlatforms = force ? platforms.slice(0, 2) : platforms;
     for (const p of seedPlatforms) {
       const titles = SEED_TITLES[p];

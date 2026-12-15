@@ -16,7 +16,7 @@ export type AgentActionType =
   | 'notify';        // 纯进度/结论播报（不改变状态）
 
 /** 规划来源标签：前端据此区分「模型规划」与「规则兜底」，避免把兜底误当成模型意图。 */
-export type PlanSourceLabel = 'model' | 'rule-composite' | 'rule-filter' | 'fallback-answer';
+export type PlanSourceLabel = 'model' | 'rule-composite' | 'rule-filter' | 'rule-one-shot' | 'fallback-answer';
 export type IntentLabel =
   | 'composite_draft'      // 找话题 + 选一个 + 按习惯成稿
   | 'composite_video'      // 上述 + 成片

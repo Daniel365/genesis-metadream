@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader eyebrow="STAGE 03 · 成片" title="成片" description="把定稿口播稿交给本机流水线，自动配音、打轴、按段落拼画面，输出 9:16 竖版或 16:9 横版成片。">
+    <PageHeader eyebrow="STAGE 03 · 成片" title="成片" :description="`把定稿口播稿交给本机流水线，自动配音、打轴、按段落拼画面，输出 ${videoRatioKeys.join('、')} 共 ${videoRatioKeys.length} 种画幅成片。`">
       <template #actions>
         <Button size="sm" variant="outline" @click="skillPickerOpen = true">
           <Sparkles class="h-3.5 w-3.5" />
@@ -12,6 +12,11 @@
     </PageHeader>
 
     <SkillQuickPicker v-model="skillPickerOpen" surface="production" />
+
+    <div v-if="sourceBadge" class="flex flex-wrap items-center gap-2 rounded-[10px] border border-accent/30 bg-accent/8 px-3 py-2 text-[12px]" data-source-badge>
+      <Badge tone="accent">来源 · {{ sourceBadge }}</Badge>
+      <span class="text-muted">已带入口播稿与标题，可直接改后生成。</span>
+    </div>
 
     <StageNotice v-if="!stageOn" index="03" label="成片" />
 
@@ -27,7 +32,17 @@
             </Label>
             <div class="grid gap-3 sm:grid-cols-2">
               <Label label="画幅">
-                <Segmented v-model="form.ratio" :options="[{ key: '9:16', label: '9:16 竖版' }, { key: '16:9', label: '16:9 横版' }]" />
+                <Segmented v-model="form.ratio" :options="ratioOptions" />
+              </Label>
+              <Label label="清晰度">
+                <Segmented v-model="form.resolution" :options="resolutionOptions" />
+              </Label>
+            </div>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <Label label="模型">
+                <Select :model-value="form.model" @update:model-value="pickModel($event as ModelKey)">
+                  <option v-for="m in modelOptions" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </Select>
               </Label>
               <Label label="音色">
                 <Select v-model="form.voice">
@@ -62,7 +77,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="grid min-w-0 gap-0.5">
                   <strong class="truncate text-[13.5px] font-semibold">{{ job.title }}</strong>
-                  <small class="text-[11px] text-muted">{{ job.ratio }} · {{ job.voice }} · {{ fmtTime(job.created_at) }}</small>
+                  <small class="text-[11px] text-muted">{{ job.ratio }}<template v-if="job.resolution"> · {{ job.resolution }}</template><template v-if="job.model"> · {{ job.model }}</template> · {{ job.voice }} · {{ fmtTime(job.created_at) }}</small>
                 </div>
                 <div class="flex items-center gap-1.5">
                   <Badge :tone="statusTone(job.status)">{{ statusLabel(job.status) }}</Badge>
@@ -103,11 +118,52 @@
 
 <script setup lang="ts">
 import { Download, Sparkles, Trash2 } from 'lucide-vue-next';
+import {
+  SCENE_CONFIG,
+  configForScene,
+  normalizeRatio,
+  modelLabel,
+  resolutionLabel,
+  type ModelKey,
+  type RatioKey,
+  type ResolutionKey,
+} from '~/constants/catalog';
+
+const videoScene = SCENE_CONFIG.video;
+const videoRatioKeys = videoScene.ratios;
+/** 场景选项一律从统一目录派生，禁止在页面手写比例/清晰度/模型 */
+const ratioOptions = videoScene.ratios.map((r) => ({ key: r, label: r }));
+const resolutionOptions = (videoScene.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') }));
+const modelOptions = videoScene.models.map((m) => ({ key: m, label: modelLabel(m) }));
 
 useHead({ title: `成片 · ${useAppConfig().brand.name}` });
 
 const api = useApi();
 const workspace = useWorkspace();
+const route = useRoute();
+
+/** 来源 query：job=任务回看 / content=成稿 / topic=选题 / source=入口 / sentence=一句话成片 */
+const sourceQuery = computed(() => ({
+  job: String(route.query.job ?? ''),
+  content: String(route.query.content ?? ''),
+  topic: String(route.query.topic ?? ''),
+  source: String(route.query.source ?? ''),
+  title: String(route.query.title ?? ''),
+}));
+const sourceBadge = computed(() => {
+  const s = sourceQuery.value.source;
+  if (s === 'topic' || sourceQuery.value.topic) return '选题';
+  if (s === 'sentence' || s === 'copilot') return '一句话成片';
+  if (s === 'writing' || s === 'content' || sourceQuery.value.content) return '成稿';
+  if (s === 'job' || sourceQuery.value.job) return '成片任务';
+  return '';
+});
+const sourceType = computed(() => {
+  if (sourceQuery.value.topic || sourceQuery.value.source === 'topic') return 'topic';
+  if (sourceQuery.value.source === 'sentence' || sourceQuery.value.source === 'copilot') return 'sentence';
+  if (sourceQuery.value.content || sourceQuery.value.source === 'writing' || sourceQuery.value.source === 'content') return 'content';
+  return '';
+});
 
 /* 环节技能入口：只读当前环节已挂载且已启用的技能数 */
 const skillApi = useSkills();
@@ -129,6 +185,8 @@ interface Job {
   status: 'queued' | 'running' | 'success' | 'failed';
   progress: number;
   ratio: string;
+  resolution?: string;
+  model?: string;
   voice: string;
   source_id?: string;
   output_name?: string;
@@ -147,7 +205,25 @@ const voices = [
   { value: 'Flo', label: 'Flo（女声）' },
 ];
 
-const form = reactive({ title: '', script: '', ratio: '9:16', voice: 'Tingting' });
+/** 表单默认值来自场景契约；URL ratio 预填仅在场景允许时生效 */
+const initialRatioRaw = normalizeRatio(String(route.query.ratio ?? videoScene.defaults.ratio));
+const form = reactive({
+  title: '',
+  script: '',
+  ratio: (videoRatioKeys as readonly string[]).includes(initialRatioRaw) ? initialRatioRaw : (videoScene.defaults.ratio as RatioKey),
+  resolution: videoScene.defaults.resolution as ResolutionKey,
+  model: videoScene.defaults.model as ModelKey,
+  voice: 'Tingting',
+});
+/** 切模型时按 configForScene 收窄可用比例/清晰度，非法当前值回落到第一项 */
+const pickModel = (m: ModelKey) => {
+  form.model = m;
+  const narrowed = configForScene('video', m);
+  if (narrowed.ratios.length && !(narrowed.ratios as readonly string[]).includes(form.ratio)) form.ratio = narrowed.ratios[0];
+  const res = narrowed.resolutions.video ?? [];
+  if (res.length && !(res as readonly string[]).includes(form.resolution)) form.resolution = res[0];
+};
+watch(() => form.model, (m) => { if (m) pickModel(m as ModelKey); });
 const jobs = ref<Job[]>([]);
 const listLoading = ref(false);
 const busy = ref(false);
@@ -186,7 +262,13 @@ async function submit() {
       script,
       title: form.title.trim(),
       ratio: form.ratio,
+      resolution: form.resolution,
+      model: form.model,
       voice: form.voice,
+      source_id: sourceQuery.value.job || sourceQuery.value.content || sourceQuery.value.topic || undefined,
+      source_type: sourceType.value || undefined,
+      content_id: sourceQuery.value.content || undefined,
+      topic_id: sourceQuery.value.topic || undefined,
     });
     jobs.value = [job, ...jobs.value];
     form.script = '';
@@ -215,8 +297,26 @@ async function removeJob(job: Job) {
   }
 }
 
+/** URL 带 content/source 时拉详情预填口播稿；job 参数用于回看角标，内容详情优先按 content_id */
+async function prefillFromRoute() {
+  const wsId = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!wsId) return;
+  const q = sourceQuery.value;
+  if (q.title && !form.title) form.title = q.title;
+  const id = q.content || (q.source === 'content' || q.source === 'writing' ? q.job : '');
+  if (!id) return;
+  try {
+    const detail: any = await api.get(`/workspaces/${wsId}/contents/${encodeURIComponent(id)}`);
+    form.title = String(detail?.title ?? form.title ?? '').slice(0, 80);
+    form.script = String(detail?.body ?? detail?.script ?? '');
+  } catch {
+    // 带参但详情取不到时，保留 URL 上的标题，稿件由用户手动粘贴
+  }
+}
+
 let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
+  void prefillFromRoute();
   void reload();
   timer = setInterval(() => {
     if (jobs.value.some((j) => j.status === 'queued' || j.status === 'running')) void reload();

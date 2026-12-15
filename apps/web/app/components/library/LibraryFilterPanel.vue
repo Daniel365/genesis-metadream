@@ -39,7 +39,7 @@
         <span class="pt-1 text-[11.5px] font-medium text-muted-foreground">来源</span>
         <div class="flex flex-wrap gap-1.5">
           <button
-            v-for="option in sourceOptions"
+            v-for="option in filterSourceOptions"
             :key="option.value"
             type="button"
             :aria-pressed="option.value === 'all' ? !modelValue.sources.length : modelValue.sources.includes(option.value)"
@@ -120,6 +120,7 @@
 <script setup lang="ts">
 import { Search, SlidersHorizontal, Star } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import { sourceColor, sourceLabel, sourceOptions } from './shared';
 import type { FavoriteFilter, LibraryFilters, RangeFilter } from './shared';
 
 const props = defineProps<{
@@ -134,15 +135,9 @@ const emit = defineEmits<{
   reset: [];
 }>();
 
-const sourceOptions = [
+const filterSourceOptions = [
   { value: 'all', label: '全部来源' },
-  { value: 'douyin', label: '抖音' },
-  { value: 'xiaohongshu', label: '小红书' },
-  { value: 'wechat', label: '微信公众号' },
-  { value: 'bilibili', label: 'B站' },
-  { value: 'youtube', label: 'YouTube' },
-  { value: 'x', label: 'X' },
-  { value: 'other', label: '其他' },
+  ...sourceOptions,
 ];
 const favoriteOptions = [
   { value: 'all', label: '全部' },
@@ -163,7 +158,6 @@ const typeOptions = [
   { value: 'other', label: '其他' },
 ];
 
-const sourceLabel = (value: string) => sourceOptions.find((o) => o.value === value)?.label ?? value;
 const typeLabel = (value: string) => typeOptions.find((o) => o.value === value)?.label ?? value;
 
 const activeCount = computed(() =>
@@ -184,11 +178,6 @@ const chipClass = (active: boolean) => cn(
     ? 'border-primary/60 bg-primary/10 font-medium text-primary shadow-sm'
     : 'border-border bg-background text-muted-foreground hover:border-ring/50 hover:bg-secondary/60 hover:text-foreground',
 );
-
-const sourceColor = (s: string) => ({
-  douyin: 'bg-rose-400', xiaohongshu: 'bg-red-400', wechat: 'bg-emerald-400',
-  bilibili: 'bg-sky-400', youtube: 'bg-red-500', x: 'bg-foreground', other: 'bg-muted-foreground',
-}[s] ?? 'bg-muted-foreground');
 
 const toggle = (field: 'sources' | 'types', value: string) => {
   const current = props.modelValue[field];

@@ -5,6 +5,10 @@ import { SourcesService } from '../sources/sources.service';
 import { WritingService } from '../writing/writing.service';
 import { ProductionService } from '../production/production.service';
 import { DEMO_WORKSPACE_ID } from '../storage/storage.service';
+import {
+  SCENE_CONFIG, normalizeRatio,
+  type ModelKey, type RatioKey, type ResolutionKey,
+} from '../common/catalog/catalog';
 
 /** 与 Python ai-agent/tools/registry.py 对齐的 20 个工具白名单（BFF 侧独立持有，不信任模型输入）。 */
 export const ALLOWED_TOOLS = new Set([
@@ -185,14 +189,21 @@ export class McpService {
       case 'newDraft':
         return this.writing.start(ws, { mode: 'original', topic: '未命名草稿' } as any);
 
-      case 'produceVideo':
+      case 'produceVideo': {
+        const scene = SCENE_CONFIG.video;
+        const ratio = this.normalizeVideoRatio(String(args.ratio ?? scene.defaults.ratio));
+        const resolution = this.normalizeVideoResolution(String(args.resolution ?? scene.defaults.resolution));
+        const model = this.normalizeVideoModel(String(args.model ?? scene.defaults.model));
         return this.production.create(ws, {
           script: String(args.script ?? ''),
           title: String(args.title ?? ''),
-          ratio: args.ratio === '16:9' ? '16:9' : '9:16',
+          ratio,
+          resolution,
+          model,
           voice: String(args.voice ?? 'Tingting'),
           source_id: String(args.source_id ?? args.topicId ?? ''),
         } as any);
+      }
 
       case 'cancelProduction':
         return this.production.remove(ws, String(args.jobId ?? ''));
@@ -207,6 +218,25 @@ export class McpService {
       default:
         throw new Error(`未注册的工具：${tool}`);
     }
+  }
+
+  /** MCP 参数宽松归一：非法值回落默认（与 agentic 口径一致） */
+  private normalizeVideoRatio(value: string): RatioKey {
+    const scene = SCENE_CONFIG.video;
+    const v = String(value ?? '').trim();
+    const hit = scene.ratios.find((r) => r === v) ?? scene.ratios.find((r) => normalizeRatio(v) === r);
+    return hit ?? scene.defaults.ratio;
+  }
+  private normalizeVideoResolution(value: string): ResolutionKey {
+    const scene = SCENE_CONFIG.video;
+    const v = String(value ?? '').trim().toLowerCase();
+    const allowed = scene.resolutions.video ?? [];
+    return (allowed.includes(v as ResolutionKey) ? v : scene.defaults.resolution) as ResolutionKey;
+  }
+  private normalizeVideoModel(value: string): ModelKey {
+    const scene = SCENE_CONFIG.video;
+    const v = String(value ?? '').trim();
+    return (scene.models.includes(v as ModelKey) ? v : scene.defaults.model) as ModelKey;
   }
 
   private audit(userId: string, method: string, tool: string, ok: boolean, detail: string): void {
