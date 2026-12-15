@@ -3,7 +3,8 @@ import { StorageService } from '../storage/storage.service';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
-import { quote, isMember } from '../common/pricing';
+import { quote, isMember, scaleQuote } from '../common/pricing';
+import { ModelRegistry } from '../models/registry.service';
 import {
   SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
   normalizePlatform, platformsFor, platformLabel, normalizeArticleType, repurposeFormatLabel,
@@ -30,6 +31,7 @@ export class RepurposeService {
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
     private readonly workspaces: WorkspacesService,
+    private readonly registry: ModelRegistry,
   ) {}
 
   private member() {
@@ -140,20 +142,30 @@ export class RepurposeService {
     return { ratio, resolution, model: modelKey };
   }
 
+  /**
+   * 倍率口径：小红书图卡走 image（生图模型），其余走 text（长文模型）。
+   * 这正是 repurpose 需要两条独立路由的原因——同一个环节、两种产出、两套成本。
+   */
+  private withMultiplier(q: ReturnType<typeof quote>, workspaceId: string, kind: 'text' | 'image') {
+    if (!workspaceId) return q;
+    const m = this.registry.multiplierFor('repurpose', workspaceId, kind);
+    return scaleQuote(q, m.multiplier, m.mode === 'bridge' ? '本机 Agent' : m.mode === 'byok' ? '自带 Key' : '');
+  }
+
   quoteFor(body: { format: string; images?: number; cards?: number; ratio?: string; ratios?: string[]; resolution?: string; model?: string; workspaceId?: string }) {
+    const ws = body?.workspaceId ?? '';
     if (body?.format !== undefined) {
       const format = canonicalFormat(body.format);
       if (body.workspaceId) this.assertFormatAllowed(body.workspaceId, format);
       if (format === 'xiaohongshu') {
-        this.resolveImageOptions(body.workspaceId ?? '', format, body);
-        return quote('deep_article', { images: 0 }, this.member());
+        this.resolveImageOptions(ws, format, body);
+        return this.withMultiplier(quote('deep_article', { images: 0 }, this.member()), ws, 'image');
       }
     }
     if (canonicalFormat(body.format) === 'xiaohongshu') {
-      const cards = Math.max(1, Math.min(12, body.cards ?? 6));
-      return quote('deep_article', { images: 0 }, this.member());
+      return this.withMultiplier(quote('deep_article', { images: 0 }, this.member()), ws, 'image');
     }
-    return quote('deep_article', { images: body.images ?? 3 }, this.member());
+    return this.withMultiplier(quote('deep_article', { images: body.images ?? 3 }, this.member()), ws, 'text');
   }
 
   async start(workspaceId: string, body: any) {
@@ -206,8 +218,8 @@ export class RepurposeService {
           );
         } else {
           const md = format === 'wechat'
-            ? await this.ai.longArticle(content.title, content.body, articleType, body.requirements ?? '')
-            : await this.ai.platformArticle(content.title, content.body, label, articleType, body.requirements ?? '');
+            ? await this.ai.longArticle(content.title, content.body, articleType, body.requirements ?? '', workspaceId)
+            : await this.ai.platformArticle(content.title, content.body, label, articleType, body.requirements ?? '', workspaceId);
           const images = Array.from({ length: Math.max(0, Math.min(6, body.images ?? 3)) }, (_, i) => ({
             index: i + 1,
             caption: ['开篇示意图', '流程三步图', '对比表', '案例截图', '清单卡', '结尾金句'][i] ?? `配图 ${i + 1}`,

@@ -409,6 +409,49 @@ CREATE TABLE IF NOT EXISTS compliance_checks (
   result TEXT,
   created_at TEXT
 );
+
+-- 模型中心：一张表收口内置 / 自备 Key / 本地桥接三种来源
+CREATE TABLE IF NOT EXISTS llm_models (
+  id TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'builtin',
+  kind TEXT NOT NULL DEFAULT 'text',
+  provider TEXT NOT NULL DEFAULT '',
+  endpoint TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '',
+  secret_ref TEXT NOT NULL DEFAULT '',
+  capabilities TEXT NOT NULL DEFAULT '{}',
+  credit_multiplier REAL NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  workspace_id TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_models_key ON llm_models(workspace_id, key);
+CREATE INDEX IF NOT EXISTS idx_llm_models_kind ON llm_models(kind, enabled);
+
+-- 密钥：AES-256-GCM 加密落库，明文只在解密后的调用瞬间存在
+CREATE TABLE IF NOT EXISTS llm_secrets (
+  id TEXT PRIMARY KEY,
+  ciphertext TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  tag TEXT NOT NULL,
+  hint TEXT NOT NULL DEFAULT '',
+  created_at TEXT
+);
+
+-- 场景路由：哪个环节用哪个模型。global 也是这里的普通一行，不是硬编码兜底
+CREATE TABLE IF NOT EXISTS llm_scene_routes (
+  workspace_id TEXT NOT NULL DEFAULT '',
+  surface TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  model_key TEXT NOT NULL,
+  updated_at TEXT,
+  PRIMARY KEY (workspace_id, surface, kind)
+);
 `;
 
 const uid = () => randomUUID().replace(/-/g, '');

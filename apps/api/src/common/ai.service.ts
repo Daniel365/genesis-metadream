@@ -1,10 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { SkillService } from '../skills/skill.service';
 import { SkillSurface, isSkillSurface } from '../skills/skill.entity';
-import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { ModelRegistry } from '../models/registry.service';
+import { ROUTE_KEY_SPEC, type TextRouteKey } from './catalog/route-keys';
 
 export interface GenerateOptions {
   mode: 'rewrite' | 'original' | 'continuation';
@@ -41,7 +39,10 @@ const CLOSERS = [
 
 @Injectable()
 export class AiService {
-  constructor(private readonly skills: SkillService) {}
+  constructor(
+    private readonly skills: SkillService,
+    private readonly registry: ModelRegistry,
+  ) {}
 
   private cfg() {
     return {
@@ -55,40 +56,12 @@ export class AiService {
     };
   }
 
+  /**
+   * 是否有可用模型。走 registry 的 global 路由，env 兜底也覆盖在内——
+   * 改造前是 `localAgent || (base && key)`，registry 的 envFallbackRow 用同样的判定。
+   */
   get live() {
-    const c = this.cfg();
-    return !!(c.localAgent || (c.base && c.key));
-  }
-
-  /** 本机 Codex CLI 非交互执行：用户自己的账户/配置，产物是真实模型输出而非模板 */
-  private async codexComplete(prompt: string, system: string): Promise<string> {
-    const { codexBin, codexTimeout } = this.cfg();
-    const dir = await mkdtemp(join(tmpdir(), 'metadream-ai-'));
-    const out = join(dir, 'answer.txt');
-    const full = `${system}\n\n---\n\n${prompt}`;
-    try {
-      return await new Promise<string>((resolve) => {
-        // 用 spawn + stdin:'ignore'：codex 检测到可读 stdin 会一直等待额外输入，execFile 的 pipe stdin 会卡住
-        const child = spawn(
-          codexBin,
-          ['exec', '--skip-git-repo-check', '-o', out, full],
-          { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env } },
-        );
-        let settled = false;
-        const finish = (v: string) => { if (!settled) { settled = true; resolve(v); } };
-        const timer = setTimeout(() => child.kill('SIGTERM'), codexTimeout);
-        child.on('error', () => { clearTimeout(timer); finish(''); });
-        child.on('close', async (code) => {
-          clearTimeout(timer);
-          if (code !== 0) return finish('');
-          try { finish((await readFile(out, 'utf8')).trim() || ''); } catch { finish(''); }
-        });
-      });
-    } catch {
-      return '';
-    } finally {
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    }
+    return this.registry.resolveRoute('global', '', 'text').row !== null;
   }
 
   /**
@@ -107,39 +80,31 @@ export class AiService {
     }
   }
 
+  /**
+   * 统一文本入口。
+   *
+   * routeKey 决定用哪个模型（§4.0 的路由键），workspaceId 决定取哪一层的路由配置。
+   * 改造后这里只剩「拼技能 + 交给 registry」，具体通道由 adapter 决定。
+   */
   async chat(
     prompt: string,
     system = '你是一位中文口播稿编导，输出自然、口语化、有节奏感的中文。',
-    surface: SkillSurface | string = 'writing',
+    routeKey: TextRouteKey = 'writing',
     picked: string[] = [],
+    workspaceId = '',
   ): Promise<string> {
-    system += this.skillSystem(surface, picked);
-    const { base, key, model, localAgent } = this.cfg();
-    if (localAgent === 'codex') {
-      const out = await this.codexComplete(prompt, system);
-      if (out) return out;
-      // 本地 Agent 失败则继续尝试云端 provider，再退回模板
+    // 技能注入由路由键的能力声明决定，不再靠 isSkillSurface() 静默兜底
+    if (ROUTE_KEY_SPEC[routeKey]?.skillInjected !== false) {
+      system += this.skillSystem(routeKey as SkillSurface, picked);
     }
-    if (!base || !key) return '';
-    try {
-      const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: system },
-            { role: 'user', content: prompt },
-          ],
-          temperature: 0.8,
-        }),
-      });
-      if (!res.ok) return '';
-      const json: any = await res.json();
-      return json?.choices?.[0]?.message?.content?.trim() ?? '';
-    } catch {
-      return '';
-    }
+    const out = await this.registry.chat({
+      routeKey,
+      workspaceId,
+      system,
+      prompt,
+      temperature: 0.8,
+    });
+    return out.text;
   }
 
   /**
@@ -149,7 +114,7 @@ export class AiService {
    */
   async polish(
     text: string,
-    opts: { mode?: string; fieldHint?: string; tone?: string; targetLength?: number } = {},
+    opts: { mode?: string; fieldHint?: string; tone?: string; targetLength?: number; workspaceId?: string } = {},
   ): Promise<{ text: string; source: 'model' | 'fallback'; mode: string }> {
     const input = String(text ?? '').trim();
     const mode = String(opts.mode ?? 'polish');
@@ -172,32 +137,17 @@ export class AiService {
       opts.targetLength ? `目标字数约 ${Math.max(1, Number(opts.targetLength) || 0)}。` : '',
     ].filter(Boolean).join('\n');
     const prompt = `${LABEL[mode] ?? LABEL.polish}：\n\n${input}`;
-    // 输入框 polish 是高频低延迟场景：绝不走 codex CLI（冷启动 ~8s），
-    // 只走云端 OpenAI-compatible 通道；未配置云端时直接规则兜底。
-    let out = '';
-    const { base, key, model } = this.cfg();
-    if (base && key) {
-      try {
-        const res = await fetch(`${base.replace(/\/$/, '')}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-          body: JSON.stringify({
-            model,
-            messages: [
-              { role: 'system', content: system },
-              { role: 'user', content: prompt },
-            ],
-            temperature: 0.4,
-          }),
-          signal: AbortSignal.timeout(8000),
-        });
-        if (res.ok) {
-          const json: any = await res.json();
-          out = json?.choices?.[0]?.message?.content?.trim() ?? '';
-        }
-      } catch { /* 云端不可用走规则兜底 */ }
-    }
-    if (out.trim()) return { text: out.trim(), source: 'model', mode };
+    // 输入框 polish 是高频低延迟场景：绝不走 codex CLI（冷启动 ~8s）。
+    // 这个约束由 ROUTE_KEY_SPEC.polish.allowsBridge=false 表达，registry 会跳过 bridge 继续往上找。
+    const out = await this.registry.chat({
+      routeKey: 'polish',
+      workspaceId: opts.workspaceId ?? '',
+      system,
+      prompt,
+      temperature: 0.4,
+      timeoutMs: 8000,
+    });
+    if (out.text.trim()) return { text: out.text.trim(), source: 'model', mode };
     return { text: this.rulePolish(input, mode), source: 'fallback', mode };
   }
 
@@ -219,8 +169,9 @@ export class AiService {
   async write(
     opts: GenerateOptions,
     surface: SkillSurface = 'writing',
+    workspaceId = '',
   ): Promise<{ title: string; body: string; changelog: string[] }> {
-    const live = await this.chat(this.promptFor(opts), undefined, surface, opts.skills ?? []);
+    const live = await this.chat(this.promptFor(opts), undefined, surface, opts.skills ?? [], workspaceId);
     if (live) {
       const [first, ...rest] = live.split(/\n{2,}/);
       return { title: (first || '').replace(/^#+\s*/, '').slice(0, 40), body: rest.join('\n\n') || live, changelog: ['模型直出'] };
@@ -328,11 +279,13 @@ export class AiService {
     }));
   }
 
-  async longArticle(title: string, body: string, articleType: string, requirements: string) {
+  async longArticle(title: string, body: string, articleType: string, requirements: string, workspaceId = '') {
     const live = await this.chat(
       `把下面这份口播稿扩写成公众号深度长文，类型：${articleType}。要求：开头 80 字内给出结论，正文分 3~5 个二级小标题，每节 2~3 段，结尾给可执行清单。${requirements ? '附加要求：' + requirements : ''}\n\n标题：${title}\n\n正文：\n${body}`,
       '你是中文科技/成长类公众号主笔，擅长结构化长文。',
       'repurpose',
+      [],
+      workspaceId,
     );
     if (live) return live;
     const secs = [
@@ -359,11 +312,13 @@ export class AiService {
   }
 
   /** 一稿多吃：非公众号平台的通用改编（按平台展示名改写形态，保留原文观点） */
-  async platformArticle(title: string, body: string, formatLabel: string, articleType: string, requirements: string) {
+  async platformArticle(title: string, body: string, formatLabel: string, articleType: string, requirements: string, workspaceId = '') {
     const live = await this.chat(
       `把下面这份口播稿改编成${formatLabel}，类型：${articleType}。要求：按该平台读者的阅读习惯组织内容，开头直接给结论，正文分点，结尾给一个可执行动作。${requirements ? '附加要求：' + requirements : ''}\n\n标题：${title}\n\n正文：\n${body}`,
       `你是中文多平台内容改编主笔，擅长把同一份观点改写成${formatLabel}。`,
       'repurpose',
+      [],
+      workspaceId,
     );
     if (live) return live;
     const secs = [

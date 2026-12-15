@@ -3,7 +3,8 @@ import { StorageService } from '../storage/storage.service';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
-import { quote } from '../common/pricing';
+import { quote, scaleQuote } from '../common/pricing';
+import { ModelRegistry } from '../models/registry.service';
 import {
   SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
   type ModelKey, type RatioKey, type ResolutionKey,
@@ -22,6 +23,7 @@ export class CoverService {
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
     private readonly workspaces: WorkspacesService,
+    private readonly registry: ModelRegistry,
   ) {}
 
   list(workspaceId: string) {
@@ -51,8 +53,11 @@ export class CoverService {
     return { titles };
   }
 
-  quoteFor() {
-    return quote('video_cover', {});
+  quoteFor(workspaceId = '') {
+    const base = quote('video_cover', {});
+    // 倍率跟 cover 环节的生图模型走：用自带/桥接模型时不扣平台积分
+    const m = this.registry.multiplierFor('cover', workspaceId, 'image');
+    return scaleQuote(base, m.multiplier, m.mode === 'bridge' ? '本机 Agent' : m.mode === 'byok' ? '自带 Key' : '');
   }
 
   start(workspaceId: string, body: any) {
@@ -106,7 +111,7 @@ export class CoverService {
       resolution,
       model: modelKey,
     };
-    const q = this.quoteFor();
+    const q = this.quoteFor(workspaceId);
     this.billing.charge('video_cover', '视频封面生图', q.credits, '', workspaceId);
     const id = uid();
     const job = this.jobs.enqueue({

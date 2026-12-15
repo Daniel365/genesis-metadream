@@ -131,6 +131,23 @@ export function quote(
   }
 }
 
+/**
+ * 按模型倍率折算报价。
+ *
+ * 倍率来自所选模型（builtin 按 credit_multiplier；byok/bridge 为 0，见 ModelRegistry.multiplierFor）。
+ * 明细行同步折算，前端弹窗里的每一项都对得上总额；0 积分时标注原因，避免用户以为算错了。
+ */
+export function scaleQuote(q: Quote, multiplier: number, reason = ''): Quote {
+  const m = Number.isFinite(multiplier) && multiplier >= 0 ? multiplier : 1;
+  if (m === 1) return q;
+  const credits = Math.round(q.credits * m);
+  const breakdown = q.breakdown.map((line) => ({
+    label: m === 0 ? `${line.label}（${reason || '自带模型，不扣积分'}）` : `${line.label}（×${m}）`,
+    credits: Math.round(line.credits * m),
+  }));
+  return { ...q, credits, breakdown };
+}
+
 export function isMember(member: { sku?: string; expires_at?: string } | null): boolean {
   if (!member || !member.sku) return false;
   if (!member.expires_at) return true;

@@ -2,8 +2,12 @@
 export type SkillSource = 'builtin' | 'github' | 'local';
 
 /**
- * 全链路 7 个挂载环节：选题 / 成稿 / 成片 / 封面 / 一稿多吃 / 发布复盘 / 全局。
+ * 全链路 9 个挂载环节：选题 / 成稿 / 成片 / 封面 / 一稿多吃 / 发布复盘 / 副驾 / 智能体规划 / 全局。
  * global 对所有环节生效，其余只在对应环节注入。
+ *
+ * copilot / agentic 原本是散落在调用点的野值字符串（'copilot' / 'copilot-agent'），
+ * 既不在本词表里，injectPreview 又会静默降级到 global，导致这两个环节的技能注入
+ * 和模型分流从未真正生效。收编进词表后它们成为一等环节。
  */
 export const SKILL_SURFACES = [
   'sources',
@@ -12,6 +16,8 @@ export const SKILL_SURFACES = [
   'cover',
   'repurpose',
   'publish',
+  'copilot',
+  'agentic',
   'global',
 ] as const;
 

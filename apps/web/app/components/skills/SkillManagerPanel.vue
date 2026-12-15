@@ -185,7 +185,7 @@ const githubCount = computed(() => all.value.filter((s) => s.source === 'github'
 const builtinCount = computed(() => all.value.filter((s) => s.source === 'builtin').length);
 const localCount = computed(() => all.value.filter((s) => s.source === 'local').length);
 const totalMountLinks = computed(() => all.value.reduce((n, s) => n + (s.mountedSurfaces?.length ?? 0), 0));
-/** 「已挂载环节 N」= 被至少一个技能覆盖的环节数（7 个环节里的覆盖数） */
+/** 「已挂载环节 N」= 被至少一个技能覆盖的环节数（STAGE_SURFACES 里的覆盖数） */
 const mountedSurfaceCount = computed(() => {
   const set = new Set<string>();
   for (const s of all.value) for (const f of s.mountedSurfaces ?? []) set.add(f);

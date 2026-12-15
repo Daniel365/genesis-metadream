@@ -496,7 +496,7 @@ export class AgenticService {
       // 用环境变量可调，默认 20s；超过这个时长才认为通道真的挂了。
       const budget = Number(process.env.AGENT_MODEL_TIMEOUT_MS || 20_000);
       text = await Promise.race([
-        this.ai.chat(prompt, SYSTEM_PROTOCOL, 'copilot-agent'),
+        this.ai.chat(prompt, SYSTEM_PROTOCOL, 'agentic'),
         new Promise<string>((_resolve, reject) =>
           setTimeout(() => reject(new Error('model_timeout')), budget),
         ),

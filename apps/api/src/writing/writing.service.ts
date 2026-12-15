@@ -3,9 +3,10 @@ import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
-import { quote, isMember } from '../common/pricing';
+import { quote, isMember, scaleQuote } from '../common/pricing';
 import { randomUUID } from 'node:crypto';
 import { HabitResolver, type HabitProfile } from './habit.resolver';
+import { ModelRegistry } from '../models/registry.service';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
@@ -34,6 +35,7 @@ export class WritingService {
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
     private readonly habits: HabitResolver,
+    private readonly registry: ModelRegistry,
   ) {}
 
   /** 把习惯摘要并入调用方显式 goals/requirements/avoid，显式参数优先排在前面。 */
@@ -108,9 +110,12 @@ export class WritingService {
     return isMember({ sku: bal.member_sku, expires_at: bal.member_expires_at });
   }
 
-  quoteFor(dto: WritingDto) {
+  quoteFor(dto: WritingDto, workspaceId = '') {
     const kind = dto.variants ? 'rewrite_variants' : 'writing';
-    return quote(kind, {}, this.member());
+    const base = quote(kind, {}, this.member());
+    // 倍率跟着 writing 环节实际生效的模型走：byok/bridge 为 0（用户自己付过钱）
+    const m = this.registry.multiplierFor('writing', workspaceId, 'text');
+    return scaleQuote(base, m.multiplier, m.mode === 'bridge' ? '本机 Agent' : m.mode === 'byok' ? '自带 Key' : '');
   }
 
   list(workspaceId: string) {
@@ -178,7 +183,7 @@ export class WritingService {
       sourceText = sourceText || r.text;
       sourceTitle = r.title;
     }
-    const q = this.quoteFor(dto);
+    const q = this.quoteFor(dto, workspaceId);
     this.billing.charge(
       dto.variants ? 'writing_variants' : 'writing',
       this.member() ? '会员写稿' : '单篇改写',
@@ -219,7 +224,7 @@ export class WritingService {
           requirements: habitInput.requirements,
           avoid: habitInput.avoid,
           skills: dto.skills,
-        });
+        }, 'writing', workspaceId);
         this.db.run(
           'INSERT INTO contents (id,workspace_id,title,body,mode,status,revision,source_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
           contentId,

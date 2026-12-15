@@ -6,7 +6,7 @@ export class WritingController {
   constructor(private readonly svc: WritingService) {}
 
   @Post('writing/quote')
-  quote(@Body() body: any) { return this.svc.quoteFor(body); }
+  quote(@Param('id') id: string, @Body() body: any) { return this.svc.quoteFor(body, id); }
 
   @Post('writing')
   start(@Param('id') id: string, @Body() body: any) { return this.svc.start(id, body); }

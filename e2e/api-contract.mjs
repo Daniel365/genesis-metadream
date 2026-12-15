@@ -4,7 +4,7 @@
  *
  * 用法：node e2e/api-contract.mjs
  */
-const API = 'http://127.0.0.1:3101';
+const API = (process.env.API_BASE || 'http://127.0.0.1:3101').replace(/\/$/, '');
 const WS = 'f4a0b135053e435cbc28156140a8c8a2';
 const ONE_SHOT = 'deepseek flash 4.1 1214 它来了，听说媲美 gemini 4 neon，最强黑马，帮我做成视频';
 

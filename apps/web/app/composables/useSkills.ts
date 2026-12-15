@@ -1,7 +1,7 @@
 /** 技能市场：列表/安装/启停/挂载/卸载/context 摘要 + GitHub 搜索。全局单例，与 workspace 无关。 */
 export type SkillSource = 'builtin' | 'github' | 'local';
 
-/** 全链路 7 个挂载环节，与后端 skill.entity.ts 的 SKILL_SURFACES 保持一致 */
+/** 全链路 9 个挂载环节，与后端 skill.entity.ts 的 SKILL_SURFACES 保持一致 */
 export const SKILL_SURFACES = [
   'sources',
   'writing',
@@ -9,6 +9,8 @@ export const SKILL_SURFACES = [
   'cover',
   'repurpose',
   'publish',
+  'copilot',
+  'agentic',
   'global',
 ] as const;
 
@@ -21,12 +23,14 @@ export const SURFACE_LABEL: Record<SkillSurface, string> = {
   cover: '封面',
   repurpose: '一稿多吃',
   publish: '复盘',
+  copilot: '副驾',
+  agentic: '智能体规划',
   global: '全局',
 };
 
 export const surfaceLabel = (s: string) => SURFACE_LABEL[s as SkillSurface] ?? s;
 
-/** 侧栏/页面展示用：不含 global 的 6 个具体环节 */
+/** 侧栏/页面展示用：不含 global 的 8 个具体环节（含副驾与智能体规划） */
 export const STAGE_SURFACES = SKILL_SURFACES.filter((s) => s !== 'global') as SkillSurface[];
 
 export interface SkillItem {

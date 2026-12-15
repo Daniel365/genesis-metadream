@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { WorkspaceGuard } from './common/workspace.guard';
 import { StorageModule } from './storage/storage.module';
+import { ModelsModule } from './models/models.module';
 import { AiModule } from './common/ai.module';
 import { AuthModule } from './auth/auth.module';
 import { WorkspacesModule } from './workspaces/workspaces.module';
@@ -27,6 +28,7 @@ import { McpModule } from './mcp/mcp.module';
 @Module({
   imports: [
     StorageModule,
+    ModelsModule,
     AiModule,
     AuthModule,
     WorkspacesModule,
