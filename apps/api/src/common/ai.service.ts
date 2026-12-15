@@ -358,6 +358,35 @@ export class AiService {
     return md;
   }
 
+  /** 一稿多吃：非公众号平台的通用改编（按平台展示名改写形态，保留原文观点） */
+  async platformArticle(title: string, body: string, formatLabel: string, articleType: string, requirements: string) {
+    const live = await this.chat(
+      `把下面这份口播稿改编成${formatLabel}，类型：${articleType}。要求：按该平台读者的阅读习惯组织内容，开头直接给结论，正文分点，结尾给一个可执行动作。${requirements ? '附加要求：' + requirements : ''}\n\n标题：${title}\n\n正文：\n${body}`,
+      `你是中文多平台内容改编主笔，擅长把同一份观点改写成${formatLabel}。`,
+      'repurpose',
+    );
+    if (live) return live;
+    const secs = [
+      ['先给结论', '这份稿子的核心判断只有一句：把重复的判断沉淀成流程，把每次重写变成一次调用。'],
+      ['为什么值得做', '同一份观点在不同平台的表达方式不同，但事实与结论应当保持一致，这样读者在哪个平台遇到你，看到的都是同一个你。'],
+      ['具体怎么做', '先定一句话结论，再按平台拆成 3 个要点，每点配一个具体场景或数字，最后留一个今天就能完成的动作。'],
+      ['给读者的建议', '别追求每个平台都发一样的东西，保留观点，换掉包装。'],
+    ];
+    const md = [
+      `# ${title}`,
+      '',
+      `> ${requirements || `改编为${formatLabel}，保留原文观点，换掉表达方式。`}`,
+      '',
+      ...secs.flatMap(([h, p]) => [`## ${h}`, '', p, '']),
+      '## 今天就能做的一件事',
+      '',
+      '1. 把这份稿子里你最想让人记住的一句话单独写下来。',
+      '',
+      body.slice(0, 120) + '……',
+    ].join('\n');
+    return md;
+  }
+
   async coverTitles(text: string) {
     const seed = (text || '内容创作').replace(/\s+/g, '').slice(0, 12);
     const tpl = [

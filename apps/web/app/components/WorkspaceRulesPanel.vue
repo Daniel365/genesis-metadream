@@ -293,24 +293,83 @@
 
     <!-- 05 一稿多吃 -->
     <Panel v-if="isOn('repurpose')" title="05 一稿多吃 · 产出规则" description="定稿后默认转成哪些形态、图卡用什么画幅/模型/数量/主题色。">
-      <div class="grid gap-3">
+      <div class="grid gap-4">
         <div class="grid gap-2">
-          <span class="text-[12px] font-medium text-muted-foreground">默认产出</span>
+          <div class="grid gap-2">
+            <span class="text-[12px] font-medium text-muted-foreground">默认产出</span>
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="f in formatOptions"
+                :key="f.key"
+                type="button"
+                :class="
+                  cn(
+                    'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                    repurpose.formats?.includes(f.key)
+                      ? 'border-primary bg-primary/10 font-semibold text-primary'
+                      : 'border-border text-muted-foreground hover:text-foreground',
+                  )
+                "
+                @click="toggleFormat(f.key)"
+              >{{ f.label }}</button>
+            </div>
+          </div>
+        </div>
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">可选图卡画幅（不勾 = 全部开放）</span>
           <div class="flex flex-wrap gap-1.5">
             <button
-              v-for="f in formatOptions"
-              :key="f.key"
+              v-for="r in imageRatioOptions"
+              :key="r"
               type="button"
               :class="
                 cn(
-                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
-                  repurpose.formats?.includes(f.key)
+                  'rounded-full border px-2.5 py-1 font-mono text-[11.5px] transition-colors',
+                  platformConfig.scene.image?.ratios?.includes(r)
                     ? 'border-primary bg-primary/10 font-semibold text-primary'
                     : 'border-border text-muted-foreground hover:text-foreground',
                 )
               "
-              @click="toggleFormat(f.key)"
-            >{{ f.label }}</button>
+              @click="toggleSceneValue('image', 'ratios', r)"
+            ><RatioGlyph :ratio="r" :size="12" class="mr-1.5" />{{ r }}</button>
+          </div>
+        </div>
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">可选图卡清晰度（不勾 = 全部开放）</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="o in imageResolutionOptions"
+              :key="o.key"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                  platformConfig.scene.image?.resolutions?.image?.includes(o.key)
+                    ? 'border-primary bg-primary/10 font-semibold text-primary'
+                    : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="toggleSceneResolution('image', 'image', o.key)"
+            >{{ o.label }}</button>
+          </div>
+        </div>
+        <div class="grid gap-2">
+          <span class="text-[12px] font-medium text-muted-foreground">可选图卡模型（不勾 = 全部开放）</span>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="o in imageModelOptions"
+              :key="o.key"
+              type="button"
+              :class="
+                cn(
+                  'rounded-full border px-2.5 py-1 text-[11.5px] transition-colors',
+                  platformConfig.scene.image?.models?.includes(o.key)
+                    ? 'border-primary bg-primary/10 font-semibold text-primary'
+                    : 'border-border text-muted-foreground hover:text-foreground',
+                )
+              "
+              @click="toggleSceneValue('image', 'models', o.key)"
+            >{{ o.label }}</button>
           </div>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
@@ -337,7 +396,11 @@
         </Label>
         <div class="grid gap-3 sm:grid-cols-3">
           <Label label="图卡数量"><Input v-model.number="repurpose.image_count" type="number" min="0" max="12" /></Label>
-          <Label label="文章类型"><Input v-model="repurpose.article_type" placeholder="观点长文 / 清单体" /></Label>
+          <Label label="文章类型">
+            <Select :model-value="normalizeArticleType(repurpose.article_type)" @update:model-value="repurpose.article_type = $event as string">
+              <option v-for="t in ARTICLE_TYPES" :key="t.key" :value="t.key">{{ t.label }}</option>
+            </Select>
+          </Label>
           <Label label="主题色">
             <Select v-model="repurpose.theme">
               <option value="plum">书卷紫</option>
@@ -394,6 +457,8 @@ import {
   modelLabel,
   resolutionLabel,
   resolveModelDef,
+  ARTICLE_TYPES,
+  normalizeArticleType,
   type CustomModelDef,
   type ModelKey,
   type RatioKey,

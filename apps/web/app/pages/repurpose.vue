@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="一稿多吃" :description="`选一篇已确认的稿件，制作${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文。`">
+    <PageHeader title="一稿多吃" :description="`选一篇已确认的稿件，制作${formatLabel('wechat')}长文或${formatLabel('xiaohongshu')}图文；也可按工作台启用的其它平台产出。`">
       <template #actions>
         <Button size="sm" @click="navigateTo('/publish')">去复盘 →</Button>
         <Button size="sm" :disabled="busy" @click="load">刷新</Button>
@@ -22,7 +22,7 @@
 
     <div class="grid gap-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
       <Panel>
-        <template #header><h2 class="text-[15px] font-bold">生成{{ formatLabel(format) }}{{ format === 'wechat' ? '长文' : '图文' }}</h2></template>
+        <template #header><h2 class="text-[15px] font-bold">生成{{ repurposeFormatLabel(format) }}</h2></template>
         <div class="grid gap-3">
           <p class="text-[11.5px] text-muted">选择成稿中已确认的稿件版本。</p>
           <Label label="母稿">
@@ -33,13 +33,9 @@
           </Label>
           <Label label="定稿版本"><Select model-value="none" disabled><option value="none">先保存正式版本</option></Select></Label>
           <p class="text-[11px] text-muted">基于当前选中的定稿版本生成长文；后续如重新改稿，可再生成新版。</p>
-          <Label v-if="format === 'wechat'" label="长文类型">
+          <Label v-if="format !== 'xiaohongshu'" label="长文类型">
             <Select v-model="articleType">
-              <option value="auto">根据稿件自动选择</option>
-              <option value="personal">个人实战</option>
-              <option value="tech">科技资讯</option>
-              <option value="tutorial">实操教程</option>
-              <option value="opinion">观点深读</option>
+              <option v-for="t in ARTICLE_TYPES" :key="t.key" :value="t.key">{{ t.label }}</option>
             </Select>
           </Label>
           <template v-if="format === 'xiaohongshu'">
@@ -67,7 +63,7 @@
             正文按标准写稿计费（会员 2 积分/篇）；配图会根据文章章节与内容篇幅动态规划（1~6 张），按实际生图张数动态计费（4 积分/张，本地文字图解免费）。
           </p>
           <p class="text-[11.5px] text-muted" aria-live="polite">本次预计 <b class="text-ink">{{ quote?.credits ?? 0 }}</b> 积分<template v-if="quote?.breakdown?.length">（{{ quote.breakdown.map((b: any) => `${b.label} ${b.credits}`).join(' + ') }}）</template></p>
-          <Button variant="primary" :disabled="busy" class="w-fit" @click="generate">{{ busy ? '生成中…' : `生成${formatLabel(format)}${format === 'wechat' ? '长文' : '图文'}` }}</Button>
+          <Button variant="primary" :disabled="busy" class="w-fit" @click="generate">{{ busy ? '生成中…' : `生成${repurposeFormatLabel(format)}` }}</Button>
           <p v-if="!result" class="text-[11.5px] text-muted">生成后可在这里查看成稿。</p>
         </div>
       </Panel>
@@ -112,7 +108,7 @@
         <div v-for="r in records" :key="r.id" class="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-border px-3 py-2 text-[12.5px]">
           <span class="min-w-0 flex-1 truncate">{{ r.title }}</span>
           <div class="flex items-center gap-1.5">
-            <Badge tone="muted">{{ formatLabel(r.format) }}{{ r.format === 'wechat' ? '长文' : '图文' }}</Badge>
+            <Badge tone="muted">{{ repurposeFormatLabel(r.format) }}</Badge>
             <Button size="sm" @click="openRecord(r)">查看</Button>
           </div>
         </div>
@@ -134,6 +130,9 @@ import {
   normalizePlatform,
   normalizePlatformConfig,
   platformLabel,
+  repurposeFormatLabel,
+  ARTICLE_TYPES,
+  normalizeArticleType,
   modelLabel,
   resolutionLabel,
   type CustomModelDef,
@@ -155,16 +154,17 @@ const enabledPlatforms = computed(() => {
   const s = workspaceSettings.value;
   return normalizePlatformConfig({ platform_config: s?.platform_config, collect: s?.collect, repurpose: s?.repurpose }).enabledPlatforms;
 });
-/** 后端目前只实现「公众号长文 / 小红书图文」两条产出线，取 repurpose 能力与已实现集的交集 */
-const IMPLEMENTED_FORMATS = ['wechat', 'xiaohongshu'] as const;
+/** 产出平台 = 工作台 enabledPlatforms ∩ surfaces('repurpose')；未配置回退 公众号长文 / 小红书图文 */
+const FALLBACK_FORMATS = ['wechat', 'xiaohongshu'] as const;
 const formats = computed(() => {
-  const capable = PLATFORMS.filter((p) => p.surfaces?.includes('repurpose') && (IMPLEMENTED_FORMATS as readonly string[]).includes(p.key));
-  const source = enabledPlatforms.value.length ? capable.filter((p) => enabledPlatforms.value.includes(p.key)) : capable;
-  const list = (source.length ? source : capable).map((p) => ({
+  const capable = PLATFORMS.filter((p) => p.surfaces?.includes('repurpose'));
+  const source = enabledPlatforms.value.length
+    ? capable.filter((p) => enabledPlatforms.value.includes(p.key))
+    : capable.filter((p) => (FALLBACK_FORMATS as readonly string[]).includes(p.key));
+  return (source.length ? source : capable.filter((p) => (FALLBACK_FORMATS as readonly string[]).includes(p.key))).map((p) => ({
     key: p.key,
-    label: `${p.label}${p.key === 'wechat' ? '长文' : '图文'}`,
+    label: repurposeFormatLabel(p.key),
   }));
-  return list;
 });
 const themes = [
   { key: 'classic_blue', label: '经典蓝', color: '#1f5f9e' },
@@ -178,16 +178,10 @@ const themes = [
 const imageScene = SCENE_CONFIG.image;
 const customModels = ref<CustomModelDef[]>([]);
 const repurposeRules = computed(() => workspaceSettings.value?.repurpose ?? {});
+/** 图卡三件套唯一来源 platform_config.scene.image（范围 + 默认值）；旧 repurpose.ratios/resolution/model 只写不读 */
 const imagePlatformConfig = computed(() => {
   const base: any = workspaceSettings.value?.platform_config ?? { enabledPlatforms: [], scene: {} };
-  const rules = repurposeRules.value ?? {};
-  const sc: any = { ...(base.scene?.image ?? {}) };
-  sc.defaults = {
-    ratio: sc.defaults?.ratio ?? rules.ratios?.[0],
-    resolution: sc.defaults?.resolution ?? rules.resolution,
-    model: sc.defaults?.model ?? rules.model,
-  };
-  return { ...base, scene: { ...(base.scene ?? {}), image: sc } };
+  return { enabledPlatforms: base.enabledPlatforms ?? [], scene: { image: base.scene?.image ?? {} } };
 });
 const imageEff = computed(() => effectiveScene('image', imagePlatformConfig.value, customModels.value));
 const imageRatioOptions = computed(() => imageEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
@@ -261,8 +255,15 @@ watch(repurposeRules, (r) => {
   if (formats.value.some((f) => f.key === firstFormat)) format.value = firstFormat;
   const mapped = themeMap[r.theme];
   if (mapped) theme.value = mapped;
-  if (r.article_type) articleType.value = r.article_type;
+  articleType.value = normalizeArticleType(r.article_type);
 }, { immediate: true, deep: true });
+
+/** 工作台平台清单变化（如取消公众号）时，当前格式若不在列表里回落到第一项 */
+watch(formats, (list) => {
+  if (!list.some((f) => f.key === format.value) && list.length) {
+    format.value = list[0].key;
+  }
+}, { immediate: true });
 
 const statusLabel = (s: string) => ({ success: '已完成', running: '生成中', failed: '失败', refunded: '已退分' } as Record<string, string>)[s] ?? s;
 
@@ -333,7 +334,7 @@ const generate = async () => {
       content_id: pickedContent.value,
       article_type: articleType.value,
       requirements: requirements.value,
-      images: format.value === 'wechat' ? imageCount.value : 0,
+      images: format.value === 'xiaohongshu' ? 0 : imageCount.value,
       ...(format.value === 'xiaohongshu' ? { cards: imageCount.value, ratio: imageRatio.value, resolution: imageResolution.value, model: imageModel.value } : {}),
     });
     await pollJob(id, res.job_id, {

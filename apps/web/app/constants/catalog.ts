@@ -1501,3 +1501,58 @@ export function normalizePlatformConfig(input: {
   if (input.platform_config?.scene) out.scene = input.platform_config.scene;
   return out;
 }
+
+/* -------------------------------- 长文类型 -------------------------------- */
+
+/** 一稿多吃「长文类型」统一词表：工作台配置、创作页、后端 prompt 共用一份 key */
+export const ARTICLE_TYPES = [
+  { key: 'auto', label: '根据稿件自动选择' },
+  { key: 'personal', label: '个人实战' },
+  { key: 'tech', label: '科技资讯' },
+  { key: 'tutorial', label: '实操教程' },
+  { key: 'opinion', label: '观点深读' },
+  { key: 'list', label: '清单体' },
+  { key: 'deep', label: '深度长文' },
+  { key: 'talk', label: '口播转图文' },
+] as const;
+
+export type ArticleTypeKey = (typeof ARTICLE_TYPES)[number]['key'];
+
+const ARTICLE_TYPE_ALIAS: Record<string, ArticleTypeKey> = {
+  '': 'auto',
+  auto: 'auto',
+  根据稿件自动选择: 'auto',
+  自动: 'auto',
+  personal: 'personal',
+  个人实战: 'personal',
+  tech: 'tech',
+  科技资讯: 'tech',
+  tutorial: 'tutorial',
+  实操教程: 'tutorial',
+  opinion: 'opinion',
+  观点长文: 'opinion',
+  观点深读: 'opinion',
+  list: 'list',
+  清单体: 'list',
+  deep: 'deep',
+  深度长文: 'deep',
+  talk: 'talk',
+  口播转图文: 'talk',
+};
+
+/** 存量中文 / 新 key 统一归一；未知回落 auto */
+export function normalizeArticleType(input: unknown): ArticleTypeKey {
+  const v = String(input ?? '').trim();
+  return ARTICLE_TYPE_ALIAS[v] ?? ARTICLE_TYPE_ALIAS[v.toLowerCase()] ?? 'auto';
+}
+
+export function articleTypeLabel(input: unknown): string {
+  const key = normalizeArticleType(input);
+  return ARTICLE_TYPES.find((t) => t.key === key)?.label ?? '根据稿件自动选择';
+}
+
+/** 一稿多吃产出形态的统一展示名：公众号长文 / 小红书图文 / 其余平台视频 */
+export function repurposeFormatLabel(format: string): string {
+  const k = normalizePlatform(format);
+  return `${platformLabel(k)}${k === 'wechat' ? '长文' : k === 'xiaohongshu' ? '图文' : '视频'}`;
+}

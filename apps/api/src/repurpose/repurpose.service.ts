@@ -6,7 +6,7 @@ import { JobsService } from '../tasks/jobs.service';
 import { quote, isMember } from '../common/pricing';
 import {
   SCENE_CONFIG, allowedModelsForScene, modelAllowsRatioFor, modelAllowsResolutionFor, resolveModelDef,
-  normalizePlatform, platformsFor, platformLabel
+  normalizePlatform, platformsFor, platformLabel, normalizeArticleType, repurposeFormatLabel,
 } from '../common/catalog/catalog';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import type { ModelKey, PlatformKey, RatioKey, ResolutionKey } from '../common/catalog/catalog';
@@ -165,18 +165,20 @@ export class RepurposeService {
     const payload = { ...body, format, ratio: imageOptions.ratio, resolution: imageOptions.resolution, model: imageOptions.model };
     if (Array.isArray(body.ratios)) payload.ratios = body.ratios;
     const q = this.quoteFor({ ...payload, workspaceId });
+    const label = repurposeFormatLabel(format);
     this.billing.charge(
       'deep_article',
-      format === 'xiaohongshu' ? `${platformLabel('xiaohongshu')}图文` : `${platformLabel('wechat')}长文`,
+      label,
       q.credits,
       body.content_id,
       workspaceId,
     );
     const outId = uid();
+    const articleType = normalizeArticleType(body.article_type);
     const job = this.jobs.enqueue({
       workspaceId,
       type: 'deep_article',
-      label: format === 'xiaohongshu' ? `${platformLabel('xiaohongshu')}图文` : `${platformLabel('wechat')}长文`,
+      label,
       credits: q.credits,
       payload,
       run: async () => {
@@ -203,7 +205,9 @@ export class RepurposeService {
             now(),
           );
         } else {
-          const md = await this.ai.longArticle(content.title, content.body, body.article_type ?? 'auto', body.requirements ?? '');
+          const md = format === 'wechat'
+            ? await this.ai.longArticle(content.title, content.body, articleType, body.requirements ?? '')
+            : await this.ai.platformArticle(content.title, content.body, label, articleType, body.requirements ?? '');
           const images = Array.from({ length: Math.max(0, Math.min(6, body.images ?? 3)) }, (_, i) => ({
             index: i + 1,
             caption: ['开篇示意图', '流程三步图', '对比表', '案例截图', '清单卡', '结尾金句'][i] ?? `配图 ${i + 1}`,
@@ -215,12 +219,12 @@ export class RepurposeService {
             workspaceId,
             body.content_id,
             body.revision_id ?? content.revision ?? '1',
-            'wechat',
+            format,
             content.title,
             md,
             JSON.stringify(images),
             body.theme ?? 'classic_blue',
-            body.article_type ?? 'auto',
+            articleType,
             now(),
           );
         }
