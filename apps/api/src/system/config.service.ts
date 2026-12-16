@@ -53,6 +53,8 @@ export class ConfigService implements OnModuleInit {
       );
     `);
     this.tableReady = true;
+    // 表刚建好，之前（构造期）算过的投影可能是在 db 未就绪时算的，丢掉重算
+    this.invalidate();
   }
 
   /** db 是否已打开：VideoIntelService 在构造时就问通道状态，那时 StorageService 可能还没 init */
@@ -131,14 +133,34 @@ export class ConfigService implements OnModuleInit {
     };
   }
 
+  /**
+   * effective() 的缓存。
+   *
+   * 每次 present() 要跑 2 次查询（get + sourceOf），4 组 30 项就是 60 次 SQLite 往返。
+   * 这里只缓存 CONFIG_ITEMS 的投影结果——调度元数据（schedule_last_* 等）不经过 present()，
+   * 由 ScheduleService.status() 直读，所以缓存它不影响调度状态的新鲜度。
+   *
+   * 失效点：set() / reset() / setMany()。ScheduleService 绕过 set() 直接写表，
+   * 但它写的是 schedule_* 元数据而不是 CONFIG_ITEMS 里的项，所以不会留下脏缓存。
+   */
+  private cache: { groups: ReturnType<ConfigService['buildGroups']> } | null = null;
+
+  private buildGroups() {
+    return CONFIG_GROUPS.map((g) => ({
+      ...g,
+      items: CONFIG_ITEMS.filter((i) => i.group === g.key).map((i) => this.present(i)),
+    }));
+  }
+
+  /** 缓存作废：写配置后调用，下次 effective() 重新现算 */
+  private invalidate() {
+    this.cache = null;
+  }
+
   /** 全量生效配置（分好组），给系统配置页与服务连接 tab 共用 */
   effective() {
-    return {
-      groups: CONFIG_GROUPS.map((g) => ({
-        ...g,
-        items: CONFIG_ITEMS.filter((i) => i.group === g.key).map((i) => this.present(i)),
-      })),
-    };
+    if (!this.cache) this.cache = { groups: this.buildGroups() };
+    return { groups: this.cache.groups };
   }
 
   /**
@@ -164,12 +186,14 @@ export class ConfigService implements OnModuleInit {
     if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
     if (v === '') {
       this.db.db.prepare('DELETE FROM system_settings WHERE key=?').run(key);
+      this.invalidate();
       return { key, value: '', source: this.sourceOf(key) };
     }
     this.db.db.prepare(
       `INSERT INTO system_settings (key,value,is_secret,updated_at) VALUES (?,?,?,?)
        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`,
     ).run(key, v, item.secret ? 1 : 0, now());
+    this.invalidate();
     return { key, value: item.secret ? this.mask(v) : v, source: 'db' as const };
   }
 
@@ -186,6 +210,7 @@ export class ConfigService implements OnModuleInit {
     this.ensureTable();
     if (!this.dbReady) throw new Error('数据库尚未就绪，稍后再试');
     this.db.db.prepare('DELETE FROM system_settings WHERE key=?').run(key);
+    this.invalidate();
     return { key, source: this.sourceOf(key) };
   }
 }
