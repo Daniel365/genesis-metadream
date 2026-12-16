@@ -47,6 +47,23 @@ export interface CollectorAdapter {
  * 于是额度用光后仍然每次硬打 API、吃 403、被 catch 吞成一行 warn，
  * 前端看到的 `adapter` 字段还是 `apify_douyin`，用户完全无从判断。
  */
+/**
+ * 一条采集通道：名字 + 健康状态 + 四个采集入口。
+ *
+ * 有了这个结构，VideoIntelService 只要排一次序就能决定走哪条通道，
+ * 不用在每个 fetch 方法里各写一遍 if 链。
+ */
+export interface ChannelSpec {
+  name: string;
+  health: ChannelHealth;
+  run: {
+    hot: (max: number) => Promise<VideoItem[]>;
+    keywords: (kws: string[], max: number) => Promise<VideoItem[]>;
+    accounts: (ids: string[], max: number) => Promise<VideoItem[]>;
+    url: (url: string) => Promise<VideoItem[]>;
+  };
+}
+
 export interface ChannelHealth {
   /** 通道是否真的能用。false 时上层应直接走降级，不再发起请求 */
   available: boolean;

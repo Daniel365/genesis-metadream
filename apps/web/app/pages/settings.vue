@@ -136,13 +136,28 @@
             本机 Agent 已启用：写稿、拆解、建档等由你电脑上的 <strong class="text-foreground">{{ model.local_agent }}</strong> 用你自己的账户运行，内容在本机生成。可在服务端环境变量 <code class="rounded bg-muted px-1">AI_LOCAL_AGENT</code> 关闭。
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
-            <div class="grid gap-0.5"><strong class="text-[13px]">采集服务</strong><small class="text-[11.5px] text-muted">{{ [platformLabel('douyin'), platformLabel('xiaohongshu'), platformLabel('wechat_channels')].join(' / ') }}榜单与作品采集</small></div>
-            <Badge tone="muted">未连接</Badge>
+            <div class="grid gap-0.5">
+              <strong class="text-[13px]">采集服务</strong>
+              <small class="text-[11.5px] text-muted">{{ [platformLabel('douyin'), platformLabel('xiaohongshu'), platformLabel('wechat_channels')].join(' / ') }}榜单与作品采集</small>
+              <small v-if="collectChannel?.reason" class="text-[11px] text-amber-700">{{ collectChannel.reason }}</small>
+            </div>
+            <!-- 原来这里写死「未连接」，而 video-intel 的通道状态其实一直是正常的，两处说法打架 -->
+            <Badge :tone="collectChannel?.available ? 'success' : 'muted'">
+              {{ collectChannel?.available ? `${collectChannel.name}${collectChannel.fallback ? ' · 已降级' : ''}` : '未连接' }}
+            </Badge>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-3">
             <div class="grid gap-0.5"><strong class="text-[13px]">微信支付</strong><small class="text-[11.5px] text-muted">会员与积分充值下单</small></div>
             <Badge tone="success">已启用</Badge>
           </div>
+
+          <NuxtLink
+            to="/system/settings"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-dashed border-border px-3.5 py-2.5 text-[12px] text-muted-foreground transition-colors hover:border-ring hover:text-foreground"
+          >
+            <span>密钥、上游地址与自动采集周期在「系统配置」里统一维护</span>
+            <span class="font-medium">去系统配置 ↗</span>
+          </NuxtLink>
         </div>
       </Panel>
 
@@ -327,6 +342,8 @@ const fields = questions.map((q) => ({ key: q.key, label: q.label }));
 
 const profile = ref<any>(null);
 const model = ref<any>(null);
+/** 采集通道状态：来自 video-intel/feed 的 channel 字段 */
+const collectChannel = ref<any>(null);
 const customModels = ref<CustomModelDef[]>([]);
 const modelFormOpen = ref(false);
 const savingModel = ref(false);
@@ -503,6 +520,8 @@ const load = async () => {
   try {
     try { profile.value = await api.get(`/workspaces/${id}/profile`); track.value = profile.value?.track ?? 'AI自媒体'; theme.value = profile.value?.theme ?? 'plum'; } catch { /* noop */ }
     try { model.value = await api.get(`/workspaces/${id}/model`); } catch { /* noop */ }
+    // 采集通道真实状态（原来「服务连接」tab 写死「未连接」，和实际通道打架）
+    try { collectChannel.value = (await api.get(`/workspaces/${id}/video-intel/feed`))?.channel ?? null; } catch { /* noop */ }
     await loadCustomModels();
     try { members.value = await api.get(`/workspaces/${id}/members`); } catch { members.value = []; }
     try {

@@ -60,7 +60,10 @@ export class AccountMonitorService {
         avatar_url: stat?.avatar || '',
         synced_count: stat?.n ?? 0,
         last_sync_at: stat?.last || a.last_fetched_at || null,
-        source_label: a.note?.startsWith('sector:') ? '赛道地图加入' : a.note === '手动添加' ? '手动添加' : '工作台账号',
+        source_label: a.note?.startsWith('sector:') ? '赛道地图加入'
+          : a.note === '手动添加' ? '手动添加'
+            : a.note === '解析管理采集' ? '解析管理采集'
+              : '工作台账号',
         identity_verified: !!key && (a.url ?? '').includes('/user/'),
       };
     });
@@ -211,7 +214,14 @@ export class AccountMonitorService {
     const a = this.account(ws, mid);
     this.invalidate(ws);
     this.sector.invalidate(ws);
-    return this.vi.fetchAccounts(ws, { account_ids: [a.id], max_items: 20 });
+    /**
+     * 传 sec_uid，不是账号表主键。
+     * Apify actor 的 mode=user 要的是 secUserIds，塞一个本地 uid 进去只会抓到空结果，
+     * 老代码传 a.id 就是这个症状：同步永远返回 0 条，作品面板一直是空的。
+     * matchKey 会先取 external_uid，再取 URL 里的 /user/<sec_uid>，都没有才回落 a.id。
+     */
+    const key = this.matchKey(a) || a.id;
+    return this.vi.fetchAccounts(ws, { account_ids: [key], max_items: 20 });
   }
 
   /** 01 的博主卡上「加入对标并采集」 */

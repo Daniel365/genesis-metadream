@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '../system/config.service';
 import { SkillService } from '../skills/skill.service';
 import { SkillSurface, isSkillSurface } from '../skills/skill.entity';
 import { ModelRegistry } from '../models/registry.service';
@@ -42,15 +43,18 @@ export class AiService {
   constructor(
     private readonly skills: SkillService,
     private readonly registry: ModelRegistry,
+    @Optional() private readonly config?: ConfigService,
   ) {}
 
   private cfg() {
+    // 配置层优先（DB > env > 默认）：页面改完即时生效，不用重启
+    const get = (k: string, fb = '') => this.config?.get(k, fb) ?? process.env[k] ?? fb;
     return {
-      base: process.env.OPENAI_BASE_URL || '',
-      key: process.env.OPENAI_API_KEY || '',
-      model: process.env.OPENAI_MODEL || 'doubao-seed-2-1-pro-260915',
+      base: get('OPENAI_BASE_URL'),
+      key: get('OPENAI_API_KEY'),
+      model: get('OPENAI_MODEL', 'doubao-seed-2-1-pro-260915'),
       // 本地 Agent 通道：AI_LOCAL_AGENT=codex 时优先用本机 codex CLI 生成真实内容
-      localAgent: process.env.AI_LOCAL_AGENT || '',
+      localAgent: get('AI_LOCAL_AGENT'),
       codexBin: process.env.AI_CODEX_BIN || 'codex',
       codexTimeout: Number(process.env.AI_CODEX_TIMEOUT || 90_000),
     };

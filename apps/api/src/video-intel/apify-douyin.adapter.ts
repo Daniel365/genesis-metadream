@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ChannelHealth, CollectorAdapter, VideoItem, VideoSource } from './video-intel.adapter';
+import { ConfigService } from '../system/config.service';
 
 /**
  * 真实采集适配器：直接调用 ai.shunchi.vip 同款 Apify actor。
@@ -19,9 +20,21 @@ import { ChannelHealth, CollectorAdapter, VideoItem, VideoSource } from './video
 export class ApifyDouyinAdapter implements CollectorAdapter {
   readonly name = 'apify_douyin';
   private readonly logger = new Logger(ApifyDouyinAdapter.name);
-  private token = (process.env.APIFY_API_TOKEN ?? '').trim();
-  private actorId = (process.env.APIFY_ACTOR_ID ?? 'selleraim.com~douyin-pro-scraper').trim();
-  private commentsActor = (process.env.APIFY_COMMENTS_ACTOR_ID ?? 'atomus~douyin-scraper').trim();
+
+  constructor(@Optional() private readonly config?: ConfigService) {}
+
+  /** 按需读取：页面改完 token 立即生效，不用重启 */
+  private get token() {
+    return (this.config?.get('APIFY_API_TOKEN') ?? process.env.APIFY_API_TOKEN ?? '').trim();
+  }
+
+  private get actorId() {
+    return (this.config?.get('APIFY_ACTOR_ID') ?? process.env.APIFY_ACTOR_ID ?? 'selleraim.com~douyin-pro-scraper').trim();
+  }
+
+  private get commentsActor() {
+    return (process.env.APIFY_COMMENTS_ACTOR_ID ?? 'atomus~douyin-scraper').trim();
+  }
 
   /**
    * 通道故障状态。只有「再试也没用」的错误才记下来：

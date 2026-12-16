@@ -14,6 +14,7 @@ import {
   ChartNoAxesCombined,
   Clapperboard,
   Compass,
+  Download,
   FilePlus,
   FolderOpen,
   Gem,
@@ -126,6 +127,7 @@ const navCommands: AppCommand[] = [
   navCommand('nav.styles', 'IP风格', '提取运营档案，分析账号风格', '/styles', Sparkles, ['IP风格', 'ip', '风格分析']),
   navCommand('nav.plugins', '插件管理', '扫描、启用与停用插件', '/plugins', Blocks, ['插件管理', '插件中心', 'plugin']),
   navCommand('nav.library', '素材库', '浏览全部素材与稿件', '/library', Library, ['素材库', 'library', '素材']),
+  navCommand('nav.resources', '解析管理', '链接解析、去水印下载与主页采集', '/resources', Download, ['解析', '去水印', '下载', '资源', '主页', 'resources']),
   navCommand('nav.help', '帮助手册', '五分钟跑通第一条稿', '/help', BookOpen, ['帮助手册', '帮助', 'help', '文档']),
 ];
 

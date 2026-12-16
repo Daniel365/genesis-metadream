@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { requestJson } from '../common/net';
+import { ConfigService } from '../system/config.service';
 
 /**
  * 直接代理 ai.shunchi.vip 的视频情报接口。
@@ -13,8 +14,20 @@ import { requestJson } from '../common/net';
 @Injectable()
 export class UpstreamProxyService {
   private readonly logger = new Logger(UpstreamProxyService.name);
-  private base = (process.env.VIDEO_INTEL_UPSTREAM_URL ?? 'https://ai.shunchi.vip/api/v1').replace(/\/$/, '');
-  private token = process.env.VIDEO_INTEL_UPSTREAM_TOKEN ?? '';
+  constructor(@Optional() private readonly config?: ConfigService) {}
+
+  /**
+   * 按需读取，不再在构造时固化。
+   * 原来 `private token = process.env...` 意味着改了页面配置必须重启进程才生效，
+   * 现在 get() 每次走配置层（DB > env > 默认），保存即时生效。
+   */
+  private get base() {
+    return (this.config?.get('VIDEO_INTEL_UPSTREAM_URL') ?? process.env.VIDEO_INTEL_UPSTREAM_URL ?? 'https://ai.shunchi.vip/api/v1').replace(/\/$/, '');
+  }
+
+  private get token() {
+    return this.config?.get('VIDEO_INTEL_UPSTREAM_TOKEN') ?? process.env.VIDEO_INTEL_UPSTREAM_TOKEN ?? '';
+  }
 
   get configured() {
     return !!this.token;

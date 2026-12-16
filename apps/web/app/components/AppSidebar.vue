@@ -84,6 +84,28 @@
         </li>
       </ul>
 
+      <!--
+        系统管理：管理员视角的系统级配置（环境变量、自动采集调度、服务状态）。
+        与「工作台设置」分工：那边只管一个工作台的规则与模型，这边管全局连接与调度。
+        首版只有一个子项，用与「工作室」「资源」同构的分组；后续加子项时这里再升级成可折叠。
+      -->
+      <p v-if="!collapsed" class="mt-4 px-2 pb-1 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">系统管理</p>
+      <div v-else class="my-2 border-t border-border" />
+      <ul class="grid gap-0.5">
+        <li v-for="item in system" :key="item.path">
+          <button
+            type="button"
+            :title="collapsed ? item.label : undefined"
+            :class="navClass(item.path, false)"
+            :aria-current="route.path === item.path ? 'page' : undefined"
+            @click="go(item)"
+          >
+            <component :is="item.icon" class="h-4 w-4 shrink-0" :class="route.path === item.path ? 'opacity-100' : 'opacity-65'" />
+            <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
+          </button>
+        </li>
+      </ul>
+
       <!-- 帮助：单独一行，不占「资源」组的位置 -->
       <div class="mt-2 border-t border-border/70 pt-2">
         <NuxtLink
@@ -193,7 +215,7 @@
 </template>
 
 <script setup lang="ts">
-import { Blocks, BookOpen, ChevronsUpDown, Download, Gem, Package, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
+import { Blocks, BookOpen, ChevronsUpDown, Download, Gem, Package, Settings, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 defineProps<{ open?: boolean; collapsed?: boolean }>();
@@ -237,9 +259,13 @@ const studioBase = [
   { label: '邀请奖励', path: '/referral', icon: Ticket },
   { label: '工作台设置', path: '/settings', icon: SlidersHorizontal },
 ];
+/** 系统管理：全局配置，不随工作台切换 */
+const system = [
+  { label: '系统配置', path: '/system/settings', icon: Settings },
+];
 const resourcesBase = [
   { label: '素材库', path: '/library', icon: Package },
-  { label: '资源', path: '/resources', icon: Download },
+  { label: '解析管理', path: '/resources', icon: Download },
   { label: '技能管理', path: '/skills', icon: Sparkles },
   { label: 'IP 风格', path: '/styles', icon: Sparkles },
 ];

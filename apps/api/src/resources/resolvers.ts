@@ -17,6 +17,104 @@ import { request } from '../common/net';
  * yt-dlp 作为兜底：桌面站点要 fresh cookies，机器上通常没装，可用才用。
  */
 
+/** 抖音主页链接：短链展开后的 sec_uid，或 /user/<sec_uid> */
+export const douyinSecUid = (url: string): string => {
+  const m = url.match(/\/user\/([A-Za-z0-9_-]{20,})/) ?? url.match(/[?&]sec_uid=([A-Za-z0-9_-]{20,})/);
+  return m?.[1] ?? '';
+};
+
+/** 抖音唯一号（抖音号）：/user/<unique_id> 这种短号链接 */
+export const douyinUniqueId = (url: string): string => {
+  const m = url.match(/\/user\/([A-Za-z0-9._-]{2,30})\/?(?:[?#]|$)/);
+  const v = m?.[1] ?? '';
+  return v && !/^MS4wLjAB/.test(v) ? v : '';
+};
+
+export interface ProfileInfo {
+  url: string;
+  platform: ResolvePlatform;
+  sec_uid: string;
+  unique_id: string;
+  nickname: string;
+  signature: string;
+  avatar_url: string;
+  follower_count: number;
+  following_count: number;
+  aweme_count: number;
+  total_favorited: number;
+  /** 作品列表是否抓到：抖音 web 作品接口要 Argus 签名，未配通道时为 false */
+  works_available: boolean;
+  works_note: string;
+  works: any[];
+  resolver: string;
+}
+
+/**
+ * 抖音主页用户信息。
+ *
+ * 实测（2026-12）：
+ *   GET https://www.douyin.com/web/api/v2/user/info/?sec_uid=<sec_uid>
+ *   → 200，免签名，返回 nickname / signature / avatar_medium / aweme_count /
+ *     total_favorited / follower_count / following_count
+ * 而作品列表（aweme/v1/web/aweme/post）需要 Argus 签名，裸请求 403 Uifid Not Found，
+ * 主页分享页返回的是 _$jsvmprt 验证挑战页。所以这里如实返回 works_available=false，
+ * 让前端说清楚「能拿到账号信息、拿不到作品」，而不是静默给一个空列表。
+ */
+export async function resolveProfile(input: string): Promise<ProfileInfo> {
+  const raw = extractUrl(input);
+  if (!/^https?:\/\//i.test(raw)) throw new Error('链接必须以 http(s):// 开头');
+  const url = await expandShortLink(raw);
+  const secUid = douyinSecUid(url);
+  const uniqueId = douyinUniqueId(url);
+  if (!secUid && !uniqueId) {
+    throw new Error('没有识别出主页账号标识：请粘贴抖音主页链接（含 /user/ 或 sec_uid）');
+  }
+
+  const errors: string[] = [];
+  if (secUid) {
+    try {
+      const res = await request(`https://www.douyin.com/web/api/v2/user/info/?sec_uid=${encodeURIComponent(secUid)}`, {
+        headers: {
+          'user-agent': UA_MOBILE,
+          'accept-language': 'zh-CN,zh;q=0.9',
+          referer: `https://www.douyin.com/user/${secUid}`,
+        },
+        timeoutMs: 20_000,
+      });
+      const data = await res.json().catch(() => null);
+      const u = data?.user_info;
+      if (!u) {
+        throw new Error(`用户信息接口没有返回 user_info（HTTP ${res.status}${data?.status_msg ? `，${data.status_msg}` : ''}）`);
+      }
+      return {
+        url,
+        platform: 'douyin',
+        sec_uid: strip(u.sec_uid) || secUid,
+        unique_id: strip(u.unique_id),
+        nickname: strip(u.nickname),
+        signature: strip(u.signature),
+        avatar_url: strip(u.avatar_medium?.url_list?.[0] ?? u.avatar_larger?.url_list?.[0]),
+        // 抖音 user/info 给的是 mplatform_followers_count（18000 = 1.8 万粉），
+        // 不是 follower_count —— 后者在返回值里根本不存在，直接取会静默变 0。
+        follower_count: num(u.mplatform_followers_count ?? u.follower_count),
+        following_count: num(u.following_count),
+        aweme_count: num(u.aweme_count),
+        total_favorited: num(u.total_favorited),
+        works_available: false,
+        works_note: '抖音作品列表接口需要 Argus 签名，当前通道只能取到账号资料。'
+          + '作品可在「解析视频」里粘贴单条链接，或在选题雷达用对标账号采集。',
+        works: [],
+        resolver: 'douyin_user_info',
+      };
+    } catch (e) {
+      errors.push(`用户信息：${(e as Error).message}`);
+    }
+  } else {
+    errors.push('这是抖音号短链，作品与资料都需要先拿到 sec_uid');
+  }
+  throw new Error(`主页解析失败 · ${errors.join(' · ')}`);
+}
+
 export type ResolvePlatform =
   | 'douyin' | 'xiaohongshu' | 'bilibili' | 'kuaishou' | 'weibo'
   | 'youtube' | 'x' | 'tiktok' | 'instagram' | 'other';

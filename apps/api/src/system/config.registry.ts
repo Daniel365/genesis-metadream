@@ -1,0 +1,89 @@
+/**
+ * 系统配置项元数据。
+ *
+ * 每一项都对应一个环境变量：页面里改过的值存 DB（system_settings），
+ * 没改过的项仍从 process.env 现算。这样 `.env` 继续作为部署默认值，
+ * 页面只是「覆盖层」，不会在 DB 里留一份和 env 不一致的副本。
+ */
+
+export type ConfigGroup = 'model' | 'collect' | 'schedule' | 'system';
+
+export interface ConfigItem {
+  key: string;
+  group: ConfigGroup;
+  label: string;
+  desc: string;
+  /** 代码默认值（env 未设时生效） */
+  fallback?: string;
+  /** 1 = 页面只显示掩码，接口不回明文 */
+  secret?: boolean;
+  /** 改了必须重启才生效的项（启动期读取，页面只展示） */
+  restartRequired?: boolean;
+  /** 枚举型：给下拉选项 */
+  options?: Array<{ value: string; label: string }>;
+  type?: 'text' | 'number' | 'switch';
+}
+
+export const CONFIG_GROUPS: Array<{ key: ConfigGroup; label: string; desc: string }> = [
+  { key: 'model', label: '文本模型', desc: '写稿、拆解、建档与复盘分析使用的模型网关。' },
+  { key: 'collect', label: '采集服务', desc: '抖音榜单与作品采集的通道，按优先级自动降级。' },
+  { key: 'schedule', label: '自动采集', desc: '赛道地图数据的定时抓取周期与开关。' },
+  { key: 'system', label: '系统', desc: '数据库、插件目录等启动期配置，改动需重启。' },
+];
+
+export const CONFIG_ITEMS: ConfigItem[] = [
+  // ── 文本模型 ──────────────────────────────────────────────
+  { key: 'OPENAI_BASE_URL', group: 'model', label: '模型网关地址', desc: 'OpenAI 兼容接口的 base url', fallback: '' },
+  { key: 'OPENAI_API_KEY', group: 'model', label: '模型密钥', desc: '调用模型网关的 API Key', secret: true },
+  {
+    key: 'OPENAI_MODEL', group: 'model', label: '默认模型', desc: '未在模型中心单独指定时使用',
+    fallback: 'doubao-seed-2-1-pro-260915',
+  },
+  {
+    key: 'AI_LOCAL_AGENT', group: 'model', label: '本机 Agent', desc: '填 none 关闭；留空表示使用云端模型',
+    fallback: '', options: [{ value: '', label: '使用云端模型' }, { value: 'none', label: '关闭' }],
+  },
+
+  // ── 采集服务 ──────────────────────────────────────────────
+  {
+    key: 'VIDEO_INTEL_UPSTREAM_URL', group: 'collect', label: '上游地址', desc: '视频情报上游 API 根地址',
+    fallback: 'https://ai.shunchi.vip/api/v1',
+  },
+  { key: 'VIDEO_INTEL_UPSTREAM_TOKEN', group: 'collect', label: '上游 Token', desc: '上游登录态 mw_token', secret: true },
+  { key: 'APIFY_API_TOKEN', group: 'collect', label: 'Apify 令牌', desc: 'Apify 真实采集通道，按条计费', secret: true },
+  {
+    key: 'APIFY_ACTOR_ID', group: 'collect', label: '采集 Actor', desc: '抖音作品采集 Actor',
+    fallback: 'selleraim.com~douyin-pro-scraper',
+  },
+
+  // ── 自动采集 ──────────────────────────────────────────────
+  {
+    key: 'SCHEDULE_ENABLED', group: 'schedule', label: '定时采集开关', desc: '关闭后不再按周期自动抓取',
+    fallback: 'on', type: 'switch',
+  },
+  {
+    key: 'SCHEDULE_INTERVAL_DAYS', group: 'schedule', label: '抓取周期（天）', desc: '两次自动采集之间隔多少天',
+    fallback: '30', type: 'number',
+  },
+  {
+    key: 'SCHEDULE_MAX_ITEMS', group: 'schedule', label: '单次抓取条数', desc: '每路通道单次最多抓多少条，影响费用',
+    fallback: '20', type: 'number',
+  },
+  {
+    key: 'SCHEDULE_KEYWORDS', group: 'schedule', label: '赛道关键词', desc: '自动采集时按这些词补赛道细分样本，逗号分隔',
+    fallback: 'AI 工具,Agent 工作流,AI 编程,AI 剪辑,AI 变现',
+  },
+  {
+    key: 'SCHEDULE_WORKSPACES', group: 'schedule', label: '参与采集的工作台',
+    desc: '留空 = 只跑作品最多的那个工作台；填工作台 ID 逗号分隔可指定多个。上游数据源是全局的，逐个工作台重复抓取只会重复烧额度。',
+    fallback: '',
+  },
+
+  // ── 系统 ──────────────────────────────────────────────────
+  {
+    key: 'DATABASE_PATH', group: 'system', label: '数据库路径', desc: 'SQLite 文件位置', restartRequired: true,
+  },
+  { key: 'PLUGINS_DIR', group: 'system', label: '插件目录', desc: '插件扫描根目录', restartRequired: true },
+];
+
+export const CONFIG_MAP = new Map(CONFIG_ITEMS.map((i) => [i.key, i]));

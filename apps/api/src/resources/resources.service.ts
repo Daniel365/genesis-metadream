@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type { Request, Response } from 'express';
 import { request } from '../common/net';
 import { StorageService } from '../storage/storage.service';
-import { ResolvedFormat, ResolvedMedia, extractUrl, platformOf, resolveMedia } from './resolvers';
+import { ResolvedFormat, ResolvedMedia, extractUrl, platformOf, resolveMedia, resolveProfile } from './resolvers';
 
 const now = () => new Date().toISOString();
 const uid = () => createHash('md5').update(`${Date.now()}-${Math.random()}`).digest('hex');
@@ -87,21 +87,94 @@ export class ResourcesService {
     return { ...data, cached: false };
   }
 
+  /**
+   * 主页采集：抖音主页链接 → 账号资料 → 写进 video_intel_accounts。
+   *
+   * 为什么写这张表：对标账号 02（已监控账号作品与深度拆解）读的就是
+   * `video_intel_accounts` + `video_intel`，AccountMonitorService 按
+   * external_uid / url 里的 sec_uid 匹配作品。这里落同一张表，
+   * 解析管理里采集的账号就会直接出现在对标账号里，不用维护第二套账号库。
+   */
+  async resolveProfile(input: string, ws?: string, monitor = true) {
+    const url = extractUrl(String(input ?? ''));
+    if (!url) throw new BadRequestException('请粘贴主页链接');
+    const info = await resolveProfile(url);
+    let account: any = null;
+    if (monitor && ws && info.sec_uid) {
+      account = this.upsertMonitorAccount(ws, info);
+    }
+    try {
+      this.db.run(
+        `INSERT INTO resource_resolves (id,workspace_id,url,platform,title,author,cover_url,duration,video_url,payload,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+        uid(), ws ?? null, info.url, info.platform, info.nickname, info.unique_id,
+        info.avatar_url, null, '', JSON.stringify({ ...info, works: [] }), now(),
+      );
+    } catch (e) {
+      this.logger.warn(`主页解析落库失败: ${(e as Error).message}`);
+    }
+    return { ...info, monitored: Boolean(account), account };
+  }
+
+  /** 已监控就更新资料，没监控就建一条；对标账号 02 立即能看到 */
+  private upsertMonitorAccount(ws: string, info: any) {
+    const existing = (this.db.get(
+      `SELECT * FROM video_intel_accounts
+        WHERE workspace_id=? AND (external_uid=? OR url LIKE ?)
+        LIMIT 1`,
+      ws, info.sec_uid, `%/user/${info.sec_uid}%`,
+    ) ?? null) as any;
+    const name = info.nickname || info.unique_id || info.sec_uid.slice(0, 12);
+    if (existing) {
+      this.db.run(
+        'UPDATE video_intel_accounts SET name=?,url=?,external_uid=?,followers=?,last_fetched_at=? WHERE id=?',
+        name, info.url, info.sec_uid, info.follower_count || existing.followers || 0, now(), existing.id,
+      );
+      return this.db.get('SELECT * FROM video_intel_accounts WHERE id=?', existing.id);
+    }
+    const id = uid();
+    this.db.run(
+      'INSERT INTO video_intel_accounts (id,workspace_id,name,url,external_uid,followers,note,last_fetched_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)',
+      id, ws, name, info.url, info.sec_uid, info.follower_count || 0,
+      '解析管理采集', now(), now(),
+    );
+    return this.db.get('SELECT * FROM video_intel_accounts WHERE id=?', id);
+  }
+
   listResolves(ws: string | undefined, limit = 30) {
     const rows = (ws
       ? this.db.all('SELECT * FROM resource_resolves WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?', ws, limit)
       : this.db.all('SELECT * FROM resource_resolves ORDER BY created_at DESC LIMIT ?', limit)) as any[];
-    return rows.map((r) => ({
-      id: r.id,
-      url: r.url,
-      platform: r.platform,
-      title: r.title,
-      author: r.author,
-      cover_url: r.cover_url,
-      duration: r.duration,
-      created_at: r.created_at,
-      data: r.payload ? JSON.parse(r.payload) : null,
-    }));
+    return rows.map((r) => {
+      const data = r.payload ? JSON.parse(r.payload) : null;
+      return {
+        id: r.id,
+        // 解析历史里两类记录混在一起：作品（video）/ 主页（profile）
+        kind: data?.resolver === 'douyin_user_info' ? 'profile' : 'video',
+        url: r.url,
+        platform: r.platform,
+        title: r.title,
+        author: r.author,
+        cover_url: r.cover_url,
+        duration: r.duration,
+        created_at: r.created_at,
+        // 主页记录给资料摘要，作品记录给可下载的清晰度档位
+        profile: data?.resolver === 'douyin_user_info'
+          ? {
+            nickname: data.nickname,
+            unique_id: data.unique_id,
+            sec_uid: data.sec_uid,
+            signature: data.signature,
+            follower_count: data.follower_count,
+            aweme_count: data.aweme_count,
+            total_favorited: data.total_favorited,
+            works_available: data.works_available,
+          }
+          : null,
+        formats: data?.formats ?? [],
+        data,
+      };
+    });
   }
 
   /** 解析后挑一档下载：quality 对应 formats 里的 label */
@@ -230,6 +303,8 @@ export class ResourcesService {
       const bytes = fs.statSync(file).size;
       if (!bytes) throw new Error('下载内容为空');
       upd({ status: 'done', progress: 100, bytes, file_path: file });
+      // 封面签名会过期，跟着原片一起落盘；失败不影响下载结果
+      await this.cacheCover(row.id, row.cover_url);
       this.logger.log(`资源下载完成 ${row.title || row.id} · ${(bytes / 1024 / 1024).toFixed(1)}MB → ${path.basename(file)}`);
     } catch (e) {
       upd({ status: 'error', error: (e as Error).message });
@@ -249,7 +324,56 @@ export class ResourcesService {
     const rows = (ws
       ? this.db.all('SELECT * FROM resource_downloads WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?', ws, limit)
       : this.db.all('SELECT * FROM resource_downloads ORDER BY created_at DESC LIMIT ?', limit)) as any[];
-    return rows.map((r) => this.rowToTask(r));
+    return rows.map((r) => {
+      const task = this.rowToTask(r);
+      // 封面签名会过期（douyinpic 带 x-expires）：下载成功时落了一份本地副本，
+      // 列表优先走本地缓存，过期后才回退原始直链
+      if (fs.existsSync(this.coverPath(task.id))) task.cover_url = `/api/resources/downloads/${task.id}/cover`;
+      return task;
+    });
+  }
+
+  /** 本地封面缓存路径 */
+  private coverPath(id: string) {
+    return path.join(this.dir, `${id}-cover.bin`);
+  }
+
+  /**
+   * 下载成功后顺手存一份封面。
+   * 抖音 CDN 的封面地址带签名有效期，几小时后浏览器再加载就是 401；
+   * 原片既然已经落盘，封面也该跟着落盘，否则「已下载原片」列表会整片破图。
+   */
+  private async cacheCover(id: string, url: string) {
+    if (!/^https?:\/\//.test(url)) return;
+    try {
+      const res = await request(url, {
+        headers: {
+          'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          referer: 'https://www.douyin.com/',
+        },
+        timeoutMs: 20_000,
+      });
+      if (!res.ok) return;
+      const buf = await res.buffer();
+      if (buf.length < 512) return;
+      fs.writeFileSync(this.coverPath(id), buf);
+    } catch (e) {
+      this.logger.warn(`封面缓存失败(${url.slice(0, 50)}): ${(e as Error).message}`);
+    }
+  }
+
+  /** 本地封面：先落盘的那份，没有就 404 让前端回退直链 */
+  cover(id: string, res: Response) {
+    const file = this.coverPath(id);
+    if (!fs.existsSync(file)) throw new NotFoundException('该任务没有本地封面缓存');
+    const buf = fs.readFileSync(file);
+    const type = buf[0] === 0x89 && buf[1] === 0x50 ? 'image/png'
+      : buf.subarray(0, 3).toString('latin1') === 'GIF' ? 'image/gif'
+        : buf.subarray(8, 12).toString('latin1') === 'WEBP' ? 'image/webp' : 'image/jpeg';
+    res.setHeader('content-type', type);
+    res.setHeader('cache-control', 'public, max-age=604800');
+    res.setHeader('content-length', String(buf.length));
+    res.end(buf);
   }
 
   status(id: string) {
@@ -259,6 +383,7 @@ export class ResourcesService {
   remove(id: string) {
     const row = this.getTask(id);
     if (row.file_path) { try { fs.unlinkSync(row.file_path); } catch { /* 文件已不在 */ } }
+    try { fs.unlinkSync(this.coverPath(id)); } catch { /* 没有封面缓存 */ }
     this.db.run('DELETE FROM resource_downloads WHERE id=?', id);
     return { ok: true, id };
   }

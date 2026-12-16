@@ -19,6 +19,15 @@ export class ResourcesController {
   @Post('resolve')
   resolve(@Body() body: any) { return this.svc.resolve(body?.url, body?.workspace_id); }
 
+  /**
+   * 主页采集：抖音主页链接 → 账号资料，并写进 video_intel_accounts，
+   * 与对标账号 02（已监控账号）共用同一份账号库。
+   */
+  @Post('profile')
+  profile(@Body() body: any) {
+    return this.svc.resolveProfile(body?.url, body?.workspace_id, body?.monitor !== false);
+  }
+
   @Get('resolves')
   resolves(@Query('workspace_id') ws?: string, @Query('limit') limit?: string) {
     return { items: this.svc.listResolves(ws, Math.min(100, Number(limit) || 30)) };
@@ -37,6 +46,10 @@ export class ResourcesController {
 
   @Delete('downloads/:id')
   remove(@Param('id') id: string) { return this.svc.remove(id); }
+
+  /** 本地封面缓存：下载成功时落盘，签名过期后列表照样出图 */
+  @Get('downloads/:id/cover')
+  cover(@Param('id') id: string, @Res() res: Response) { return this.svc.cover(id, res); }
 
   /** 内置播放：Range 分片 */
   @Get('downloads/:id/stream')

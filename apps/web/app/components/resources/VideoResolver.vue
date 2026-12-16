@@ -190,8 +190,10 @@ const props = withDefaults(
     embed?: boolean;
     /** 结果卡是否显示「导入素材库」 */
     canImport?: boolean;
+    /** 外部预填的链接（解析历史里点「重新解析」）：变化即自动解析 */
+    initialUrl?: string;
   }>(),
-  { embed: false, canImport: true },
+  { embed: false, canImport: true, initialUrl: '' },
 );
 
 const emit = defineEmits<{ imported: [{ itemId?: number; title?: string }] }>();
@@ -315,6 +317,13 @@ const importToLibrary = async () => {
     importing.value = false;
   }
 };
+
+/** 解析历史里点「重新解析」：预填并直接解析，省掉再贴一次 */
+watch(() => props.initialUrl, (v) => {
+  if (!v) return;
+  text.value = v;
+  void run();
+}, { immediate: true });
 
 defineExpose({ run });
 </script>
