@@ -8,6 +8,8 @@ import { StorageService, DEMO_USER_ID, DEMO_WORKSPACE_ID } from '../storage/stor
 import { randomBytes, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** 会话有效期：与 cookie 的 maxAge 保持一致，30 天 */
+const SESSION_TTL_SEC = 30 * 86400;
 
 /** scrypt 密码摘要：salt:hash(64B)，不引入额外依赖 */
 function hashPassword(password: string): string {
@@ -67,12 +69,11 @@ export class AuthService {
   }
 
   status(sid?: string) {
-    // 不能只看 sessions 里有没有这个 sid：账号被删/被清库后，sid 仍然能命中内存 map，
-    // 于是这里说「已登录」、me() 却 401「用户不存在」，前端就卡在登录态与空数据之间。
-    // 会话必须和 users 行对得上才算数，对不上就地丢弃。
-    const userId = sid ? this.sessions.get(sid) : undefined;
+    // 会话落库后仍然要和 users 行对得上才算数：账号被删/被清库时，
+    // sessions 里可能还留着一条指向已不存在用户的记录，直接当未登录并清掉。
+    const userId = sid ? this.lookupSession(sid) : '';
     const alive = userId ? Boolean(this.db.get('SELECT id FROM users WHERE id = ?', userId)) : false;
-    if (sid && userId && !alive) this.sessions.delete(sid);
+    if (sid && userId && !alive) this.dropSession(sid);
     return {
       authenticated: alive,
       providers: { wechat: true, email: true },
@@ -122,7 +123,7 @@ export class AuthService {
   }
 
   logout(sid?: string) {
-    if (sid) this.sessions.delete(sid);
+    if (sid) this.dropSession(sid);
     return { ok: true };
   }
 
@@ -220,9 +221,9 @@ export class AuthService {
 
   private newSession(userId: string, res?: any) {
     const sid = randomBytes(16).toString('hex');
-    this.sessions.set(sid, userId);
+    this.saveSession(sid, userId);
     // 写 httpOnly cookie，前端 fetch credentials:'include' 自动带上
-    res?.cookie?.('sid', sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: 30 * 86400 });
+    res?.cookie?.('sid', sid, { httpOnly: true, sameSite: 'lax', path: '/', maxAge: SESSION_TTL_SEC });
     return sid;
   }
 
@@ -232,19 +233,46 @@ export class AuthService {
   }
 
   private bindTokens = new Map<string, string>();
-  private sessions = new Map<string, string>();
+
+  /* ---------------- 会话读写：一律落库，进程重启不丢 ---------------- */
+
+  private saveSession(sid: string, userId: string) {
+    const now = new Date();
+    const exp = new Date(now.getTime() + SESSION_TTL_SEC * 1000);
+    this.db.run(
+      'INSERT OR REPLACE INTO sessions (sid,user_id,created_at,expires_at) VALUES (?,?,?,?)',
+      sid, userId, now.toISOString(), exp.toISOString(),
+    );
+  }
+
+  /** 取会话：顺手把已过期的删掉，返回空串表示无效 */
+  private lookupSession(sid: string): string {
+    const row = this.db.get<{ user_id: string; expires_at: string }>(
+      'SELECT user_id,expires_at FROM sessions WHERE sid = ?', sid,
+    );
+    if (!row) return '';
+    if (row.expires_at <= new Date().toISOString()) {
+      this.dropSession(sid);
+      return '';
+    }
+    return row.user_id;
+  }
+
+  private dropSession(sid: string) {
+    this.db.run('DELETE FROM sessions WHERE sid = ?', sid);
+  }
 
   /** 兼容旧调用：无密码按 email 直接登录（不建号） */
   login(email: string) {
     const user = this.db.get('SELECT id FROM users WHERE email = ?', email);
     if (!user) throw new UnauthorizedException('账号不存在');
     const sid = randomBytes(16).toString('hex');
-    this.sessions.set(sid, user.id);
+    this.saveSession(sid, user.id);
     return { sid, user_id: user.id };
   }
 
   private sessionUser(sid?: string) {
-    return (sid && this.sessions.get(sid)) || DEMO_USER_ID;
+    return (sid && this.lookupSession(sid)) || DEMO_USER_ID;
   }
 
   private csrfFor(userId: string) {

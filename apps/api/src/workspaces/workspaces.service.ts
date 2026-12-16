@@ -577,9 +577,50 @@ export class WorkspacesService {
     );
   }
 
+  /**
+   * 生成模型清单 = 目录内置 + 工作台自建 + 模型管理里可用的桥接/自带 Key 模型。
+   *
+   * 第三类以前是断的：/models 页把桥接模型存进 llm_models，而成片/封面/图卡
+   * 的下拉只读 workspace_settings.custom_models，于是用户配好了桥接模型却在
+   * 选择器里根本看不到。这里把两边缝上，并统一成前端的 CustomModelDef 形状
+   * （builtin:false → 渲染进「自定义」分组）。
+   *
+   * 只收 enabled 的行；kind 为 text 的（对话模型）不进生成模型清单。
+   * llm_models 的 key 若与内置模型撞名，跳过——内置优先，避免选择器里出现重复项。
+   */
   listGenerationModels(id: string) {
     this.assert(id);
-    return { builtin: MODELS, custom: this.customModelsOf(id) };
+    const custom = this.customModelsOf(id);
+    const taken = new Set([...MODELS.map((m) => m.key), ...custom.map((m) => m.key)]);
+    const rows = this.db.all<{
+      key: string; label: string; kind: string; provider: string;
+      capabilities: string; created_at: string;
+    }>(
+      `SELECT key,label,kind,provider,capabilities,created_at FROM llm_models
+       WHERE enabled = 1 AND mode <> 'builtin' AND kind IN ('image','video')
+         AND (workspace_id = ? OR workspace_id = '')
+       ORDER BY sort_order, created_at`,
+      id,
+    );
+    const bridged = rows
+      .filter((r) => !taken.has(r.key))
+      .map((r) => {
+        let caps: any = {};
+        try { caps = JSON.parse(r.capabilities || '{}'); } catch { caps = {}; }
+        return {
+          key: r.key,
+          label: r.label,
+          usage: r.kind as 'image' | 'video',
+          provider: r.provider || 'bridge',
+          capabilities: {
+            ratios: Array.isArray(caps.ratios) ? caps.ratios : [],
+            resolutions: Array.isArray(caps.resolutions) ? caps.resolutions : [],
+          },
+          builtin: false as const,
+          created_at: r.created_at,
+        };
+      });
+    return { builtin: MODELS, custom: [...custom, ...bridged] };
   }
 
   private normalizeCaps(body: any): { ratios: RatioKey[]; resolutions: ResolutionKey[] } {

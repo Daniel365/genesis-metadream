@@ -505,6 +505,19 @@ CREATE TABLE IF NOT EXISTS tts_voices (
 );
 CREATE INDEX IF NOT EXISTS idx_tts_voices_kind ON tts_voices(enabled, sort_order);
 
+-- 登录会话：cookie 写了 30 天，会话本身也必须活这么久。
+-- 之前放内存 Map，dev 每次编译重启 API 就把所有人踢下线（cookie 还在、sid 却已失效），
+-- 表现为「没一会就跳登录页」。落库后重启不再丢会话。
+-- expires_at 存 ISO 时间，取会话时顺手清过期行。
+CREATE TABLE IF NOT EXISTS sessions (
+  sid         TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  created_at  TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+
 -- 密钥：AES-256-GCM 加密落库，明文只在解密后的调用瞬间存在
 CREATE TABLE IF NOT EXISTS llm_secrets (
   id TEXT PRIMARY KEY,
