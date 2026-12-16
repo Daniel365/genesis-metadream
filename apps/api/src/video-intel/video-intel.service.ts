@@ -677,8 +677,33 @@ export class VideoIntelService implements OnModuleInit {
     if (url.includes('/video-intel/cover/')) return url;
     const m = url.match(/\/video-intel\/cover\/(\d+)/);
     if (m) return this.proxy.coverUrl(m[1]);
+    // 抖音封面地址同样带签名和过期时间，存下来的隔天就 403。
+    // 与播放地址一样按 aweme_id 现场重解析，成功则回写。
+    const fresh = await this.refreshCoverUrl(v);
+    if (fresh) return fresh;
     if (/^https?:\/\//.test(url)) return url;
     throw new NotFoundException('该视频暂无可用封面');
+  }
+
+  /**
+   * 现场重解析封面地址并回写。
+   *
+   * 和 refreshDirectUrl 是同一个道理：抖音的封面 URL 带 x-signature / x-expires，
+   * 存下来隔天就是 403。封面比播放更显眼——列表页一眼全是破图。
+   * 失败返回 null，交给调用方退回旧地址。
+   */
+  private async refreshCoverUrl(v: any): Promise<string | null> {
+    const aweme = String(v?.aweme_id ?? '');
+    if (!/^\d{8,}$/.test(aweme)) return null;
+    try {
+      const items = await this.direct.run.url(`https://www.iesdouyin.com/share/video/${aweme}/`);
+      const cover = String(items?.[0]?.cover_url ?? '');
+      if (!/^https?:\/\//.test(cover)) return null;
+      this.db.run('UPDATE video_intel SET cover_url=? WHERE aweme_id=?', cover, aweme);
+      return cover;
+    } catch {
+      return null;
+    }
   }
 
   cover(ws: string, vid: string) {
@@ -712,6 +737,9 @@ export class VideoIntelService implements OnModuleInit {
       if (upstreamId) return this.proxy.streamUrl(upstreamId);
       // 上游登录态失效时（/video-intel/feed 401），退回已采集的 CDN 直链：
       // 同一 aweme 的 video_intel 行可能落在别的工作台，按 aweme 全局找一次。
+      // 同上：库里那条可能已经过期，先现场重解析
+      const freshSrc = await this.refreshDirectUrl(src);
+      if (freshSrc) return freshSrc;
       const byAweme = src?.aweme_id
         ? (this.db.get('SELECT video_url FROM video_intel WHERE aweme_id=? AND length(video_url) > 0 LIMIT 1', String(src.aweme_id)) as any)
         : null;
@@ -721,6 +749,13 @@ export class VideoIntelService implements OnModuleInit {
     }
     const upstreamId = this.upstreamIdOf(v);
     if (upstreamId) return this.proxy.streamUrl(upstreamId);
+
+    // 抖音直链只有约 90 分钟有效期，而库里存的是采集那一刻的地址。
+    // 直接返回它，用户隔天点播放必然 403。所以先按 aweme_id 现场重解析一次，
+    // 拿到新地址再回写；解析失败才退回库里那条旧的（可能刚好还没过期）。
+    const fresh = await this.refreshDirectUrl(v);
+    if (fresh) return fresh;
+
     const direct = String(v.video_url ?? '');
     if (/^https?:\/\//.test(direct)) return direct;
     // 行内没有直链时，按 aweme 跨台找一条已采集直链兜底
@@ -729,6 +764,34 @@ export class VideoIntelService implements OnModuleInit {
       : null;
     if (/^https?:\/\//.test(String(sibling?.video_url ?? ''))) return String(sibling.video_url);
     throw new NotFoundException('该视频暂无可用播放地址');
+  }
+
+  /**
+   * 现场重解析一条作品的播放地址，并回写库里。
+   *
+   * 为什么必须有这一步：抖音直链带签名，约 90 分钟就失效。库里存的是
+   * 采集那一刻的地址，隔天点播放必然 403。抖音的作品 id 是稳定的，
+   * 所以「存 id、用时再换地址」才是对的模型，而不是「存地址」。
+   *
+   * 只走免费直连：付费通道留给用户主动采集，播放不该悄悄产生费用。
+   * 解析失败返回 null，交给调用方退回旧地址。
+   */
+  private async refreshDirectUrl(v: any): Promise<string | null> {
+    const aweme = String(v?.aweme_id ?? '');
+    // 只有纯数字 id 才能拼成分享页；热榜那种 hot_123 是假的
+    if (!/^\d{8,}$/.test(aweme)) return null;
+    try {
+      const items = await this.direct.run.url(`https://www.iesdouyin.com/share/video/${aweme}/`);
+      const url = String(items?.[0]?.video_url ?? '');
+      if (!/^https?:\/\//.test(url)) return null;
+      // 回写到该行（以及同 aweme 的其它行），下次直接用新的
+      this.db.run('UPDATE video_intel SET video_url=? WHERE aweme_id=?', url, aweme);
+      return url;
+    } catch (e) {
+      // 解析失败不是致命错误：退回库里旧地址，让它有机会自己过期后报 404
+      this.logger.warn(`重解析播放地址失败(${aweme}): ${(e as Error).message}`);
+      return null;
+    }
   }
 
   /** 从素材行反查上游视频 id：先看自身封面，再全局按 aweme_id 找稳定封面 */
