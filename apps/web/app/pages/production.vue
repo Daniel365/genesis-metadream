@@ -20,7 +20,7 @@
 
     <StageNotice v-if="!stageOn" index="03" label="成片" />
 
-    <div class="grid gap-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+    <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <div class="grid content-start gap-4">
         <Panel title="新建成片" description="口播稿按空行或换行拆段，每段单独配音并生成画面。">
           <div class="grid gap-3">
@@ -30,31 +30,27 @@
             <Label label="口播稿">
               <Textarea v-model="form.script" rows="9" maxlength="16000" placeholder="粘贴定稿口播稿，空行分段。例如：&#10;&#10;大家好，今天聊聊……&#10;&#10;第一点，……" smart target-id="production.body" field-hint="定稿口播稿" ai-mode="polish" />
             </Label>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <Label label="画幅">
-                <Segmented :model-value="form.ratio" :options="ratioOptions" @update:model-value="pickRatio($event as string)" />
-              </Label>
-              <Label label="清晰度">
-                <Segmented :model-value="form.resolution" :options="resolutionOptions" @update:model-value="pickResolution($event as string)" />
-              </Label>
-            </div>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <Label label="模型">
-                <Select :model-value="form.model" @update:model-value="pickModel($event as ModelKey)">
-                  <optgroup label="内置">
-                    <option v-for="m in modelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
-                  </optgroup>
-                  <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义">
-                    <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
-                  </optgroup>
-                </Select>
-              </Label>
-              <Label label="音色">
-                <Select v-model="form.voice">
-                  <option v-for="v in voices" :key="v.value" :value="v.value">{{ v.label }}</option>
-                </Select>
-              </Label>
-            </div>
+            <Label label="画幅">
+              <Segmented :model-value="form.ratio" :options="ratioOptions" @update:model-value="pickRatio($event as string)" />
+            </Label>
+            <Label label="清晰度">
+              <Segmented :model-value="form.resolution" :options="resolutionOptions" @update:model-value="pickResolution($event as string)" />
+            </Label>
+            <Label label="模型">
+              <Select :model-value="form.model" @update:model-value="pickModel($event as ModelKey)">
+                <optgroup label="内置">
+                  <option v-for="m in modelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </optgroup>
+                <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义">
+                  <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </optgroup>
+              </Select>
+            </Label>
+            <Label label="音色">
+              <Select v-model="form.voice" @change="voiceTouched = true">
+                <option v-for="v in voiceOptions" :key="v.value" :value="v.value">{{ v.label }}</option>
+              </Select>
+            </Label>
             <p class="text-[11px] leading-relaxed text-muted">本机 macOS say 合成语音；声音不可用时自动降级为静音并在结果里标注。</p>
             <Button variant="primary" size="lg" class="w-fit" :disabled="busy || !form.script.trim()" @click="submit">
               {{ busy ? '提交中…' : '生成成片' }}
@@ -82,7 +78,7 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="grid min-w-0 gap-0.5">
                   <strong class="truncate text-[13.5px] font-semibold">{{ job.title }}</strong>
-                  <small class="text-[11px] text-muted">{{ job.ratio }}<template v-if="job.resolution"> · {{ job.resolution }}</template><template v-if="job.model"> · {{ job.model }}</template> · {{ job.voice }} · {{ fmtTime(job.created_at) }}</small>
+                  <small class="text-[11px] text-muted">{{ job.ratio }}<template v-if="job.resolution"> · {{ job.resolution }}</template><template v-if="job.model"> · {{ job.model }}</template> · {{ voiceLabel(job.voice) }} · {{ fmtTime(job.created_at) }}</small>
                 </div>
                 <div class="flex items-center gap-1.5">
                   <Badge :tone="statusTone(job.status)">{{ statusLabel(job.status) }}</Badge>
@@ -219,11 +215,14 @@ interface Job {
   updated_at: string;
 }
 
-const voices = [
-  { value: 'Tingting', label: '婷婷（女声）' },
-  { value: 'Eddy', label: 'Eddy（男声）' },
-  { value: 'Flo', label: 'Flo（女声）' },
-];
+/**
+ * 音色一律从音色中心取，不在这里手写：
+ * key 是 say 的完整音色名（带语言限定的要写全，裸 'Eddy' 会落到德语合成空音频）。
+ * 接口没返回时 composable 会给内置兜底，下拉不会是空的。
+ */
+const tts = useTtsVoices();
+const voiceOptions = computed(() => tts.selectable.value.map((v) => ({ value: v.key, label: v.label })));
+const voiceLabel = tts.voiceLabel;
 
 /** 表单默认值来自工作台有效场景（platform_config.scene.defaults）；URL ratio 预填仅在场景允许时生效 */
 const initialRatioRaw = normalizeRatio(String(route.query.ratio ?? videoEff.value.defaults.ratio));
@@ -233,7 +232,8 @@ const form = reactive({
   ratio: (videoRatioKeys.value as readonly string[]).includes(initialRatioRaw) ? initialRatioRaw : (videoEff.value.defaults.ratio as RatioKey),
   resolution: videoEff.value.defaults.resolution as ResolutionKey,
   model: videoEff.value.defaults.model as ModelKey,
-  voice: 'Tingting',
+  // 初值取音色中心当前默认；onMounted 里 load 完会再对齐一次（接口可能还没回来）
+  voice: tts.defaultVoice.value.key,
 });
 /** 用户手改后不再被规则覆盖 */
 const ratioTouched = ref(false);
@@ -367,9 +367,17 @@ async function prefillFromRoute() {
   }
 }
 
+/** 音色：加载后把表单对齐到工作台默认音色（用户没手动选过才覆盖） */
+const voiceTouched = ref(false);
+const loadVoices = async () => {
+  await tts.load(workspace.value?.id ?? '');
+  if (!voiceTouched.value) form.voice = tts.defaultVoice.value.key;
+};
+
 let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   void loadSceneConfig();
+  void loadVoices();
   void prefillFromRoute();
   void reload();
   timer = setInterval(() => {

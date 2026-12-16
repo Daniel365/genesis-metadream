@@ -1,6 +1,7 @@
 import { Global, Module, forwardRef } from '@nestjs/common';
 import { SystemController } from './system.controller';
 import { ConfigService } from './config.service';
+import { CatalogService } from './catalog.service';
 import { ScheduleService } from './schedule.service';
 import { VideoIntelModule } from '../video-intel/video-intel.module';
 import { BenchmarkModule } from '../benchmark/benchmark.module';
@@ -25,7 +26,7 @@ import { CollectModule } from '../collect/collect.module';
     AiModule,
   ],
   controllers: [SystemController],
-  providers: [ConfigService, ScheduleService],
-  exports: [ConfigService, ScheduleService],
+  providers: [ConfigService, CatalogService, ScheduleService],
+  exports: [ConfigService, CatalogService, ScheduleService],
 })
 export class SystemModule {}

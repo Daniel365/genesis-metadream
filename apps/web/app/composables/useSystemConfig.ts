@@ -72,19 +72,41 @@ export interface CollectStatus {
   breakdown: Array<{ channel: string; scene: string; cost: number; calls: number }>;
 }
 
+/**
+ * 全局配置是单例（useState）：系统配置页和「服务连接」tab 共用同一份 state。
+ *
+ * 改造前每次调用都 new 一批 ref，第二个消费者会各自发一遍 GET /system/config，
+ * 且两个页面同时编辑时草稿互相看不见——draft 也要一起单例，否则「保存 2 项」
+ * 的数字会和实际提交的内容对不上。
+ */
 export function useSystemConfig() {
   const api = useApi();
 
-  const groups = ref<ConfigGroup[]>([]);
-  const loading = ref(false);
-  const showSkeleton = useDeferredLoading(loading);
-  const saving = ref(false);
-  /** 本地草稿：key → 新值（只存改过的） */
-  const draft = reactive<Record<string, string>>({});
+  const groups = useState<ConfigGroup[]>('global-config', () => []);
+  const loading = useState<boolean>('global-config-loading', () => false);
+  const saving = useState<boolean>('global-config-saving', () => false);
+  /**
+   * 本地草稿：key → 新值（只存改过的）。
+   *
+   * 形状必须保持普通 reactive 对象：消费方（系统配置页）直接写
+   * `'key' in cfg.draft` / `cfg.draft[key] = v`，给它一个 Ref 会全部失效。
+   * 单例靠 useState 持有这个对象——useState 按 key 复用同一份实例，
+   * 取 .value 拿到的就是那个 reactive 对象，多次调用身份一致。
+   */
+  const draftRef = useState<Record<string, string>>('global-config-draft', () => reactive<Record<string, string>>({}));
+  const draft = draftRef.value;
 
-  const status = ref<SystemStatus | null>(null);
-  const statusLoading = ref(false);
-  const collect = ref<CollectStatus | null>(null);
+  const status = useState<SystemStatus | null>('global-config-status', () => null);
+  const statusLoading = useState<boolean>('global-config-status-loading', () => false);
+  const collect = useState<CollectStatus | null>('global-config-collect', () => null);
+
+  // useDeferredLoading 依赖 onScopeDispose，必须在组件 setup 里跑；它只读 loading，
+  // 单例化后依然成立（每个消费者各拿一个 shown，行为一致）。
+  const showSkeleton = useDeferredLoading(loading);
+
+  const clearDraft = () => {
+    for (const k of Object.keys(draft)) delete draft[k];
+  };
 
   const load = async () => {
     loading.value = true;
@@ -92,7 +114,7 @@ export function useSystemConfig() {
       const res = await api.get<{ groups: ConfigGroup[] }>('/system/config');
       groups.value = res?.groups ?? [];
       // 拉回最新后清空草稿，避免旧草稿覆盖刚保存的值
-      for (const k of Object.keys(draft)) delete draft[k];
+      clearDraft();
     } catch (e: any) {
       notify(e?.message ?? '配置加载失败');
     } finally {
@@ -104,9 +126,14 @@ export function useSystemConfig() {
     statusLoading.value = true;
     try {
       const q = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
-      status.value = await api.get<SystemStatus>(`/system/status${q}`);
-      // 采集层全貌单独一个端点：通道能力面、今日花费、场景优先级
-      collect.value = await api.get<CollectStatus>('/system/collect');
+      // 两个端点互不依赖，并发拉：串行 await 会让状态页多等一个 RTT
+      const [st, col] = await Promise.all([
+        api.get<SystemStatus>(`/system/status${q}`),
+        // 采集层全貌单独一个端点：通道能力面、今日花费、场景优先级
+        api.get<CollectStatus>('/system/collect'),
+      ]);
+      status.value = st;
+      collect.value = col;
     } catch {
       status.value = null;
       collect.value = null;
@@ -121,8 +148,9 @@ export function useSystemConfig() {
     if (!dirty.value) return;
     saving.value = true;
     try {
+      const n = dirty.value;
       await api.post('/system/config', { ...draft });
-      notify(`已保存 ${dirty.value} 项配置`);
+      notify(`已保存 ${n} 项配置`);
       await load();
     } catch (e: any) {
       notify(e?.message ?? '保存失败');

@@ -6,7 +6,7 @@
  * 页面只是「覆盖层」，不会在 DB 里留一份和 env 不一致的副本。
  */
 
-export type ConfigGroup = 'model' | 'collect' | 'schedule' | 'system';
+export type ConfigGroup = 'model' | 'collect' | 'schedule' | 'transcribe' | 'system';
 
 export interface ConfigItem {
   key: string;
@@ -28,7 +28,8 @@ export const CONFIG_GROUPS: Array<{ key: ConfigGroup; label: string; desc: strin
   { key: 'model', label: '文本模型', desc: '写稿、拆解、建档与复盘分析使用的模型网关。' },
   { key: 'collect', label: '采集服务', desc: '统一采集层的通道与预算。按「场景 × 平台」自动选通道，付费通道受日预算约束。' },
   { key: 'schedule', label: '自动采集', desc: '赛道地图数据的定时抓取周期与开关。' },
-  { key: 'system', label: '系统', desc: '数据库、插件目录等启动期配置，改动需重启。' },
+  { key: 'transcribe', label: '转写服务', desc: '离线转写（faster-whisper）的 Python 解释器与模型档位。进程启动期读取，改动需重启。' },
+  { key: 'system', label: '系统', desc: '数据库、插件目录、外部可执行文件等启动期配置，改动需重启。' },
 ];
 
 export const CONFIG_ITEMS: ConfigItem[] = [
@@ -42,6 +43,14 @@ export const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: 'AI_LOCAL_AGENT', group: 'model', label: '本机 Agent', desc: '填 none 关闭；留空表示使用云端模型',
     fallback: '', options: [{ value: '', label: '使用云端模型' }, { value: 'none', label: '关闭' }],
+  },
+  {
+    key: 'AI_CODEX_BIN', group: 'model', label: 'Codex 可执行文件', desc: '本机 Agent（codex CLI）的路径或命令名',
+    fallback: 'codex',
+  },
+  {
+    key: 'AI_CODEX_TIMEOUT', group: 'model', label: 'Codex 超时（毫秒）', desc: '本机 Agent 单次调用的最长等待，超时即放弃本次调用',
+    fallback: '90000', type: 'number',
   },
 
   // ── 采集服务 ──────────────────────────────────────────────
@@ -77,6 +86,14 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     key: 'APIFY_ACTOR_ID', group: 'collect', label: '采集 Actor', desc: '抖音作品采集 Actor',
     fallback: 'selleraim.com~douyin-pro-scraper',
   },
+  {
+    key: 'APIFY_COMMENTS_ACTOR_ID', group: 'collect', label: '热评 Actor', desc: '抖音评论采集 Actor；只有付费 plan 能跑，免费 plan 会返回 free_tier_limit',
+    fallback: 'atomus~douyin-scraper',
+  },
+  {
+    key: 'VIDEO_INTEL_AUTO_FETCH', group: 'collect', label: '启动时自动采集', desc: 'on = 服务启动后自动抓一轮样本；默认关闭，避免每次重启都烧额度',
+    fallback: 'off', type: 'switch',
+  },
 
   // ── 自动采集 ──────────────────────────────────────────────
   {
@@ -101,11 +118,47 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     fallback: '',
   },
 
+  // ── 转写服务 ──────────────────────────────────────────────
+  // 这些项由 TranscribeService / StreamTranscribeService 在**构造时**读取（字段初始化），
+  // 因此改动只对下次进程启动生效——统一标 restartRequired，页面不承诺热生效。
+  {
+    key: 'TRANSCRIBE_PYTHON', group: 'transcribe', label: 'Python 解释器', desc: '跑 faster-whisper 的解释器路径或命令名',
+    fallback: 'python3', restartRequired: true,
+  },
+  {
+    key: 'TRANSCRIBE_TIMEOUT', group: 'transcribe', label: '单次超时（毫秒）', desc: '一段音频转写的最长等待',
+    fallback: '60000', type: 'number', restartRequired: true,
+  },
+  {
+    key: 'TRANSCRIBE_WORKER', group: 'transcribe', label: '常驻 worker',
+    desc: 'on = 进程内常驻 worker（模型只加载一次）；off = 每次 spawn 一次性脚本，便于对比与排查',
+    fallback: 'on', type: 'switch', restartRequired: true,
+  },
+  {
+    key: 'TRANSCRIBE_MODEL', group: 'transcribe', label: '模型档位', desc: 'faster-whisper 模型大小，越大越准也越慢',
+    fallback: 'small', restartRequired: true,
+    options: [
+      { value: 'tiny', label: 'tiny' },
+      { value: 'base', label: 'base' },
+      { value: 'small', label: 'small' },
+      { value: 'medium', label: 'medium' },
+      { value: 'large-v3', label: 'large-v3' },
+    ],
+  },
+
   // ── 系统 ──────────────────────────────────────────────────
   {
     key: 'DATABASE_PATH', group: 'system', label: '数据库路径', desc: 'SQLite 文件位置', restartRequired: true,
   },
   { key: 'PLUGINS_DIR', group: 'system', label: '插件目录', desc: '插件扫描根目录', restartRequired: true },
+  {
+    key: 'YTDLP_BIN', group: 'system', label: 'yt-dlp 路径', desc: '链接解析下载器；填命令名则走 PATH',
+    fallback: 'yt-dlp', restartRequired: true,
+  },
+  {
+    key: 'PYTHON_BIN', group: 'system', label: 'Python 路径（剪辑）', desc: '成片/剪辑链路调用的解释器，与转写服务分开配置',
+    fallback: '/usr/bin/python3', restartRequired: true,
+  },
 ];
 
 export const CONFIG_MAP = new Map(CONFIG_ITEMS.map((i) => [i.key, i]));

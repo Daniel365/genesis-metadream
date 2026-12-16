@@ -5,6 +5,7 @@ import {
   type ModelKey, type RatioKey, type ResolutionKey,
 } from '../common/catalog/catalog';
 import { WorkspacesService } from '../workspaces/workspaces.service';
+import { TtsService } from '../tts/tts.service';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -55,7 +56,11 @@ interface JobRow {
 export class ProductionService implements OnModuleInit {
   private readonly logger = new Logger(ProductionService.name);
 
-  constructor(private readonly db: StorageService, private readonly workspaces: WorkspacesService) {}
+  constructor(
+    private readonly db: StorageService,
+    private readonly workspaces: WorkspacesService,
+    private readonly tts: TtsService,
+  ) {}
 
   onModuleInit() {
     // production_jobs 表与 resolution/model 列由 StorageService 建表 + 迁移统一维护（此处只兜底索引）
@@ -147,7 +152,10 @@ export class ProductionService implements OnModuleInit {
       throw new BadRequestException(`resolution 不支持：模型 ${modelDef.label} 不支持清晰度 ${resolution}`);
     }
     const title = String(body.title ?? '').trim() || script.split(/\r?\n/)[0].slice(0, 30) || '未命名成片';
-    const voice = String(body.voice ?? 'Tingting').trim() || 'Tingting';
+    // 音色：没传就用工作台默认（→ 全局 → 内置兜底）；传了必须存在且启用，
+    // 否则等任务跑起来 say 失败再降级才发现，用户已经白等一轮。
+    const voice = String(body.voice ?? '').trim() || this.tts.resolveDefault(workspaceId).key;
+    this.tts.assertEnabled(workspaceId, voice);
     const sourceId = String(body.source_id ?? '').trim()
       || String(body.content_id ?? '').trim()
       || String(body.topic_id ?? '').trim();

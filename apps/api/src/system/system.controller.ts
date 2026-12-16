@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { ConfigService } from './config.service';
+import { CatalogService } from './catalog.service';
 import { ScheduleService } from './schedule.service';
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import { AiService } from '../common/ai.service';
@@ -21,6 +22,7 @@ import { TikHubAdapter } from '../video-intel/tikhub.adapter';
 export class SystemController {
   constructor(
     private readonly config: ConfigService,
+    private readonly catalogSvc: CatalogService,
     private readonly schedule: ScheduleService,
     private readonly vi: VideoIntelService,
     private readonly ai: AiService,
@@ -62,6 +64,12 @@ export class SystemController {
   /** 全量生效配置（分好组），系统配置页与「服务连接」tab 共用 */
   @Get('config')
   effective() { return this.config.effective(); }
+
+  /**
+   * 平台 / 比例 / 清晰度 / 模型 / 路由键目录（单一路径字面量，与 config/reveal/:key 不冲突）。
+   */
+  @Get('config/catalog')
+  catalog() { return this.catalogSvc.catalog(); }
 
   /** 敏感项明文：只在你点「显示」时单独取 */
   @Get('config/reveal/:key')

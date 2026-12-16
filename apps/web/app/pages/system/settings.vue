@@ -103,7 +103,16 @@
       </template>
     </template>
 
-    <!-- ② 自动采集 -->
+    <!-- ② 模型路由：全局（workspace_id 为空）的环节 × 模型配置 -->
+    <template v-else-if="tab === 'routing'">
+      <div class="rounded-[12px] border border-dashed border-border bg-muted/20 px-3.5 py-3 text-[12px] leading-relaxed text-muted-foreground">
+        这里是<strong class="text-foreground">全局路由</strong>：所有工作台默认继承它。
+        单个工作台要覆盖时，去「资源 → 模型管理」。模型的增删与探测也在那边。
+      </div>
+      <ModelRouteMatrix />
+    </template>
+
+    <!-- ③ 自动采集 -->
     <template v-else-if="tab === 'schedule'">
       <SkeletonRows v-if="cfg.statusLoading.value" :count="4" />
       <template v-else-if="sc">
@@ -302,6 +311,7 @@ const cfg = useSystemConfig();
 const tab = ref(String(route.query.tab ?? 'env'));
 const tabs = [
   { key: 'env', label: '环境变量' },
+  { key: 'routing', label: '模型路由' },
   { key: 'schedule', label: '自动采集' },
   { key: 'status', label: '服务状态' },
 ];
