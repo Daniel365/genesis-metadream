@@ -28,6 +28,14 @@ import {
   reloadKeys,
   PRIMARY_BACKEND_KID,
 } from './keys';
+import { NonceStore, globalNonceStore, nonceKey } from './nonce-store';
+import {
+  checkAllowlist,
+  clientIpOf,
+  parseAllowlist,
+  type ParsedRule,
+} from './ip-allowlist';
+import { checkScope, parseScopeMap, type ScopeGrant } from './scope';
 
 export {
   computeSignature,
@@ -42,7 +50,16 @@ export {
   reloadKeys,
   PRIMARY_BACKEND_KID,
   DEFAULT_TICKET_TTL_SECONDS,
+  NonceStore,
+  globalNonceStore,
+  nonceKey,
+  checkAllowlist,
+  clientIpOf,
+  parseAllowlist,
+  checkScope,
+  parseScopeMap,
 };
+export type { ParsedRule, ScopeGrant };
 export type {
   SignRequestOptions,
   SignedHeaders,
@@ -83,6 +100,62 @@ export class SecurityService {
       body,
       windowSeconds,
     });
+  }
+
+  /**
+   * 专用通道的完整校验：IP 白名单 → 签名 → nonce 防重放 → scope 权限。
+   *
+   * 为什么要四层而不是一层签名：公网部署下 secret 迟早会泄露。
+   *   IP 白名单   —— 位置限制，攻击者得先能从这个 IP 发请求
+   *   签名        —— 证明请求是持密钥方发的
+   *   nonce 去重  —— 证明这个请求是第一次发（堵住重放）
+   *   scope       —— 证明这个调用方有权做这件事（堵住横向越权）
+   *
+   * 任一层不过都拒绝，错误信息只给原因不给细节（避免探测）。
+   */
+  verifyInternalRequest(opts: {
+    headers: Record<string, string | string[] | undefined>;
+    method: string;
+    path: string;
+    body?: Buffer;
+    /** 请求对象，用于取真实客户端 IP */
+    req?: { headers?: Record<string, string | string[] | undefined>; ip?: string; socket?: { remoteAddress?: string } };
+    /** 需要校验的能力（可选）：平台 + 场景 */
+    platform?: string;
+    scene?: string;
+    windowSeconds?: number;
+  }): VerifyRequestResult {
+    const { headers, method, path, body, req, platform, scene, windowSeconds } = opts;
+
+    // ① IP 白名单
+    const allowRules = parseAllowlist(process.env.INTERNAL_IP_ALLOWLIST);
+    const ip = clientIpOf(req ?? { headers });
+    const ipCheck = checkAllowlist(ip, allowRules);
+    if (!ipCheck.allowed) {
+      return { ok: false, reason: ipCheck.reason, statusCode: 403 };
+    }
+
+    // ② 签名（含时间窗口）
+    const sig = this.verifyRequest(headers, method, path, body, windowSeconds);
+    if (!sig.ok) return sig;
+
+    // ③ nonce 防重放
+    const kid = header(headers, 'X-Kid') ?? '';
+    const nonce = header(headers, 'X-Nonce') ?? '';
+    if (!globalNonceStore.claim(nonceKey(kid, nonce))) {
+      return { ok: false, reason: '请求重放（nonce 已使用）', statusCode: 401 };
+    }
+
+    // ④ scope 权限
+    if (platform && scene) {
+      const scopeMap: Map<string, ScopeGrant[]> = parseScopeMap(process.env.INTERNAL_SCOPE_MAP);
+      const scopeCheck = checkScope(kid, platform, scene, scopeMap);
+      if (!scopeCheck.allowed) {
+        return { ok: false, reason: scopeCheck.reason, statusCode: 403 };
+      }
+    }
+
+    return { ok: true, reason: '', statusCode: 200 };
   }
 
   verifyUserTicket(authHeaderOrTicket: string | null | undefined): VerifyUserTicketResult {

@@ -22,11 +22,19 @@ export class McpController {
   @Post()
   @HttpCode(HttpStatus.OK)
   async handle(@Req() req: Request, @Body() body: any): Promise<any> {
-    // 1) 服务签名：必须用 rawBody 字节，签名 payload=METHOD\nPATH\nTS\nNONCE\nsha256(body)
+    // 1) 服务签名 + nonce 防重放：必须用 rawBody 字节，签名 payload=METHOD\nPATH\nTS\nNONCE\nsha256(body)
+    //    原来只验签不防重放：抓到一次请求就能在时间窗口内无限重放。
+    //    verifyInternalRequest 在验签之后登记 nonce，重复即拒。
     const raw = (req as any).rawBody as Buffer | undefined;
     const bodyBuf = raw ?? Buffer.from(JSON.stringify(body ?? {}), 'utf8');
     const path = '/api/v1/mcp';
-    const sig = this.security.verifyRequest(req.headers as Record<string, string | string[] | undefined>, 'POST', path, bodyBuf);
+    const sig = this.security.verifyInternalRequest({
+      headers: req.headers as Record<string, string | string[] | undefined>,
+      method: 'POST',
+      path,
+      body: bodyBuf,
+      req: req as any,
+    });
     if (!sig.ok) throw new HttpException(sig.reason, sig.statusCode || HttpStatus.UNAUTHORIZED);
 
     // 2) 用户票据：Authorization: Bearer v1.<uuid>.<exp>.<sig>

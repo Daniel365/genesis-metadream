@@ -361,6 +361,17 @@ CREATE TABLE IF NOT EXISTS resource_downloads (
 );
 CREATE INDEX IF NOT EXISTS idx_resource_downloads_ws ON resource_downloads(workspace_id, created_at);
 
+-- 采集花费：付费通道按次计费，必须能按天核对，否则出了事只能看供应商账单
+CREATE TABLE IF NOT EXISTS collect_spend (
+  id TEXT PRIMARY KEY,
+  day TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  scene TEXT NOT NULL,
+  cost REAL DEFAULT 0,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_collect_spend_day ON collect_spend(day, channel);
+
 CREATE TABLE IF NOT EXISTS video_intel_keywords (
   id TEXT PRIMARY KEY,
   workspace_id TEXT,

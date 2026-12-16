@@ -229,15 +229,56 @@
           </div>
         </Panel>
 
-        <Panel title="采集通道" description="抖音榜单与作品采集，按 Apify → 上游 → 种子自动降级。">
-          <div class="grid gap-2 sm:grid-cols-3">
-            <Stat label="当前通道" :value="st.collect?.name ?? '—'" />
-            <Stat label="可用性" :value="st.collect?.available ? '正常' : '不可用'" />
-            <Stat label="降级" :value="st.collect?.fallback ? '已降级' : '否'" />
+        <Panel
+          title="采集通道"
+          description="统一采集层：按「场景 × 平台」自动选通道，免费直连优先，付费通道受日预算约束。"
+        >
+          <!-- 今日花费：付费通道按次计费，必须能核对，否则出了事只能看供应商账单 -->
+          <div class="mb-3 grid gap-2 sm:grid-cols-3">
+            <Stat label="今日已花" :value="`¥${(cfg.collect.value?.spend.spent ?? 0).toFixed(2)}`" />
+            <Stat
+              label="日预算"
+              :value="cfg.collect.value?.spend.budget ? `¥${cfg.collect.value.spend.budget}` : '不限'"
+            />
+            <Stat
+              label="剩余"
+              :value="cfg.collect.value?.spend.remaining == null ? '不限' : `¥${cfg.collect.value.spend.remaining.toFixed(2)}`"
+            />
           </div>
-          <p v-if="st.collect?.reason" class="mt-2 rounded-lg bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-700">
-            {{ st.collect.reason }}
-          </p>
+
+          <!-- 通道能力面：一眼看出每条通道配没配、能干什么、多少钱一次 -->
+          <div class="grid gap-2" data-collect-channels>
+            <div
+              v-for="c in cfg.collect.value?.channels ?? []"
+              :key="c.name"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-border px-3.5 py-2.5"
+            >
+              <div class="grid gap-0.5">
+                <strong class="text-[12.5px]">{{ channelLabel(c.name) }}</strong>
+                <small class="text-[11px] text-muted">
+                  {{ [...new Set(c.supports.map((s) => platformLabel(s.platform)))].filter(Boolean).join(' / ') || '—' }}
+                  · {{ [...new Set(c.supports.flatMap((s) => s.scenes))].map(sceneLabel).join('、') }}
+                </small>
+                <small v-if="!c.available && c.reason" class="text-[11px] text-amber-700">{{ c.reason }}</small>
+              </div>
+              <div class="flex items-center gap-2">
+                <span class="text-[11px] text-muted">{{ c.cost_per_call ? `¥${c.cost_per_call}/次` : '免费' }}</span>
+                <Badge :tone="c.available ? 'success' : 'muted'">{{ c.available ? '可用' : '未接入' }}</Badge>
+              </div>
+            </div>
+          </div>
+
+          <!-- 场景优先级：解释「为什么这条被跳过了」 -->
+          <div v-if="cfg.collect.value?.matrix?.length" class="mt-3 grid gap-1.5" data-collect-matrix>
+            <div
+              v-for="m in cfg.collect.value.matrix"
+              :key="m.scene"
+              class="flex flex-wrap items-baseline gap-2 text-[11.5px]"
+            >
+              <span class="w-20 shrink-0 text-muted">{{ sceneLabel(m.scene) }}</span>
+              <span class="text-foreground">{{ m.order.map(channelLabel).join(' → ') || '无可用通道' }}</span>
+            </div>
+          </div>
         </Panel>
 
         <Panel title="自动采集" description="当前调度状态。">
@@ -267,6 +308,28 @@ const tabs = [
 
 const shown = reactive<Record<string, boolean>>({});
 const running = ref(false);
+
+/** 采集通道与场景的中文名：设置页要让人看懂「谁能干什么」 */
+const CHANNEL_LABEL: Record<string, string> = {
+  direct_douyin: '直连抖音',
+  tikhub: 'TikHub',
+  redfox: 'RedFox',
+  apify_douyin: 'Apify',
+  upstream_proxy: '上游代理',
+  seed_fixture: '种子快照',
+};
+const SCENE_LABEL: Record<string, string> = {
+  hot: '热榜', search: '搜索', accounts: '账号作品', url: '链接解析',
+  comments: '评论', profile: '主页资料', download: '下载',
+};
+const PLATFORM_LABEL: Record<string, string> = {
+  douyin: '抖音', xiaohongshu: '小红书', wechat_channels: '视频号', wechat_mp: '公众号',
+  bilibili: 'B站', kuaishou: '快手', weibo: '微博', zhihu: '知乎', toutiao: '头条',
+  youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram', twitter: 'X',
+};
+const channelLabel = (n: string) => CHANNEL_LABEL[n] ?? n;
+const sceneLabel = (n: string) => SCENE_LABEL[n] ?? n;
+const platformLabel = (n: string) => PLATFORM_LABEL[n] ?? n;
 
 const sc = computed<ScheduleStatus | null>(() => cfg.status.value?.schedule ?? null);
 const st = computed(() => cfg.status.value);

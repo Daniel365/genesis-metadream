@@ -6,6 +6,10 @@ import type { Request, Response } from 'express';
 import { request } from '../common/net';
 import { StorageService } from '../storage/storage.service';
 import { ResolvedFormat, ResolvedMedia, extractUrl, platformOf, resolveMedia, resolveProfile } from './resolvers';
+import { CollectHub } from '../collect/collect-hub.service';
+import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
+import { RedFoxAdapter } from '../collect/redfox.adapter';
+import { CollectChannel, Platform, Scene } from '../collect/channel.contract';
 
 const now = () => new Date().toISOString();
 const uid = () => createHash('md5').update(`${Date.now()}-${Math.random()}`).digest('hex');
@@ -53,7 +57,12 @@ export class ResourcesService {
   private cache = new Map<string, { at: number; data: ResolvedMedia }>();
   private inflight = new Set<string>();
 
-  constructor(private readonly db: StorageService) {
+  constructor(
+    private readonly db: StorageService,
+    private readonly hub: CollectHub,
+    private readonly direct: DirectDouyinAdapter,
+    private readonly redfox: RedFoxAdapter,
+  ) {
     const base = process.env.DATABASE_PATH
       ? path.dirname(path.resolve(process.env.DATABASE_PATH))
       : path.resolve(__dirname, '../../data');
@@ -66,12 +75,51 @@ export class ResourcesService {
     return Object.entries(FORMAT_LABEL).map(([key, label]) => ({ key, label }));
   }
 
+  /** 可用通道：直连 + 供应商，CollectHub 按场景排优先级 */
+  private channels(): CollectChannel[] {
+    return [this.direct, this.redfox];
+  }
+
+  /**
+   * 走统一采集层执行。
+   *
+   * direct 是内置兜底：adapter 里没实现该场景（比如直连不支持小红书），
+   * 但 resolveMedia 本身能处理多平台，所以用它补最后一档。
+   * 这样 CollectHub 的能力面声明不必为了「resolvers 其实能兜底」而撒谎。
+   */
+  private async collect<T>(
+    url: string,
+    scene: Scene,
+    fallback: () => Promise<T>,
+  ): Promise<T> {
+    const platform = (platformOf(url) === 'x' ? 'twitter' : platformOf(url)) as Platform;
+    const candidates: CollectChannel[] = [
+      ...this.channels(),
+      {
+        name: 'resolvers_fallback',
+        supports: [{ platform, scenes: [scene] }],
+        costPerCall: 0,
+        health: () => ({ available: true }),
+        run: { [scene]: async () => [await fallback()] } as any,
+      },
+    ];
+    const r = await this.hub.exec(candidates, platform, scene, async (ch) => {
+      if (ch.name === 'resolvers_fallback') return fallback();
+      if (scene === 'download') return (ch.run.download as any)(url);
+      if (scene === 'profile') return (ch.run.profile as any)(platform, url);
+      const list = await (ch.run.url as any)(url);
+      return Array.isArray(list) ? list[0] : list;
+    });
+    return r.items as T;
+  }
+
   async resolve(input: string, ws?: string) {
     const url = extractUrl(String(input ?? ''));
     if (!url) throw new BadRequestException('请粘贴作品链接');
     const hit = this.cache.get(url);
     if (hit && Date.now() - hit.at < 10 * 60 * 1000) return { ...hit.data, cached: true };
-    const data = await resolveMedia(url);
+    // 走统一采集层：直连优先（免费+无水印），抖音改版时自动降级到供应商
+    const data = await this.collect(url, 'download', () => resolveMedia(url));
     this.cache.set(url, { at: Date.now(), data });
     // 解析记录落库：用户解析过的东西不该在刷新后消失
     try {
@@ -98,7 +146,8 @@ export class ResourcesService {
   async resolveProfile(input: string, ws?: string, monitor = true) {
     const url = extractUrl(String(input ?? ''));
     if (!url) throw new BadRequestException('请粘贴主页链接');
-    const info = await resolveProfile(url);
+    // 主页同样走统一层：直连能拿抖音资料，其他平台交给供应商
+    const info = await this.collect(url, 'profile', () => resolveProfile(url));
     let account: any = null;
     if (monitor && ws && info.sec_uid) {
       account = this.upsertMonitorAccount(ws, info);

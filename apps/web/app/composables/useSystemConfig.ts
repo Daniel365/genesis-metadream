@@ -55,6 +55,23 @@ export interface SystemStatus {
   schedule: ScheduleStatus;
 }
 
+/** 采集层全貌（GET /system/collect） */
+export interface CollectChannelInfo {
+  name: string;
+  cost_per_call: number;
+  supports: Array<{ platform: string; scenes: string[] }>;
+  available: boolean;
+  reason?: string;
+  fatal?: boolean;
+  last_ok_at?: string;
+}
+export interface CollectStatus {
+  channels: CollectChannelInfo[];
+  matrix: Array<{ scene: string; order: string[] }>;
+  spend: { day: string; spent: number; budget: number; remaining: number | null };
+  breakdown: Array<{ channel: string; scene: string; cost: number; calls: number }>;
+}
+
 export function useSystemConfig() {
   const api = useApi();
 
@@ -67,6 +84,7 @@ export function useSystemConfig() {
 
   const status = ref<SystemStatus | null>(null);
   const statusLoading = ref(false);
+  const collect = ref<CollectStatus | null>(null);
 
   const load = async () => {
     loading.value = true;
@@ -87,8 +105,11 @@ export function useSystemConfig() {
     try {
       const q = workspace ? `?workspace=${encodeURIComponent(workspace)}` : '';
       status.value = await api.get<SystemStatus>(`/system/status${q}`);
+      // 采集层全貌单独一个端点：通道能力面、今日花费、场景优先级
+      collect.value = await api.get<CollectStatus>('/system/collect');
     } catch {
       status.value = null;
+      collect.value = null;
     } finally {
       statusLoading.value = false;
     }
@@ -145,7 +166,7 @@ export function useSystemConfig() {
 
   return {
     groups, loading, showSkeleton, draft, dirty, saving,
-    status, statusLoading,
+    status, statusLoading, collect,
     load, loadStatus, save, saveRaw, reset, reveal, runSchedule,
   };
 }

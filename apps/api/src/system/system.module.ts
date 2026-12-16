@@ -5,6 +5,7 @@ import { ScheduleService } from './schedule.service';
 import { VideoIntelModule } from '../video-intel/video-intel.module';
 import { BenchmarkModule } from '../benchmark/benchmark.module';
 import { AiModule } from '../common/ai.module';
+import { CollectModule } from '../collect/collect.module';
 
 /**
  * @Global：ConfigService 被 AiService / UpstreamProxyService / ApifyDouyinAdapter
@@ -16,7 +17,13 @@ import { AiModule } from '../common/ai.module';
 @Module({
   // forwardRef：VideoIntel/Benchmark 通过全局模块拿到 ConfigService，
   // 而 ScheduleService 又要反过来调它们，形成环
-  imports: [forwardRef(() => VideoIntelModule), forwardRef(() => BenchmarkModule), AiModule],
+  imports: [
+    // CollectModule 不依赖 SystemModule，直接 import 即可，无需 forwardRef
+    CollectModule,
+    forwardRef(() => VideoIntelModule),
+    forwardRef(() => BenchmarkModule),
+    AiModule,
+  ],
   controllers: [SystemController],
   providers: [ConfigService, ScheduleService],
   exports: [ConfigService, ScheduleService],

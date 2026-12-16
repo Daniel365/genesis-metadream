@@ -17,6 +17,7 @@ apps/api/data/*.sqlite3
 apps/api/data/*.sqlite3-*
 apps/api/data/covers/
 apps/api/data/production/
+apps/api/data/resources/
 *.db
 *.db-shm
 *.db-wal

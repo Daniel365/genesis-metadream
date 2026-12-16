@@ -26,7 +26,7 @@ export interface ConfigItem {
 
 export const CONFIG_GROUPS: Array<{ key: ConfigGroup; label: string; desc: string }> = [
   { key: 'model', label: '文本模型', desc: '写稿、拆解、建档与复盘分析使用的模型网关。' },
-  { key: 'collect', label: '采集服务', desc: '抖音榜单与作品采集的通道，按优先级自动降级。' },
+  { key: 'collect', label: '采集服务', desc: '统一采集层的通道与预算。按「场景 × 平台」自动选通道，付费通道受日预算约束。' },
   { key: 'schedule', label: '自动采集', desc: '赛道地图数据的定时抓取周期与开关。' },
   { key: 'system', label: '系统', desc: '数据库、插件目录等启动期配置，改动需重启。' },
 ];
@@ -50,6 +50,23 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     fallback: 'https://ai.shunchi.vip/api/v1',
   },
   { key: 'VIDEO_INTEL_UPSTREAM_TOKEN', group: 'collect', label: '上游 Token', desc: '上游登录态 mw_token', secret: true },
+  { key: 'TIKHUB_API_KEY', group: 'collect', label: 'TikHub 令牌', desc: '发现层：热榜/搜索/账号作品，一个 key 覆盖多平台，自己带签名', secret: true },
+  {
+    key: 'TIKHUB_BASE_URL', group: 'collect', label: 'TikHub 地址', desc: 'TikHub API 根地址',
+    fallback: 'https://api.tikhub.io/api/v1',
+  },
+  {
+    key: 'REDFOX_API_KEY', group: 'collect', label: 'RedFox 令牌', desc: '广度层：公众号/视频号/B站/知乎/小红书主页，按次计费 ¥0.02–0.6',
+    secret: true,
+  },
+  {
+    key: 'REDFOX_BASE_URL', group: 'collect', label: 'RedFox 地址', desc: 'RedFox API 根地址',
+    fallback: 'https://redfox.hk',
+  },
+  {
+    key: 'COLLECT_DAILY_BUDGET', group: 'collect', label: '日预算（元）', desc: '付费通道每天最多花多少；0 = 不限。超预算后只走免费通道',
+    fallback: '20', type: 'number',
+  },
   { key: 'APIFY_API_TOKEN', group: 'collect', label: 'Apify 令牌', desc: 'Apify 真实采集通道，按条计费', secret: true },
   {
     key: 'APIFY_ACTOR_ID', group: 'collect', label: '采集 Actor', desc: '抖音作品采集 Actor',

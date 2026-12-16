@@ -4,6 +4,11 @@ import { ScheduleService } from './schedule.service';
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import { AiService } from '../common/ai.service';
 import { StorageService } from '../storage/storage.service';
+import { CollectHub } from '../collect/collect-hub.service';
+import { CollectLedgerService } from '../collect/collect-ledger.service';
+import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
+import { RedFoxAdapter } from '../collect/redfox.adapter';
+import { TikHubAdapter } from '../video-intel/tikhub.adapter';
 
 /**
  * 系统管理 · 系统配置。
@@ -20,7 +25,39 @@ export class SystemController {
     private readonly vi: VideoIntelService,
     private readonly ai: AiService,
     private readonly db: StorageService,
+    private readonly hub: CollectHub,
+    private readonly ledger: CollectLedgerService,
+    private readonly direct: DirectDouyinAdapter,
+    private readonly redfox: RedFoxAdapter,
+    private readonly tikhub: TikHubAdapter,
   ) {}
+
+  /**
+   * 采集层全貌：每条通道能干什么、今天花了多少钱、各场景按什么顺序选通道。
+   *
+   * 之前这些信息只存在于代码里的一个 channels() 数组，用户看不到
+   * 「为什么这条通道被跳过了」「今天到底花了多少」，只能靠日志猜。
+   */
+  @Get('collect')
+  collect() {
+    // TikHub 还是旧式 adapter（fetchHotBoard 等），没有 supports/run；
+    // 这里补一个只读视图，让设置页能展示它的状态而不必改造它。
+    const tikhubView = {
+      name: 'tikhub',
+      supports: [
+        { platform: 'douyin', scenes: ['hot', 'search', 'accounts', 'url', 'comments', 'profile'] },
+      ],
+      costPerCall: 0.02,
+      ...this.tikhub.health(),
+    };
+    const channels = [this.direct, this.redfox, tikhubView];
+    return {
+      channels: this.hub.describe(channels),
+      matrix: this.hub.matrix(channels),
+      spend: this.ledger.status(),
+      breakdown: this.ledger.breakdown(),
+    };
+  }
 
   /** 全量生效配置（分好组），系统配置页与「服务连接」tab 共用 */
   @Get('config')

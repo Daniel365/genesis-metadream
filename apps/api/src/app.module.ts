@@ -15,6 +15,7 @@ import { CoverModule } from './cover/cover.module';
 import { ReviewModule } from './review/review.module';
 import { TasksModule } from './tasks/tasks.module';
 import { SettingsModule } from './settings/settings.module';
+import { CollectModule } from './collect/collect.module';
 import { VideoIntelModule } from './video-intel/video-intel.module';
 import { BenchmarkModule } from './benchmark/benchmark.module';
 import { SystemModule } from './system/system.module';
@@ -47,6 +48,7 @@ import { McpModule } from './mcp/mcp.module';
     // SystemModule 必须排在 VideoIntel/Benchmark 之前：
     // 它提供全局的 ConfigService，后两者构造时要用
     SystemModule,
+    CollectModule,
     VideoIntelModule,
     BenchmarkModule,
     PluginModule,

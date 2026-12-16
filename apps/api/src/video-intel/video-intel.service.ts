@@ -6,6 +6,10 @@ import { AiService } from '../common/ai.service';
 import { UpstreamProxyService } from './upstream-proxy.service';
 import { ApifyDouyinAdapter } from './apify-douyin.adapter';
 import { TikHubAdapter } from './tikhub.adapter';
+import { CollectHub } from '../collect/collect-hub.service';
+import { Scene } from '../collect/channel.contract';
+import { fromLegacy } from '../collect/bridge';
+import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
 import {
   ChannelSpec,
   SeedFixtureAdapter,
@@ -32,6 +36,8 @@ export class VideoIntelService implements OnModuleInit {
     private readonly proxy: UpstreamProxyService,
     private readonly apify: ApifyDouyinAdapter,
     private readonly tikhub: TikHubAdapter,
+    private readonly hub: CollectHub,
+    private readonly direct: DirectDouyinAdapter,
   ) {
     this.apifyReady = this.apify.configured;
     this.upstreamReady = this.proxy.configured;
@@ -410,7 +416,7 @@ export class VideoIntelService implements OnModuleInit {
    * 统一采集入口：所有 fetch* 都从这里走。
    * run 只负责「怎么调某个通道」，通道选择、形状归一、故障降级都在这里做一次。
    */
-  private startFetch(ws: string, source: string, label: string, run: (ch: ChannelSpec) => Promise<VideoItem[]>) {
+  private startFetch(ws: string, source: string, label: string, scene: Scene, max: number, run: (ch: ChannelSpec) => Promise<VideoItem[]>) {
     const job = this.jobs.enqueue({
       workspaceId: ws,
       type: 'collection' as any,
@@ -418,35 +424,37 @@ export class VideoIntelService implements OnModuleInit {
       credits: 0,
       payload: { video_intel_source: source },
       run: async () => {
-        const all = this.channels();
-        const start = Math.max(0, all.indexOf(this.pickChannel()));
-        // 从当前最优通道往后逐个试：鉴权/额度类故障会即时刷新 health()，
-        // 所以这里不需要预先判断，失败一次就换下一条，全挂才如实返回降级。
-        const errors: string[] = [];
-        for (const ch of all.slice(start)) {
-          // 明确已知不可用（额度耗尽/未配置）的通道跳过，除非它已经是最后一条。
-          if (!ch.health.available && ch !== all[all.length - 1]) {
-            errors.push(`${ch.name}: ${ch.health.reason}`);
-            continue;
-          }
-          try {
-            const items = await run(ch);
-            const arr = Array.isArray(items) ? items : [];
-            const saved = this.saveItems(ws, arr, source);
-            return errors.length
-              ? { ...saved, channel: ch.name, fallback_from: errors }
-              : { ...saved, channel: ch.name };
-          } catch (e) {
-            const msg = (e as Error).message;
-            errors.push(`${ch.name}: ${msg}`);
-            // 非通道级错误（解析类 bug）不该被下一条通道掩盖，直接抛。
-            if (ch.health.available) throw e;
-            this.logger.warn(`通道 ${ch.name} 故障，尝试降级：${msg}`);
-          }
+        // 旧通道包成新契约，交给 CollectHub 统一排序/降级/预算。
+        // 旧代码行为不变：能力面默认抖音四场景，成本按 0（apify 另标）。
+        const legacy = this.channels();
+        const bridged = legacy.map((ch) =>
+          fromLegacy(ch, { costPerCall: ch.name.startsWith('apify') ? 0.04 : 0 }),
+        );
+        // 直连是新契约，直接并入：它支持热榜（免签名）和解析/主页/下载，
+        // 不并进来的话热榜永远轮不到它，只能走 apify 烧额度。
+        bridged.push(this.direct as any);
+        try {
+          // 直连走自己的 run；旧通道按 name 回查，避免把 max 当平台参数传进去
+          const r = await this.hub.exec(bridged, 'douyin', scene, async (c) => {
+            if (c.name === this.direct.name) {
+              const fn = (this.direct.run as any)[scene];
+              if (typeof fn !== 'function') throw new Error(`直连不支持 ${scene}`);
+              return fn.call(this.direct.run, 'douyin', max);
+            }
+            return run(legacy.find((l) => l.name === c.name) ?? legacy[0]);
+          });
+          const arr = Array.isArray(r.items) ? r.items : [];
+          const saved = this.saveItems(ws, arr, source);
+          const extra: Record<string, any> = { channel: r.channel };
+          if (r.fallback_from?.length) extra.fallback_from = r.fallback_from;
+          if (r.skipped_paid?.length) extra.skipped_paid = r.skipped_paid;
+          return { ...saved, ...extra };
+        } catch (e) {
+          // 全部通道都不可用：如实返回降级，不伪造条目——库存数据仍然可用。
+          const reason = (e as Error).message;
+          this.logger.warn(`采集降级：${reason}`);
+          return { added: 0, total: 0, degraded: true, channel: this.pickChannel().name, reason };
         }
-        const reason = all.find((c) => c.name === all[start].name)?.health.reason || errors.join('；');
-        this.logger.warn(`全部通道不可用：${reason}`);
-        return { added: 0, total: 0, degraded: true, channel: all[start].name, reason, errors };
       },
     });
     return { job_id: job.id };
@@ -454,25 +462,25 @@ export class VideoIntelService implements OnModuleInit {
 
   fetchHotBoard(ws: string, body: any) {
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'hot_board', `视频情报 · 今日热门（${max}）`, (ch) => ch.run.hot(max));
+    return this.startFetch(ws, 'hot_board', `视频情报 · 今日热门（${max}）`, 'hot', max, (ch) => ch.run.hot(max));
   }
 
   fetchKeywords(ws: string, body: any) {
     const kws: string[] = Array.isArray(body?.keywords) ? body.keywords : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'keyword', `视频情报 · 关键词（${kws.join('/')}）`, (ch) => ch.run.keywords(kws, max));
+    return this.startFetch(ws, 'keyword', `视频情报 · 关键词（${kws.join('/')}）`, 'search', max, (ch) => ch.run.keywords(kws, max));
   }
 
   fetchAccounts(ws: string, body: any) {
     const ids: string[] = Array.isArray(body?.account_ids) ? body.account_ids.map(String) : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'account', `视频情报 · 跟踪账号（${ids.length}）`, (ch) => ch.run.accounts(ids, max));
+    return this.startFetch(ws, 'account', `视频情报 · 跟踪账号（${ids.length}）`, 'accounts', max, (ch) => ch.run.accounts(ids, max));
   }
 
   fetchUrl(ws: string, body: any) {
     const url = String(body?.url ?? '').trim();
     if (!url) throw new Error('url 不能为空');
-    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`, (ch) => ch.run.url(url));
+    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`, 'url', 1, (ch) => ch.run.url(url));
   }
 
   jobDetail(ws: string, jid: string) {
