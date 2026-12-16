@@ -67,10 +67,16 @@ export class AuthService {
   }
 
   status(sid?: string) {
+    // 不能只看 sessions 里有没有这个 sid：账号被删/被清库后，sid 仍然能命中内存 map，
+    // 于是这里说「已登录」、me() 却 401「用户不存在」，前端就卡在登录态与空数据之间。
+    // 会话必须和 users 行对得上才算数，对不上就地丢弃。
+    const userId = sid ? this.sessions.get(sid) : undefined;
+    const alive = userId ? Boolean(this.db.get('SELECT id FROM users WHERE id = ?', userId)) : false;
+    if (sid && userId && !alive) this.sessions.delete(sid);
     return {
-      authenticated: Boolean(sid && this.sessions.has(sid)),
+      authenticated: alive,
       providers: { wechat: true, email: true },
-      demo: !sid,
+      demo: !alive,
     };
   }
 

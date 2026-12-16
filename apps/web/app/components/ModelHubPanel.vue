@@ -1,12 +1,10 @@
 <script setup lang="ts">
 /**
- * 模型中心矩阵：行是创作环节（路由键），列是该环节需要的模型类别。
+ * 模型清单：有哪些模型（内置 / 自带 Key / 本机桥接），加、删、探测、启停。
  *
- * 三件必须做对的事：
- * 1. **继承要看得出来**。某环节没单独配时用的是全局模型，格子必须显示成浅色 + 「继承」，
- *    不能画得跟用户配过一样——否则用户以为配了其实没配。
- * 2. **降级要说清楚**。模型被停用/被跳过时 `degraded=true`，要写明实际用了谁。
- * 3. **润色禁桥接**。polish 要求亚秒响应，本地 CLI 冷启动 ~8s，后端硬拦，前端置灰。
+ * **环节路由不在这里**。哪个环节用哪个模型属于全局路由配置，
+ * 已移到「系统配置 → 模型路由」（组件见 ModelRouteMatrix.vue）。
+ * 分工：这里管「有什么」，那边管「谁用谁」。
  */
 import { RefreshCw, Plus, Trash2, Plug, ChevronDown } from 'lucide-vue-next';
 import { useModels, MODE_LABEL, KIND_LABEL, surfaceLabelOf, type ModelMode, type ModelKind } from '~/composables/useModels';
@@ -15,8 +13,8 @@ import { cn } from '~/lib/utils';
 const props = defineProps<{ workspaceId: string }>();
 
 const {
-  models, grouped, loading, saving, error,
-  load, modelsOfKind, setRoute, batchApply, create, update, remove, discover, probe,
+  models, loading, saving, error,
+  load, modelsOfKind, batchApply, create, update, remove, discover, probe,
 } = useModels();
 
 const formOpen = ref(false);
@@ -46,11 +44,6 @@ const KINDS: ModelKind[] = ['text', 'image', 'video'];
  * - 已停用的当前值仍要列出（见 modelsOfKind 注释）
  * - polish 不允许 bridge，直接不列，避免用户选了才被后端 400 打回来
  */
-const optionsFor = (cell: any) =>
-  modelsOfKind(cell.kind, cell.model_key).filter(
-    (m) => !(cell.bridgeBlocked && m.mode === 'bridge'),
-  );
-
 const resetForm = () => {
   Object.assign(form, {
     key: '', label: '', mode: 'builtin', kind: 'text', provider: 'openai',
@@ -184,8 +177,6 @@ const toggleFallback = async (m: any) => {
   }
 };
 
-const bridgeModels = computed(() => models.value.filter((m) => m.mode === 'bridge' && m.enabled));
-
 const fillAll = async (key: string) => {
   try {
     const res = await batchApply(props.workspaceId, key);
@@ -196,90 +187,12 @@ const fillAll = async (key: string) => {
   }
 };
 
-/**
- * 模板里的 @change 不能直接抛，异常会变成未捕获。
- * 保存失败时 `<select>` 已经切到新值了，必须回刷一次把显示拉回库里的真实状态，
- * 否则界面和数据库不一致，用户以为改成功了。
- */
-const onRouteChange = async (cell: any, e: Event) => {
-  try {
-    await setRoute(props.workspaceId, cell.surface, cell.kind, (e.target as HTMLSelectElement).value);
-  } catch {
-    await load(props.workspaceId); // error.value 已由 composable 填充，模板底部会显示
-  }
-};
-
 onMounted(() => load(props.workspaceId));
 watch(() => props.workspaceId, (id) => load(id));
 </script>
 
 <template>
   <div class="grid gap-4">
-    <!-- 矩阵 -->
-    <Panel title="环节 × 模型" description="每个创作环节用哪个模型。没单独配的会继承全局，显示为浅色「继承」。">
-      <template #actions>
-        <Button
-          v-if="bridgeModels.length"
-          size="sm"
-          variant="outline"
-          :disabled="saving === 'batch'"
-          @click="fillAll(bridgeModels[0]?.key ?? '')"
-        >
-          一键全用桥接
-        </Button>
-      </template>
-      <div v-if="loading" class="py-6 text-center text-[12px] text-muted-foreground">加载中…</div>
-      <div v-else class="grid gap-1">
-        <div
-          v-for="row in grouped"
-          :key="row.surface"
-          class="grid gap-2 rounded-[10px] px-3 py-2.5 sm:grid-cols-[130px_1fr]"
-          :class="row.surface === 'global' ? 'border border-border bg-muted/30' : 'border border-transparent'"
-        >
-          <div class="flex items-center gap-1.5">
-            <strong class="text-[13px]">{{ row.label || surfaceLabelOf(row.surface) }}</strong>
-            <span v-if="row.surface === 'global'" class="text-[10.5px] text-muted-foreground">继承根</span>
-          </div>
-          <div class="grid gap-1.5">
-            <div v-for="cell in row.cells" :key="`${cell.surface}:${cell.kind}`" class="flex flex-wrap items-center gap-1.5">
-              <span class="w-[42px] shrink-0 text-[11px] text-muted-foreground">{{ KIND_LABEL[cell.kind] }}</span>
-              <select
-                :value="cell.inherited ? '' : cell.model_key"
-                :disabled="saving === `${cell.surface}:${cell.kind}`"
-                :class="cn(
-                  'min-w-0 flex-1 rounded-[8px] border px-2 py-1 text-[12px]',
-                  cell.inherited ? 'border-dashed border-border bg-transparent text-muted-foreground' : 'border-border bg-background',
-                )"
-                @change="onRouteChange(cell, $event)"
-              >
-                <option value="">
-                  {{ cell.resolvedKey && cell.resolvedKey !== cell.surface
-                    ? `继承自 ${surfaceLabelOf(cell.resolvedKey)}${cell.model_key ? `（${cell.model_key}）` : ''}`
-                    : '（未配置，走兜底）' }}
-                </option>
-                <option v-for="m in optionsFor(cell)" :key="m.key" :value="m.key">
-                  {{ m.label }} · {{ MODE_LABEL[m.mode] }}{{ m.enabled ? '' : '（已停用）' }}
-                </option>
-              </select>
-              <span v-if="cell.inherited" class="rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] text-muted-foreground">继承</span>
-              <span
-                v-if="cell.bridgeBlocked"
-                class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] text-amber-600"
-                title="本环节要求亚秒响应，本地 CLI 冷启动约 8 秒，故不开放本机桥接"
-              >禁桥接</span>
-              <span v-if="cell.degraded" class="rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] text-amber-600" :title="cell.degradedReason">
-                已降级
-              </span>
-            </div>
-            <p v-if="row.cells.some((c) => c.degraded && c.degradedReason)" class="text-[11px] leading-relaxed text-amber-600">
-              {{ row.cells.find((c) => c.degradedReason)?.degradedReason }}
-            </p>
-          </div>
-        </div>
-      </div>
-      <p v-if="error" class="mt-2 text-[11.5px] text-red-500">{{ error }}</p>
-    </Panel>
-
     <!-- 模型清单 -->
     <Panel title="模型清单" description="内置、自带 Key、本机桥接三种来源，同一张表管理。">
       <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -295,10 +208,14 @@ watch(() => props.workspaceId, (id) => load(id));
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="truncate text-[13px] font-medium">{{ m.label }}</span>
-              <span class="rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] text-muted-foreground">{{ MODE_LABEL[m.mode] }}</span>
-              <span class="rounded-full bg-muted px-1.5 py-0.5 text-[10.5px] text-muted-foreground">{{ KIND_LABEL[m.kind] }}</span>
+              <span class="rounded-full border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground">{{ MODE_LABEL[m.mode] }}</span>
+              <span class="rounded-full border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground">{{ KIND_LABEL[m.kind] }}</span>
               <span v-if="!m.enabled" class="rounded-full bg-red-500/10 px-1.5 py-0.5 text-[10.5px] text-red-600">已停用</span>
-              <span v-if="m.builtin" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10.5px] text-primary">内置</span>
+              <!--
+                m.builtin 是「来自内置种子清单，不可删除」，和 mode==='builtin'（谁付费）不是一回事。
+                对内置模型两者都为真，所以这里不能也写「内置」——会和左边的 mode 徽标重复。
+              -->
+              <span v-if="m.builtin" class="rounded-full bg-primary/10 px-1.5 py-0.5 text-[10.5px] text-primary">预置</span>
             </div>
             <div class="mt-0.5 truncate text-[11px] text-muted-foreground">
               {{ m.provider }}<template v-if="m.model_id"> · {{ m.model_id }}</template>
@@ -327,14 +244,16 @@ watch(() => props.workspaceId, (id) => load(id));
       <p v-if="candidateHint" class="mt-2 rounded-[8px] bg-muted/50 px-2.5 py-1.5 text-[11.5px] text-muted-foreground">{{ candidateHint }}</p>
     </Panel>
 
-    <!-- 新增表单 -->
-    <Panel
-      v-if="formOpen"
+    <!-- 新增 / 编辑：一律走右侧抽屉（见 docs/UI_FORM_CONVENTION.md） -->
+    <Sheet
+      v-model="formOpen"
+      wide
       :title="editing ? '编辑模型' : '新增模型'"
       :description="editing ? 'Key 不可改（可能被环节引用）；API Key 留空表示保持不变。' : '选来源 → 填端点 →（桥接/BYOK 可先拉目录）→ 保存。'"
     >
-      <div class="grid gap-3">
-        <div class="grid gap-3 sm:grid-cols-3">
+      <div class="grid gap-4">
+        <!-- 基本 -->
+        <div class="grid gap-4 sm:grid-cols-2">
           <Label label="来源">
             <Select v-model="form.mode">
               <option v-for="m in MODES" :key="m" :value="m">{{ MODE_LABEL[m] }}</option>
@@ -345,56 +264,60 @@ watch(() => props.workspaceId, (id) => load(id));
               <option v-for="k in KINDS" :key="k" :value="k">{{ KIND_LABEL[k] }}</option>
             </Select>
           </Label>
-          <Label label="展示名">
+          <Label label="展示名" class="sm:col-span-2">
             <Input v-model="form.label" placeholder="我的 DeepSeek" />
           </Label>
         </div>
 
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
           <Label :label="form.mode === 'bridge' ? '本机 agent' : '供应商'">
             <Input v-model="form.provider" :placeholder="form.mode === 'bridge' ? 'codex / opencode' : 'openai / deepseek'" />
           </Label>
           <Label :label="form.mode === 'builtin' ? '端点（留空用服务端 env）' : '端点 base_url / CLI 名'">
             <Input v-model="form.endpoint" :placeholder="form.mode === 'bridge' ? 'opencode' : 'https://api.example.com/v1'" />
           </Label>
+          <Label label="模型 id" class="sm:col-span-2">
+            <Input v-model="form.model_id" placeholder="厂商侧的模型标识，如 deepseek-chat" />
+          </Label>
         </div>
 
-        <Label label="模型 id">
-          <Input v-model="form.model_id" placeholder="厂商侧的模型标识，如 deepseek-chat" />
-        </Label>
+        <!-- 凭据与降级：按来源显示 -->
+        <div
+          v-if="form.mode === 'byok' || form.mode === 'bridge'"
+          class="grid gap-4 border-t border-border pt-4"
+        >
+          <Label v-if="form.mode === 'byok'" label="API Key">
+            <Input v-model="form.api_key" type="password" placeholder="sk-…（加密存储，只回末四位）" />
+          </Label>
+          <Label v-else label="桥接失败后">
+            <Select v-model="form.fallback">
+              <option value="none">不降级（推荐：数据不出本机）</option>
+              <option value="builtin">回落内置通道（数据会发到云端）</option>
+            </Select>
+          </Label>
 
-        <Label v-if="form.mode === 'byok'" label="API Key">
-          <Input v-model="form.api_key" type="password" placeholder="sk-…（加密存储，只回末四位）" />
-        </Label>
-
-        <Label v-if="form.mode === 'bridge'" label="桥接失败后">
-          <Select v-model="form.fallback">
-            <option value="none">不降级（推荐：数据不出本机）</option>
-            <option value="builtin">回落内置通道（数据会发到云端）</option>
-          </Select>
-        </Label>
-
-        <div v-if="form.mode !== 'builtin'" class="flex flex-wrap items-center gap-2">
-          <Button size="sm" variant="outline" :disabled="discovering" @click="runDiscover">
-            <ChevronDown class="mr-1 size-3.5" />{{ discovering ? '拉取中…' : '拉取可用模型' }}
-          </Button>
-          <select
-            v-if="candidates.length"
-            class="min-w-0 flex-1 rounded-[8px] border border-border bg-background px-2 py-1 text-[12px]"
-            @change="form.model_id = ($event.target as HTMLSelectElement).value"
-          >
-            <option value="">从 {{ candidates.length }} 个候选中选择</option>
-            <option v-for="c in candidates" :key="c.modelId" :value="c.modelId">
-              {{ c.label || c.modelId }}{{ c.contextWindow ? ` · ${Math.round(c.contextWindow / 1000)}k` : '' }}
-            </option>
-          </select>
-        </div>
-
-        <div class="flex justify-end gap-2">
-          <Button size="sm" variant="ghost" @click="formOpen = false; resetForm()">取消</Button>
-          <Button size="sm" variant="primary" :disabled="!form.label.trim()" @click="submit">保存</Button>
+          <div class="grid gap-2">
+            <Button size="sm" variant="outline" class="w-fit" :disabled="discovering" @click="runDiscover">
+              <ChevronDown class="mr-1 size-3.5" />{{ discovering ? '拉取中…' : '拉取可用模型' }}
+            </Button>
+            <select
+              v-if="candidates.length"
+              class="h-8 w-full min-w-0 rounded-[8px] border border-border bg-background px-2 text-[12px]"
+              @change="form.model_id = ($event.target as HTMLSelectElement).value"
+            >
+              <option value="">从 {{ candidates.length }} 个候选中选择</option>
+              <option v-for="c in candidates" :key="c.modelId" :value="c.modelId">
+                {{ c.label || c.modelId }}{{ c.contextWindow ? ` · ${Math.round(c.contextWindow / 1000)}k` : '' }}
+              </option>
+            </select>
+          </div>
         </div>
       </div>
-    </Panel>
+
+      <template #footer>
+        <Button variant="ghost" @click="formOpen = false; resetForm()">取消</Button>
+        <Button variant="primary" :disabled="!form.label.trim()" @click="submit">保存</Button>
+      </template>
+    </Sheet>
   </div>
 </template>

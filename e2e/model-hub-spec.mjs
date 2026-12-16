@@ -39,6 +39,9 @@ async function req(method, path, body) {
 
 const created = [];
 
+/** 测试前的真实场景路由，收尾时原样还原（见 teardown） */
+let routeSnapshot = [];
+
 /**
  * 迁移行归属于具体工作台，`GET /models` 不带 workspace_id 时看不到，
  * 所以要遍历工作台逐个取。没有工作台（未登录）时返回空。
@@ -56,6 +59,16 @@ async function legacyMigrated() {
 
 async function main() {
   console.log(`模型中心验收 → ${BASE}\n`);
+
+  // ── 快照真实路由配置 ──
+  // 这个脚本会改写真实场景路由。以前收尾只删模型不还原路由，且 .catch(()=>{}) 把
+  // 「409 删不掉」一起吞了，结果往生产库里留了 3 个「验收 xxx」模型，其中一个
+  // 还占着 global 路由，让所有环节都指向它。所以：先快照，结束前原样还原。
+  // 只记「数据库里真配过」的路由：空的不记，env 兜底行（__env__）也不记——
+  // 后者不是数据库记录，PUT 回去会被 400 拒绝，记了只会制造假报警。
+  routeSnapshot = ((await req('GET', '/models/scene-routes')).json?.routes ?? [])
+    .filter((r) => r.model_key && r.model_key !== '__env__' && r.resolvedFrom !== 'env')
+    .map((r) => ({ surface: r.surface, kind: r.kind, model_key: r.model_key }));
 
   // ── 0. 基础：内置模型已入库 ──
   const list0 = await req('GET', '/models');
@@ -309,14 +322,66 @@ async function main() {
   );
 
   // ── 收尾 ──
-  for (const id of created) await req('DELETE', `/models/${id}`).catch(() => {});
-
+  // 必须先解除所有路由引用，否则 DELETE 会被 409 挡住，而 .catch(()=>{}) 会把
+  // 「没删掉」这件事一起吞掉——上一轮就是这样往库里留了 3 个「验收 xxx」模型，
+  // 其中一个还占着 global 路由，导致所有环节都指向它。
+  // 脚本改过 repurpose/text、repurpose/image、global/text、writing/text、
+  // copilot/text、sources/text、polish/text 七条路由。全部清掉再按快照还原，
+  // 清理在 finally 里做（见 main 的调用处），这里只打印结果
   console.log(results.join('\n'));
   console.log(`\n${pass} 通过 / ${fail} 失败`);
-  process.exit(fail === 0 ? 0 : 1);
+  // 不直接 process.exit：那会跳过 finally 里的 teardown，脏数据就留下了
+  process.exitCode = fail === 0 ? 0 : 1;
 }
 
-main().catch((e) => {
-  console.error('验收脚本异常：', e);
-  process.exit(1);
-});
+/**
+ * 收尾：还原路由快照 → 删掉本脚本创建的模型。
+ *
+ * 三条硬要求，都是踩过坑的：
+ * 1. 先还原路由再删模型。顺序反了会被 409 挡住。
+ * 2. 删不掉不能静默吞——以前 `.catch(()=>{})` 把「409 没删掉」一起吞了，
+ *    结果每次跑完都往库里留垃圾模型，其中一个还占着 global 路由。
+ * 3. 跑在 finally 里，脚本中途崩了也要还原，别留半截状态。
+ */
+async function teardown(routeSnapshot, created) {
+  const problems = [];
+
+  // 1. 先清掉脚本写过的路由（清完才不会被 409 挡住）
+  for (const surface of ['repurpose', 'global', 'writing', 'copilot', 'sources', 'polish']) {
+    for (const kind of ['text', 'image', 'video']) {
+      await req('DELETE', `/models/scene-routes/${surface}/${kind}`).catch(() => {});
+    }
+  }
+
+  // 2. 还原快照里的真实路由。非 2xx 要报，不能当成功
+  let restored = 0;
+  for (const r of routeSnapshot) {
+    const res = await req('PUT', '/models/scene-routes', r).catch((e) => ({ status: 0, err: e }));
+    if (res.status >= 200 && res.status < 300) restored += 1;
+    else problems.push(`还原路由 ${r.surface}/${r.kind} 失败（HTTP ${res.status}）`);
+  }
+
+  // 删模型：非 2xx 一律记录，绝不静默吞
+  let removed = 0;
+  for (const id of created) {
+    const r = await req('DELETE', `/models/${id}`).catch((e) => ({ status: 0, err: e }));
+    if (r.status >= 200 && r.status < 300) removed += 1;
+    else problems.push(`删除模型 ${id} 失败（HTTP ${r.status}）`);
+  }
+
+  if (problems.length) {
+    console.error(`\n⚠️  收尾有问题（${problems.length} 项）：`);
+    for (const p of problems) console.error(`   · ${p}`);
+    console.error('   库可能处于半还原状态，请手动核对 /models 与 /models/scene-routes');
+  } else {
+    console.log(`\n收尾完成：还原 ${restored} 条路由，删除 ${removed} 个测试模型，无残留`);
+  }
+}
+
+// 用 finally 保证还原：脚本中途崩了也不能把真实路由留在测试状态
+main()
+  .catch((e) => {
+    console.error('验收脚本异常：', e);
+    process.exitCode = 1;
+  })
+  .finally(() => teardown(routeSnapshot, created));

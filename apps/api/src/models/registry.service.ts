@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
+import { ConfigService } from '../system/config.service';
 import { ROUTE_KEY_SPEC, routeChain, type ModelKind, type TextRouteKey } from '../common/catalog/route-keys';
 import type { LlmModelRow, ModelMode } from './models.entity';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapters/adapter.interface';
@@ -41,6 +42,8 @@ export class ModelRegistry {
     builtin: BuiltinAdapter,
     byok: ByokAdapter,
     bridge: BridgeAdapter,
+    /** @Optional 只是防御：ConfigService 来自 @Global 的 SystemModule，正常必然注入成功 */
+    @Optional() private readonly config?: ConfigService,
   ) {
     this.adapters = { builtin, byok, bridge };
   }
@@ -155,25 +158,38 @@ export class ModelRegistry {
   }
 
   /**
+   * 配置读取：ConfigService（DB > env > 默认）优先，ConfigService 不可用时回落 process.env。
+   *
+   * 改造前这里直接读 process.env，而 AiService / 系统配置页走 ConfigService，
+   * 结果就是「页面显示已配置，ai.live 却是 false」——两套源各算各的。
+   */
+  private cfg(key: string, fallback = ''): string {
+    const fromConfig = this.config?.get(key);
+    if (fromConfig) return fromConfig;
+    return process.env[key] || fallback;
+  }
+
+  /**
    * env 兜底行：不代表任何数据库记录，只是把 env 包装成可复用的形状。
    * key 用 `__env__` 前缀，避免和真实模型 key 撞。
    */
   private envFallbackRow(kind: ModelKind): LlmModelRow | null {
     if (kind !== 'text') return null; // env 只覆盖文本；生图走即梦固定通道
-    const base = process.env.OPENAI_BASE_URL || '';
-    const key = process.env.OPENAI_API_KEY || '';
-    const localAgent = process.env.AI_LOCAL_AGENT || '';
+    const base = this.cfg('OPENAI_BASE_URL');
+    const key = this.cfg('OPENAI_API_KEY');
+    const localAgent = this.cfg('AI_LOCAL_AGENT');
+    const model = this.cfg('OPENAI_MODEL');
     if (!localAgent && !(base && key)) return null;
     const ts = new Date(0).toISOString();
     return {
       id: '__env__',
       key: '__env__',
-      label: localAgent ? `本机 ${localAgent}` : `env ${process.env.OPENAI_MODEL || 'default'}`,
+      label: localAgent ? `本机 ${localAgent}` : `env ${model || 'default'}`,
       mode: 'builtin',
       kind: 'text',
       provider: 'env',
       endpoint: base,
-      model_id: process.env.OPENAI_MODEL || '',
+      model_id: model,
       secret_ref: '',
       capabilities: '{}',
       credit_multiplier: 1,

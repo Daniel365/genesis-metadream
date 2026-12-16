@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ConfigService } from '../../system/config.service';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapter.interface';
 import { openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
@@ -20,6 +21,8 @@ export class BuiltinAdapter implements ModelAdapter {
   readonly mode = 'builtin' as const;
   private readonly logger = new Logger(BuiltinAdapter.name);
 
+  constructor(@Optional() private readonly config?: ConfigService) {}
+
   providerInfo(m: LlmModelRow) {
     return { id: m.provider || 'builtin', name: m.label };
   }
@@ -28,14 +31,27 @@ export class BuiltinAdapter implements ModelAdapter {
     return [];
   }
 
+  /**
+   * 配置读取：ConfigService（DB > env > 默认）优先，保留 process.env 兜底——
+   * ConfigService 拿不到（单测里手动 new、模块未加载）时行为不变，不会崩。
+   *
+   * 改造前这里直接读 process.env，和 AiService 的 `config.get() ?? process.env` 是两套源，
+   * 页面改了 OPENAI_BASE_URL 之后这条链路仍用旧值。
+   */
+  private cfg(key: string, fallback = ''): string {
+    const fromConfig = this.config?.get(key);
+    if (fromConfig) return fromConfig;
+    return process.env[key] || fallback;
+  }
+
   private env() {
     return {
-      base: process.env.OPENAI_BASE_URL || '',
-      key: process.env.OPENAI_API_KEY || '',
-      model: process.env.OPENAI_MODEL || 'doubao-seed-2-1-pro-260915',
-      localAgent: process.env.AI_LOCAL_AGENT || '',
-      codexBin: process.env.AI_CODEX_BIN || 'codex',
-      codexTimeout: Number(process.env.AI_CODEX_TIMEOUT || 90_000),
+      base: this.cfg('OPENAI_BASE_URL'),
+      key: this.cfg('OPENAI_API_KEY'),
+      model: this.cfg('OPENAI_MODEL', 'doubao-seed-2-1-pro-260915'),
+      localAgent: this.cfg('AI_LOCAL_AGENT'),
+      codexBin: this.cfg('AI_CODEX_BIN', 'codex'),
+      codexTimeout: Number(this.cfg('AI_CODEX_TIMEOUT', '90000')) || 90_000,
     };
   }
 

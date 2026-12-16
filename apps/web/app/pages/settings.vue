@@ -161,11 +161,17 @@
         </div>
       </Panel>
 
-      <ModelHubPanel v-if="workspace?.id" :workspace-id="workspace.id" />
+      <NuxtLink
+        to="/models"
+        class="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-dashed border-border px-3.5 py-2.5 text-[12px] text-muted-foreground transition-colors hover:border-ring hover:text-foreground"
+      >
+        <span>模型来源（内置 / 自带 Key / 本机桥接）与各环节分配在「模型管理」里统一维护</span>
+        <span class="font-medium">去模型管理 ↗</span>
+      </NuxtLink>
 
       <Panel
-        title="生图模型能力"
-        description="为本空间自建的生图 / 视频模型声明支持哪些画幅与清晰度；工作台规则里按这些能力收窄可选范围。"
+        title="工作台生图能力"
+        description="模型来源在「资源 → 模型管理」里维护；这里只声明每个模型支持哪些画幅与清晰度，工作台规则里按这些能力收窄可选范围。"
       >
         <div class="grid gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
