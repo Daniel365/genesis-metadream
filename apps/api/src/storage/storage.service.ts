@@ -484,6 +484,27 @@ CREATE TABLE IF NOT EXISTS llm_models (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_models_key ON llm_models(workspace_id, key);
 CREATE INDEX IF NOT EXISTS idx_llm_models_kind ON llm_models(kind, enabled);
 
+-- 音色中心：目前只有 macos say 一个引擎，一条记录 = 一个 say -v 可用的音色名。
+-- key 存的是**完整音色名**：带语言限定的要写全（'Eddy (中文（中国大陆）)'），
+-- 裸 'Eddy' 会落到 de_DE 只合成出 0.016s 空音频。
+CREATE TABLE IF NOT EXISTS tts_voices (
+  id              TEXT PRIMARY KEY,
+  key             TEXT NOT NULL,
+  label           TEXT NOT NULL,
+  engine          TEXT NOT NULL DEFAULT 'say',
+  locale          TEXT NOT NULL DEFAULT 'zh_CN',
+  gender          TEXT NOT NULL DEFAULT '',
+  description     TEXT NOT NULL DEFAULT '',
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  sort_order      INTEGER NOT NULL DEFAULT 0,
+  workspace_id    TEXT NOT NULL DEFAULT '',
+  source          TEXT NOT NULL DEFAULT 'builtin-seed',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  UNIQUE(workspace_id, key)
+);
+CREATE INDEX IF NOT EXISTS idx_tts_voices_kind ON tts_voices(enabled, sort_order);
+
 -- 密钥：AES-256-GCM 加密落库，明文只在解密后的调用瞬间存在
 CREATE TABLE IF NOT EXISTS llm_secrets (
   id TEXT PRIMARY KEY,
@@ -558,6 +579,12 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       if (settingCols.length && !settingCols.includes('generation_models')) {
         this.db.exec("ALTER TABLE workspace_settings ADD COLUMN generation_models TEXT DEFAULT '{}'");
         this.logger.log('migrate: workspace_settings.generation_models added');
+      }
+      // 音色中心：工作台私有的默认音色。'' = 没配，回落到全局 → 内置兜底。
+      // 存的是 tts_voices.key 的完整音色名（带语言限定的要写全）。
+      if (settingCols.length && !settingCols.includes('tts_voice')) {
+        this.db.exec("ALTER TABLE workspace_settings ADD COLUMN tts_voice TEXT DEFAULT ''");
+        this.logger.log('migrate: workspace_settings.tts_voice added');
       }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);

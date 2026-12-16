@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ChannelHealth, CollectChannel, Platform, Scene } from './channel.contract';
+import { ConfigService } from '../system/config.service';
 
 /**
  * RedFoxHub 通道。
@@ -145,13 +146,31 @@ const ENDPOINTS: Array<{
 @Injectable()
 export class RedFoxAdapter implements CollectChannel {
   private readonly logger = new Logger(RedFoxAdapter.name);
+  constructor(@Optional() private readonly config?: ConfigService) {}
   readonly name = 'redfox';
   /** 场景不同价格不同，取最高的那个；CollectHub 的预算守卫按最贵算，宁可拦错不放过 */
   readonly costPerCall = 0.06;
   readonly supports = ENDPOINTS.map((e) => ({ platform: e.platform, scenes: e.scenes }));
 
-  private readonly key = process.env.REDFOX_API_KEY ?? '';
-  private readonly base = (process.env.REDFOX_BASE_URL ?? 'https://redfox.hk').replace(/\/+$/, '');
+  /**
+   * 配置读取：按需从 ConfigService 取，页面改完 key 立即生效，不用重启。
+   * ConfigService.get() 在没配 fallback 时返回空串，`??` 挡不住，所以用 || 判空。
+   */
+  private cfg(key: string, fallback: string): string {
+    const fromDb = this.config?.get(key);
+    if (fromDb) return fromDb;
+    const fromEnv = process.env[key];
+    if (fromEnv) return fromEnv;
+    return fallback;
+  }
+
+  private get key() {
+    return this.cfg('REDFOX_API_KEY', '').trim();
+  }
+
+  private get base() {
+    return this.cfg('REDFOX_BASE_URL', 'https://redfox.hk').trim().replace(/\/+$/, '');
+  }
   private fault: { reason: string; fatal: boolean } | null = null;
   private lastOkAt = '';
 

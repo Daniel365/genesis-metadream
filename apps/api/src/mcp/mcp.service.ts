@@ -4,6 +4,7 @@ import { StorageService } from '../storage/storage.service';
 import { SourcesService } from '../sources/sources.service';
 import { WritingService } from '../writing/writing.service';
 import { ProductionService } from '../production/production.service';
+import { TtsService } from '../tts/tts.service';
 import { DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import {
   SCENE_CONFIG, normalizeRatio,
@@ -31,6 +32,7 @@ export class McpService {
     private readonly sources: SourcesService,
     private readonly writing: WritingService,
     private readonly production: ProductionService,
+    private readonly tts: TtsService,
   ) {}
 
   private ensureTables(): void {
@@ -200,7 +202,8 @@ export class McpService {
           ratio,
           resolution,
           model,
-          voice: String(args.voice ?? 'Tingting'),
+          // 没传音色就用该工作台的默认音色（→ 全局 → 内置兜底），别写死
+          voice: String(args.voice ?? '').trim() || this.tts.resolveDefault(ws).key,
           source_id: String(args.source_id ?? args.topicId ?? ''),
         } as any);
       }

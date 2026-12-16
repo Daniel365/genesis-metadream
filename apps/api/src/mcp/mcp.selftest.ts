@@ -61,7 +61,12 @@ function makeService() {
     create: (ws: string, dto: any) => { calls.push(`video:${ws}:${dto.title}`); return { jobId: 'v1' }; },
     remove: (ws: string, id: string) => { calls.push(`cancel:${id}`); return { ok: true }; },
   };
-  const svc = new McpService(db as any, sources, writing, production);
+  // 音色中心在 selftest 里只用到默认解析，给个最小桩即可（不连库）
+  const tts: any = {
+    resolveDefault: () => ({ key: 'Tingting', label: '婷婷（女声）', source: 'builtin' }),
+    assertEnabled: () => ({ key: 'Tingting' }),
+  };
+  const svc = new McpService(db as any, sources, writing, production, tts);
   return { svc, db, calls };
 }
 

@@ -93,15 +93,49 @@ process.on('SIGINT', () => shutdown(0));
 process.on('SIGTERM', () => shutdown(0));
 
 // ---- 1) 启动 tsc --watch，按输出决定是否重启 ----
-log('启动 tsc --watch…');
-tsc = spawn('npx', ['tsc', '-p', 'tsconfig.json', '--watch', '--preserveWatchOutput'], {
-  cwd: apiRoot,
-  env,
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
+// 直接跑本地 tsc 二进制，不经 npx：npx 会多出一层 npm 进程，
+// 而 pnpm 12 给每个 workspace 脚本套的 `sh -c 'trap ... INT $$'` 包装把 npx/tsc 拉进
+// 同一个进程组，组内任何 SIGINT 都会连带杀掉 tsc（实测 code=null）。
+// 因此 tsc 被外部信号杀掉时自动重拉，而不是让整个 dev 退出。
+const tscBin = resolve(apiRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+/** tsc 被信号杀掉后的重拉次数上限，防止真正的启动失败无限循环 */
+let tscRestarts = 0;
+
+function startTsc() {
+  log('启动 tsc --watch…');
+  buf = '';
+  tsc = spawn(process.execPath, [tscBin, '-p', 'tsconfig.json', '--watch', '--preserveWatchOutput'], {
+    cwd: apiRoot,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  tsc.stdout.on('data', (d) => {
+    buf += d.toString();
+    const parts = buf.split('\n');
+    buf = parts.pop() ?? '';
+    for (const p of parts) if (p.trim()) handleLine(p);
+  });
+  tsc.stderr.on('data', (d) => process.stderr.write(d));
+  tsc.on('exit', (code, signal) => {
+    if (shuttingDown) return;
+    // code=null 且带 signal 说明被外部杀掉（进程组信号），重拉即可；
+    // 正常退出码或非信号退出才算真的挂了。
+    if (signal && tscRestarts < 10) {
+      tscRestarts += 1;
+      log(c.yellow(`tsc 被信号 ${signal} 中断，${c.dim('500ms')} 后重拉（第 ${tscRestarts} 次）`));
+      setTimeout(() => {
+        if (!shuttingDown) startTsc();
+      }, 500);
+      return;
+    }
+    log(c.red(`tsc --watch 退出 code=${code} signal=${signal ?? '-'}，整个 dev 结束`));
+    shutdown(code || 1);
+  });
+}
 
 let started = false;
 let buf = '';
+startTsc();
 
 function handleLine(line) {
   // tsc --watch 的关键输出（实测格式）：
@@ -135,17 +169,3 @@ function handleLine(line) {
   }
   console.log(c.dim(line));
 }
-
-tsc.stdout.on('data', (d) => {
-  buf += d.toString();
-  const parts = buf.split('\n');
-  buf = parts.pop() ?? '';
-  for (const p of parts) if (p.trim()) handleLine(p);
-});
-tsc.stderr.on('data', (d) => process.stderr.write(d));
-
-tsc.on('exit', (code) => {
-  if (shuttingDown) return;
-  log(c.red(`tsc --watch 退出 code=${code}，整个 dev 结束`));
-  shutdown(code || 1);
-});

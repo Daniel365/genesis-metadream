@@ -33,7 +33,7 @@ export class ApifyDouyinAdapter implements CollectorAdapter {
   }
 
   private get commentsActor() {
-    return (process.env.APIFY_COMMENTS_ACTOR_ID ?? 'atomus~douyin-scraper').trim();
+    return (this.config?.get('APIFY_COMMENTS_ACTOR_ID') || process.env.APIFY_COMMENTS_ACTOR_ID || 'atomus~douyin-scraper').trim();
   }
 
   /**

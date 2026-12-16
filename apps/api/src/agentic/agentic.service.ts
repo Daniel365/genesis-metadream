@@ -5,6 +5,7 @@ import { AgentActionType, AgentPlan, ClarifyOption, IntentLabel, ModelToolCall, 
 import { openAITools, parseToolArguments, ToolValidationError, TOOL_NAMES } from './tools.registry';
 import { SagaCoordinator, StepResult } from './saga.coordinator';
 import { HarnessClient } from './harness.client';
+import { TtsService } from '../tts/tts.service';
 import {
   DEFAULT_RATIO, MODELS, PLATFORMS, SCENE_CONFIG, normalizePlatform, normalizeRatio, platformsFor, ratiosFor,
   type ModelKey, type PlatformKey, type RatioKey, type ResolutionKey,
@@ -101,7 +102,13 @@ const KEYWORD_STOP_WORDS = new RegExp(
   'i',
 );
 
-const SYSTEM_PROTOCOL = `你是「元造梦媒」的全局 Agentic Copilot。你只能通过调用工具来操控应用；不要在自然语言里写「建议操作/建议导航」。
+/**
+ * 系统提示词。默认音色从 tts 音色中心取，不写死：
+ * - voiceKey 填进 tool_call 示例里（模型会原样回吐成 produceVideo 的 voice 参数，必须是真实 key）
+ * - voiceLabel 填进中文说明里（key 可能是 'Eddy (中文（中国大陆）)' 这种，塞进句子里很丑）
+ * 用户把默认音色改成 Eddy，提示词里的话术也跟着变。
+ */
+const systemProtocol = (voiceKey: string, voiceLabel: string) => `你是「元造梦媒」的全局 Agentic Copilot。你只能通过调用工具来操控应用；不要在自然语言里写「建议操作/建议导航」。
 
 【输出协议 · 最高优先级】
 1. 只输出一个严格 JSON 对象，不要 Markdown 代码块、不要解释、不要额外文字。
@@ -123,13 +130,13 @@ const SYSTEM_PROTOCOL = `你是「元造梦媒」的全局 Agentic Copilot。你
 且意图是做成视频 / 出片 / 生成短视频 / 剪一条 / 来一条片子，**必须直接进入成片链，绝不输出产品介绍或反问**：
 
     generateDraft(mode='original', title=<用户那句话>, goals=['更适合口播','开头3秒抓人','60秒内'], apiOnly=true, returnBody=true)
-    → produceVideo(script='{{generateDraft.body}}', title=<用户那句话>, ratio='9:16', voice='Tingting', resolution=<可选，默认 auto>, model=<可选，默认 seedance-2-5>)
+    → produceVideo(script='{{generateDraft.body}}', title=<用户那句话>, ratio='9:16', voice='${voiceKey}', resolution=<可选，默认 auto>, model=<可选，默认 seedance-2-5>)
 
 规则：
 1. 这类请求**不要**先 navigate(/sources)、不要 searchTopics、不要 setFilter —— 用户已经给了内容，不需要再找选题。
 2. 第一条 tool_call 就是 generateDraft，第二条是 produceVideo，两条同批输出，让前端依次执行。
 3. produceVideo 的 script 必须写占位符 {{generateDraft.body}}，由执行器回填真实口播稿；**不要自己编稿子塞进 script**。
-4. 不要输出 clarify 去问「想做哪个平台/多长」——默认 9:16、60 秒内、Tingting 音色、清晰度 auto、模型 seedance-2-5；用户明确要求（如 16:9 / 480p / 720p / 1080p / Seedance 2.5 Flash / Seedance 2.0 Fast VIP）才改。
+4. 不要输出 clarify 去问「想做哪个平台/多长」——默认 9:16、60 秒内、${voiceLabel}音色、清晰度 auto、模型 seedance-2-5；用户明确要求（如 16:9 / 480p / 720p / 1080p / Seedance 2.5 Flash / Seedance 2.0 Fast VIP）才改。
 5. 只有在「用户那句话根本看不出主题」（例如只说了「来个视频」）时才 clarify。
 
 【其它意图路由】
@@ -157,6 +164,7 @@ export class AgenticService {
     private readonly ai: AiService,
     private readonly saga: SagaCoordinator,
     private readonly harness: HarnessClient,
+    private readonly tts: TtsService,
   ) {}
 
   async run(input: AgentRunInput): Promise<AgentRunOutput> {
@@ -166,6 +174,8 @@ export class AgenticService {
     const history = Array.isArray(input?.history) ? input.history.slice(-12) : [];
     const userId = String(input?.userId ?? 'demo');
     const reuseId = String(input?.planId ?? '').trim();
+    // 默认音色：本次规划里所有 produceVideo 计划和提示词文案都用它
+    const voiceDefault = this.tts.resolveDefault(String(input?.workspaceId ?? ''));
 
     const plan = (reuseId && this.saga.exists(reuseId))
       ? this.saga.get(reuseId)
@@ -186,7 +196,7 @@ export class AgenticService {
         script: '{{generateDraft.body}}',
         title: oneShot.title,
         ratio: oneShotRatio,
-        voice: 'Tingting',
+        voice: voiceDefault.key,
       };
       if (oneShot.resolution) oneShotTools.resolution = oneShot.resolution;
       if (oneShot.model) oneShotTools.model = oneShot.model;
@@ -215,7 +225,7 @@ export class AgenticService {
               script: '{{generateDraft.body}}',
               title: oneShot.title,
               ratio: DEFAULT_RATIO,
-              voice: 'Tingting',
+              voice: voiceDefault.key,
             }),
           },
         },
@@ -226,7 +236,7 @@ export class AgenticService {
         planId,
         plan: dispatched.plan,
         tool_calls: dispatched.tool_calls,
-        assistantText: `好，按这句话出片：先生成口播稿，再渲染 ${oneShotRatio} 视频（Tingting 音色${oneShot.resolution ? ` / ${oneShot.resolution}` : ''}${oneShot.model ? ` / ${oneShot.model}` : ''}）。稿件与渲染都需要你点一次确认。`,
+        assistantText: `好，按这句话出片：先生成口播稿，再渲染 ${oneShotRatio} 视频（${voiceDefault.label}音色${oneShot.resolution ? ` / ${oneShot.resolution}` : ''}${oneShot.model ? ` / ${oneShot.model}` : ''}）。稿件与渲染都需要你点一次确认。`,
         source: 'fallback',
         planSource: 'rule-one-shot',
         intent: 'composite_video',
@@ -274,7 +284,7 @@ export class AgenticService {
       };
     }
 
-    let parsed = await this.askModel(planId, undefined, { ruleFallback: true });
+    let parsed = await this.askModel(planId, undefined, { ruleFallback: true, workspaceId: String(input?.workspaceId ?? '') });
     const source = parsed.source;
     const planSource: PlanSourceLabel = parsed.planSource ?? (source === 'model' ? 'model' : 'fallback-answer');
     const intent: IntentLabel = parsed.intent ?? 'general';
@@ -282,7 +292,7 @@ export class AgenticService {
 
     // 参数校验失败重试 1 次（把错误回灌给模型，要求重新输出严格 JSON）
     if (parsed.calls.length && parsed.validationErrors.length) {
-      const retry = await this.askModel(planId, parsed.validationErrors);
+      const retry = await this.askModel(planId, parsed.validationErrors, { workspaceId: String(input?.workspaceId ?? '') });
       if (retry.calls.length && !retry.validationErrors.length) parsed = retry;
       else parsed = { calls: [], answer: `工具参数校验失败：${parsed.validationErrors.join('；')}。请检查后重试。`, validationErrors: [], source };
     }
@@ -478,11 +488,18 @@ export class AgenticService {
     ].filter(Boolean).join('\n\n');
   }
 
-  private async askModel(planId: string, correction?: string[], options: { ruleFallback?: boolean } = {}): Promise<ParsedModelOutput> {
+  private async askModel(
+    planId: string,
+    correction?: string[],
+    options: { ruleFallback?: boolean; workspaceId?: string } = {},
+  ): Promise<ParsedModelOutput> {
     const messages = this.saga.messages(planId);
     const tail = messages.map((m) => `${m.role}${m.tool_call_id ? `(${m.tool_call_id})` : ''}：${m.content}`).join('\n');
+    // 提示词里的默认音色从音色中心现取，不写死
+    const voice = this.tts.resolveDefault(options.workspaceId ?? '');
+    const protocol = systemProtocol(voice.key, voice.label);
     const prompt = [
-      SYSTEM_PROTOCOL,
+      protocol,
       '\n【可用工具 schemas】\n' + JSON.stringify(openAITools()),
       '\n【对话上下文】\n' + (tail || '(无)'),
       correction?.length ? '\n【上一次输出错误，必须修正】\n' + correction.join('\n') : '',
@@ -496,7 +513,7 @@ export class AgenticService {
       // 用环境变量可调，默认 20s；超过这个时长才认为通道真的挂了。
       const budget = Number(process.env.AGENT_MODEL_TIMEOUT_MS || 20_000);
       text = await Promise.race([
-        this.ai.chat(prompt, SYSTEM_PROTOCOL, 'agentic'),
+        this.ai.chat(prompt, protocol, 'agentic'),
         new Promise<string>((_resolve, reject) =>
           setTimeout(() => reject(new Error('model_timeout')), budget),
         ),

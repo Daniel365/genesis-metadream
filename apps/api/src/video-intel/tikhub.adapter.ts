@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { request } from '../common/net';
+import { ConfigService } from '../system/config.service';
 import { ChannelHealth, CollectorAdapter, VideoItem, VideoSource } from './video-intel.adapter';
 
 /**
@@ -20,8 +21,28 @@ import { ChannelHealth, CollectorAdapter, VideoItem, VideoSource } from './video
 export class TikHubAdapter implements CollectorAdapter {
   readonly name = 'tikhub';
   private readonly logger = new Logger(TikHubAdapter.name);
-  private key = (process.env.TIKHUB_API_KEY ?? '').trim();
-  private base = (process.env.TIKHUB_BASE_URL ?? 'https://api.tikhub.io/api/v1').replace(/\/$/, '');
+
+  constructor(@Optional() private readonly config?: ConfigService) {}
+
+  /**
+   * 配置读取：按需从 ConfigService 取，页面改完 key 立即生效，不用重启。
+   * ConfigService.get() 返回空串时不能短路回退（`??` 挡不住空串）。
+   */
+  private cfg(key: string, fallback: string): string {
+    const fromDb = this.config?.get(key);
+    if (fromDb) return fromDb;
+    const fromEnv = process.env[key];
+    if (fromEnv) return fromEnv;
+    return fallback;
+  }
+
+  private get key() {
+    return this.cfg('TIKHUB_API_KEY', '').trim();
+  }
+
+  private get base() {
+    return this.cfg('TIKHUB_BASE_URL', 'https://api.tikhub.io/api/v1').trim().replace(/\/$/, '');
+  }
 
   /**
    * 通道故障状态。与 Apify 同一套判定：只有「再试也没用」的才记下来。
