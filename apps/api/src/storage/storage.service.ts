@@ -323,6 +323,44 @@ CREATE TABLE IF NOT EXISTS video_intel (
 CREATE INDEX IF NOT EXISTS idx_video_intel_ws ON video_intel(workspace_id, source);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_video_intel_aweme ON video_intel(workspace_id, aweme_id);
 
+-- 资源模块：链接解析记录 + 去水印原片下载记录（文件落在 data/resources/）
+CREATE TABLE IF NOT EXISTS resource_resolves (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  url TEXT,
+  platform TEXT,
+  title TEXT,
+  author TEXT,
+  cover_url TEXT,
+  duration INTEGER,
+  video_url TEXT,
+  payload TEXT,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_resource_resolves_ws ON resource_resolves(workspace_id, created_at);
+
+CREATE TABLE IF NOT EXISTS resource_downloads (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  url TEXT,
+  platform TEXT,
+  title TEXT,
+  author TEXT,
+  cover_url TEXT,
+  duration INTEGER,
+  aweme_id TEXT,
+  quality TEXT,
+  video_url TEXT,
+  file_path TEXT,
+  bytes INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'queued',
+  progress INTEGER DEFAULT 0,
+  error TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_resource_downloads_ws ON resource_downloads(workspace_id, created_at);
+
 CREATE TABLE IF NOT EXISTS video_intel_keywords (
   id TEXT PRIMARY KEY,
   workspace_id TEXT,
@@ -424,6 +462,8 @@ CREATE TABLE IF NOT EXISTS llm_models (
   capabilities TEXT NOT NULL DEFAULT '{}',
   credit_multiplier REAL NOT NULL DEFAULT 1,
   enabled INTEGER NOT NULL DEFAULT 1,
+  -- 桥接失败后的降级策略：'none' 不降级（默认，避免数据静默出境）/ 'builtin' 回落内置
+  fallback TEXT NOT NULL DEFAULT 'none',
   workspace_id TEXT NOT NULL DEFAULT '',
   sort_order INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'manual',
@@ -510,6 +550,17 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
+    }
+    // 模型中心：CREATE TABLE IF NOT EXISTS 不会给已存在的表补列，新字段单独迁移
+    try {
+      const modelCols = cols('llm_models').map((c) => c.name);
+      if (modelCols.length && !modelCols.includes('fallback')) {
+        // 默认 'none'：桥接失败不静默切云端，避免数据在用户不知情时出境
+        this.db.exec("ALTER TABLE llm_models ADD COLUMN fallback TEXT NOT NULL DEFAULT 'none'");
+        this.logger.log('migrate: llm_models.fallback added');
+      }
+    } catch (e) {
+      this.logger.warn(`migrate llm_models failed: ${(e as Error).message}`);
     }
     // 前一轮把默认列数调成 4（1600px 视口下卡片更宽），用户复盘后要求改回 6：
     // 大屏信息密度优先。存量库里只有上一轮迁移写入的 4，按老默认值迁移回 6。

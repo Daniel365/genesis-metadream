@@ -146,7 +146,12 @@
         </div>
       </Panel>
 
-      <Panel title="生成模型管理" description="内置模型之外，可添加自己的生图与视频模型；添加后在工作台规则里为成片、封面、图卡分别选用。">
+      <ModelHubPanel v-if="workspace?.id" :workspace-id="workspace.id" />
+
+      <Panel
+        title="生图模型能力"
+        description="为本空间自建的生图 / 视频模型声明支持哪些画幅与清晰度；工作台规则里按这些能力收窄可选范围。"
+      >
         <div class="grid gap-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="text-[12px] text-muted-foreground">共 {{ customModels.length }} 个自定义模型</div>

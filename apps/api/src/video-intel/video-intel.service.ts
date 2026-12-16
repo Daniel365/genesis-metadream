@@ -50,7 +50,13 @@ export class VideoIntelService implements OnModuleInit {
         this.logger.warn(`种子初始化失败(${ws}): ${(e as Error).message}`);
       }
     }
-    if (this.apifyReady) {
+    // 启动采集默认关闭：dev 模式下 tsc --watch 每次编译成功就重启，
+    // 而这条路径每跑一次约 16 条 × $0.00499 ≈ $0.08，重启 60 次就能烧光 $5 月额度。
+    // 需要预热库存时显式设 VIDEO_INTEL_AUTO_FETCH=on。
+    const autoFetch = /^(on|1|true|yes)$/i.test(process.env.VIDEO_INTEL_AUTO_FETCH ?? '');
+    if (this.apifyReady && !autoFetch) {
+      this.logger.log('启动采集已跳过（VIDEO_INTEL_AUTO_FETCH 未开启，避免每次重启消耗 Apify 额度）');
+    } else if (this.apifyReady && this.apifyUsable()) {
       try {
         const items = await this.apify.fetchHotBoard(16);
         if (items.length) {
@@ -60,8 +66,11 @@ export class VideoIntelService implements OnModuleInit {
       } catch (e) {
         this.logger.warn(`Apify 初始化采集失败: ${(e as Error).message}`);
       }
+    } else if (this.apifyReady) {
+      this.logger.warn(`Apify 通道不可用，跳过启动采集：${this.apify.health().reason}`);
     }
-    if (this.upstreamReady && !this.apifyReady) {
+    // Apify 配了但不可用（额度耗尽）时，上游反而应该接管——原来这里的 !apifyReady 会把这种情况挡掉
+    if (this.upstreamReady && !this.apifyUsable()) {
       try {
         const items = await this.proxy.toSourceItems();
         if (items.length) {
@@ -239,6 +248,9 @@ export class VideoIntelService implements OnModuleInit {
     }
     const rows = this.db.all('SELECT * FROM video_intel WHERE workspace_id=? ORDER BY fetched_at DESC, created_at DESC', ws);
     const items = rows.map((r) => this.rowToItem(r));
+    // 最新一条数据的抓取时间；空库时给 null，前端据此显示「暂无数据」而不是伪造时间
+    const latestFetchedAt = (rows[0] as any)?.fetched_at ?? null;
+    const status = this.channelStatus();
     const bySource = (s: string) => items.filter((v) => v.source === s);
     const keyword_groups: Record<string, any[]> = {};
     for (const v of items.filter((x) => x.source === 'keyword')) {
@@ -252,8 +264,44 @@ export class VideoIntelService implements OnModuleInit {
       keywords: this.db.all('SELECT * FROM video_intel_keywords WHERE workspace_id=? ORDER BY created_at', ws)
         .map((k: any) => ({ ...k, enabled: !!k.enabled })),
       accounts: this.db.all('SELECT * FROM video_intel_accounts WHERE workspace_id=? ORDER BY created_at', ws),
-      adapter: this.apifyReady ? 'apify_douyin' : this.upstreamReady ? 'upstream_proxy' : this.adapter.name,
+      // adapter 要说的是「现在实际走哪条通道」，不是「配了哪条」。
+      // 原来只看 token 非空，额度耗尽时仍报 apify_douyin，前端把它当正常状态展示。
+      adapter: status.name,
+      // 抓取时间：取库里最新一条数据的 fetched_at。
+      // 原来是 now()（请求时刻），每刷新一次就变成「刚刚」，把库存说成新数据。
+      fetched_at: latestFetchedAt,
+      // 请求时刻，保留原字段名向后兼容，但语义改清楚了
       updated_at: now(),
+      channel: status,
+    };
+  }
+
+  /**
+   * Apify 是否**现在真的能用**。
+   *
+   * 不能只看 token 非空：额度耗尽后 token 还在，但每次请求都必然 403。
+   * 用 health() 区分「配了」和「能用」，前者只是配置，后者才决定要不要发请求。
+   */
+  private apifyUsable() {
+    return this.apifyReady && this.apify.health().available;
+  }
+
+  /** 对外暴露的通道状态，供 feed 与状态展示消费 */
+  private channelStatus() {
+    const apify = this.apify.health();
+    const upstream = this.proxy.configured
+      ? { available: true, reason: undefined as string | undefined }
+      : { available: false, reason: '未配置 VIDEO_INTEL_UPSTREAM_TOKEN' };
+
+    // 实际生效的那条：apify 能用就 apify，否则上游能用就上游，都不行就是种子
+    if (apify.available) return { name: 'apify_douyin', ...apify, fallback: false };
+    if (upstream.available) return { name: 'upstream_proxy', available: true, reason: apify.reason, fallback: true };
+    return {
+      name: 'seed_fixture',
+      available: false,
+      reason: [apify.reason, upstream.reason].filter(Boolean).join('；'),
+      fatal: apify.fatal,
+      fallback: true,
     };
   }
 
@@ -265,23 +313,30 @@ export class VideoIntelService implements OnModuleInit {
       credits: 0,
       payload: { video_intel_source: source },
       run: async () => {
-        if (this.apifyReady) {
-          const items = await run();
-          const arr = Array.isArray(items) ? items : [items];
-          return this.saveItems(ws, arr, source);
-        }
-        if (this.upstreamReady) {
-          try {
-            // 上游 fetch job 只返回 {total,added,words} 统计；视频条目需从 feed 再同步
-            await run();
+        // run() 内部已经按「apify 能用 → apify / 否则上游 / 都没有 → 种子」选好了通道，
+        // 所以这里只管调用 + 落库，不再自己判断一遍（原来两层判断叠着，
+        // 上游分支还复用 run() 导致又打一次 Apify）。
+        try {
+          const items: any = await run();
+          // 上游 collect 返回的是 {total,added,words} 统计而不是条目数组，
+          // 需要再从 feed 同步一次才能拿到视频。Apify 分支返回的本来就是数组。
+          if (this.upstreamReady && items && !Array.isArray(items) && typeof items === 'object' && 'added' in items) {
             const feed = await this.proxy.toSourceItems();
             if (feed.length) return this.saveUpstreamItems(feed, ws);
-          } catch (e) {
-            this.logger.warn(`上游抓取失败，回退种子: ${(e as Error).message}`);
+            return items; // 上游说抓完了但 feed 还没有条目，如实返回统计
           }
+          const arr = Array.isArray(items) ? items : [items];
+          return this.saveItems(ws, arr, source);
+        } catch (e) {
+          const h = this.apify.health();
+          // 通道级故障（额度耗尽/鉴权失败）：run() 本应已降级，走到这说明降级也没成功，
+          // 记清楚原因，但不要把任务炸掉——库存数据仍然可用。
+          if (this.apifyReady && !h.available) {
+            this.logger.warn(`采集失败（Apify 不可用：${h.reason}）: ${(e as Error).message}`);
+            return { added: 0, total: 0, degraded: true, reason: h.reason };
+          }
+          throw e;
         }
-        const items = await run();
-        return this.saveItems(ws, Array.isArray(items) ? items : [items], source);
       },
     });
     return { job_id: job.id };
@@ -290,7 +345,7 @@ export class VideoIntelService implements OnModuleInit {
   fetchHotBoard(ws: string, body: any) {
     const max = Math.min(50, Number(body?.max_items ?? 10));
     return this.startFetch(ws, 'hot_board', `视频情报 · 今日热门（${max}）`,
-      () => this.apifyReady ? this.apify.fetchHotBoard(max)
+      () => this.apifyUsable() ? this.apify.fetchHotBoard(max)
         : this.upstreamReady ? this.proxy.collect('hot-board', { max_items: max }) : this.adapter.fetchHotBoard(max));
   }
 
@@ -298,7 +353,7 @@ export class VideoIntelService implements OnModuleInit {
     const kws: string[] = Array.isArray(body?.keywords) ? body.keywords : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
     return this.startFetch(ws, 'keyword', `视频情报 · 关键词（${kws.join('/')}）`,
-      () => this.apifyReady ? this.apify.fetchByKeywords(kws, max)
+      () => this.apifyUsable() ? this.apify.fetchByKeywords(kws, max)
         : this.upstreamReady ? this.proxy.collect('keywords', { keywords: kws, max_items: max }) : this.adapter.fetchByKeywords(kws, max));
   }
 
@@ -306,7 +361,7 @@ export class VideoIntelService implements OnModuleInit {
     const ids: string[] = Array.isArray(body?.account_ids) ? body.account_ids.map(String) : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
     return this.startFetch(ws, 'account', `视频情报 · 跟踪账号（${ids.length}）`,
-      () => this.apifyReady ? this.apify.fetchByAccounts(ids, max)
+      () => this.apifyUsable() ? this.apify.fetchByAccounts(ids, max)
         : this.upstreamReady ? this.proxy.collect('accounts', { account_ids: ids, max_items: max }) : this.adapter.fetchByAccounts(ids, max));
   }
 
@@ -314,7 +369,7 @@ export class VideoIntelService implements OnModuleInit {
     const url = String(body?.url ?? '').trim();
     if (!url) throw new Error('url 不能为空');
     return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`,
-      () => this.apifyReady ? this.apify.fetchByUrl(url)
+      () => this.apifyUsable() ? this.apify.fetchByUrl(url)
         : this.upstreamReady ? this.proxy.collect('url', { url }) : this.adapter.fetchByUrl(url));
   }
 

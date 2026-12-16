@@ -27,9 +27,16 @@ export class LibraryController {
     res.end(buffer);
   }
 
+  /**
+   * 导入素材。urls 来自批量粘贴；
+   * covers 来自资源模块的链接解析（解析出的标题 / 封面 / 作者），带的时候优先用它们。
+   */
   @Post('import')
-  importUrls(@Body() body: { urls?: string[] }) {
-    return this.svc.importUrls(Array.isArray(body?.urls) ? body.urls : []);
+  importUrls(@Body() body: { urls?: string[]; covers?: Array<{ url?: string; cover_url?: string; title?: string; author?: string }> }) {
+    return this.svc.importUrls(
+      Array.isArray(body?.urls) ? body.urls : [],
+      Array.isArray(body?.covers) ? body.covers : [],
+    );
   }
 
   @Get('tasks')

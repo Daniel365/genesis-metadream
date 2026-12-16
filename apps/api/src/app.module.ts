@@ -16,9 +16,11 @@ import { ReviewModule } from './review/review.module';
 import { TasksModule } from './tasks/tasks.module';
 import { SettingsModule } from './settings/settings.module';
 import { VideoIntelModule } from './video-intel/video-intel.module';
+import { BenchmarkModule } from './benchmark/benchmark.module';
 import { PluginModule } from './plugins/plugin.module';
 import { ProductionModule } from './production/production.module';
 import { LibraryModule } from './library/library.module';
+import { ResourcesModule } from './resources/resources.module';
 import { SkillModule } from './skills/skill.module';
 import { ComplianceModule } from './compliance/compliance.module';
 import { AgenticModule } from './agentic/agentic.module';
@@ -42,9 +44,11 @@ import { McpModule } from './mcp/mcp.module';
     TasksModule,
     SettingsModule,
     VideoIntelModule,
+    BenchmarkModule,
     PluginModule,
     ProductionModule,
     LibraryModule,
+    ResourcesModule,
     SkillModule,
     ComplianceModule,
     AgenticModule,

@@ -23,6 +23,12 @@ export interface LlmModelRow {
   capabilities: string;
   credit_multiplier: number;
   enabled: number;
+  /**
+   * 桥接失败后的降级策略。
+   * 'none'（默认）= 不降级，宁可失败也不把数据悄悄发到云端；
+   * 'builtin' = 回落到内置通道。仅 bridge 模式有意义。
+   */
+  fallback: 'none' | 'builtin';
   /** '' = 全局共享；非空 = 仅该工作台可见 */
   workspace_id: string;
   sort_order: number;
@@ -54,6 +60,7 @@ export interface LlmModelView {
   capabilities: Record<string, unknown>;
   credit_multiplier: number;
   enabled: boolean;
+  fallback: 'none' | 'builtin';
   workspace_id: string;
   sort_order: number;
   source: string;

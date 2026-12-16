@@ -550,17 +550,24 @@ POST   /plugins/local-agent-bridge/discover   # 返回本机 agent 及其模型�
 
 ## 5. 实施计划
 
-> **当前进度（2026-12-15）**：后端 P1–P4 已落地并通过验收，前端设置页未做。
+> **当前进度（2026-12-15）**：P1–P4 全部落地，`e2e/model-hub-spec.mjs` 37 项断言全过。
 >
-> 已实现（`e2e/model-hub-spec.mjs` 21 项断言全过）：
+> 已实现：
 > - 表结构 `llm_models` / `llm_secrets` / `llm_scene_routes`，内置 10 个模型 seed 入库
 > - `ModelRegistry` 沿 `ROUTE_KEY_SPEC.parent` 链解析，`global` 是普通行不是硬编码
 > - 三 adapter：`builtin`（env 兼容 + codex 优先）、`byok`（AES-256-GCM）、`bridge`（opencode `models` 实测 11 个 / codex cc-switch catalog 实测 2 个）
 > - `/models` CRUD + `/models/scene-routes` + `/models/discover` + `:id/probe`
 > - 计费倍率：bridge/byok 报价 0 积分并标注原因
 > - `chat()` 的 `routeKey` 必填，`'copilot-agent'` 野值已清（改名为 `'agentic'`）
+> - `bridge.fallback` 显式降级配置（默认 `none`，UI 用 confirm 拦误触）
+> - `workspace_settings.generation_models` 旧数据迁移（启动时跑，按 `(workspace_id,key)` 幂等；实测空库塞 2 条 → 迁入 2 条 → 重启 0 条新增）
+> - 前端 `useModels.ts` + `ModelHubPanel.vue`：矩阵视图（继承浅色 + 角标）、三模式新增表单、拉目录、探测、一键铺满、失败策略切换、**编辑 / 启停**
 >
-> 未做：前端设置页矩阵视图、`bridge.fallback` 显式降级配置、`workspace_settings.generation_models` 旧数据迁移。
+> 未做：`plugin.service.probe()` 返回模型目录（发现逻辑已由 `/models/discover` 承担，此项可删）、token 级记账。
+>
+> **前端踩过的两个坑**（改这里之前先看）：
+> - 路由指向**已停用**的模型时，`model_key` 非空但 `inherited=false`，而下拉原本只列启用中的模型 → `<select>` 找不到匹配项渲染成空白，用户以为「没配」。现在 `modelsOfKind(kind, keepKey)` 会把当前值保留在选项里并标注「（已停用）」。
+> - 路由保存失败时 `<select>` 已经切到新值，必须回刷一次把显示拉回库里的真实状态，否则界面和数据库不一致。见 `onRouteChange`。
 >
 > 已知既有缺陷（**非本次引入**）：`api-contract.mjs` 的 B3-3 用例在改动前的代码上同样约 1/3 概率失败，根因是 agentic 二次确认后会重新走模型规划（`planSource=model`），偶发追加重复 `produceVideo` 步骤。已在基线上复现确认。
 
@@ -583,21 +590,21 @@ POST   /plugins/local-agent-bridge/discover   # 返回本机 agent 及其模型�
 - [x] `byok.adapter`：OpenAI-compatible，`POST /v1/models` 拉目录
 - [x] `/models` 全套 CRUD + 引用审计（含「被哪些 surface 引用」）
 - [x] `/models/scene-routes` 三个接口
-- [ ] 设置页：BYOK 表单 + **按环节分配模型的矩阵视图**（10 行路由键 × 按 kind 的模型下拉，mode 作为角标）
+- [x] 设置页：BYOK 表单 + **按环节分配模型的矩阵视图**（10 行路由键 × 按 kind 的模型下拉，mode 作为角标）
 - [x] `polish` 走独立低延迟档位，强制拒绝 bridge（UI 置灰 + 后端兜底）
 - [x] `AiService` 的 env 降级链改为 §4.1 的五级
 
 ### P3 — 桥接取模型（3-4 天）
 
 - [x] `bridge.adapter` 的 `listModels()`：opencode 走 `opencode models`；codex 走 catalog/config.toml 三级降级（见 §4.5）
-- [ ] 扩展 `plugin.service.probe()` 返回模型目录（现在只返回 `{ online, agents[] }`）
+- [~] ~~扩展 `plugin.service.probe()` 返回模型目录~~ — 已被 `/models/discover` 取代，`plugin.probe()` 保持只报在线状态，不再兼任模型发现
 - [x] `POST /models/discover`（**替代原计划的 `/plugins/local-agent-bridge/discover`**：发现逻辑属于模型中心，不该塞进插件通道）
-- [ ] `bridge.fallback` 显式配置，默认 `none`
-- [ ] 设置页桥接区：检测到的 agent + 其模型列表，勾选启用
+- [x] `bridge.fallback` 显式配置，默认 `none`
+- [x] 设置页桥接区：检测到的 agent + 其模型列表，勾选启用
 
 ### P4 — 生图/生视频统一 + 计费（2 天）
 
-- [ ] `generation_models` JSON → `llm_models` 迁移，`workspace_settings.generation_models` 只读兼容一期
+- [x] `generation_models` JSON → `llm_models` 迁移，`workspace_settings.generation_models` 只读兼容一期
 - [x] **生图模型也接入 `llm_scene_routes`**：`repurpose` / `cover` 两个环节各自路由，与文本侧共用同一张路由表（按 `kind` 区分，互不干扰）
 - [x] `credit_multiplier` 接入 `BillingService.charge`
 - [x] `repurpose.service` / `cover` 报价接入 registry 倍率（模型校验仍走 catalog，见下方「未做」）

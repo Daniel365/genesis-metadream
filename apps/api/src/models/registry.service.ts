@@ -178,6 +178,7 @@ export class ModelRegistry {
       capabilities: '{}',
       credit_multiplier: 1,
       enabled: 1,
+      fallback: 'none',
       workspace_id: '',
       sort_order: 0,
       source: 'env',
@@ -187,7 +188,9 @@ export class ModelRegistry {
   }
 
   /** 业务唯一入口：按 routeKey 选模型并调用 */
-  async chat(opts: ChatOptions): Promise<ChatResult & { resolvedFrom: string; resolvedKey: TextRouteKey; degraded: boolean }> {
+  async chat(
+    opts: ChatOptions,
+  ): Promise<ChatResult & { resolvedFrom: string; resolvedKey: TextRouteKey; degraded: boolean; degradedReason?: string }> {
     const resolved = opts.modelKey
       ? this.resolveExplicit(opts.modelKey, opts.workspaceId)
       : this.resolveRoute(opts.routeKey, opts.workspaceId, 'text');
@@ -199,21 +202,62 @@ export class ModelRegistry {
         resolvedFrom: resolved.resolvedFrom,
         resolvedKey: resolved.resolvedKey,
         degraded: resolved.degraded,
+        ...(resolved.degradedReason ? { degradedReason: resolved.degradedReason } : {}),
       };
     }
 
-    const result = await resolved.adapter.chat(resolved.row, {
+    const req = {
       system: opts.system,
       prompt: opts.prompt,
       temperature: opts.temperature,
       timeoutMs: opts.timeoutMs,
-    });
+    };
+    const result = await resolved.adapter.chat(resolved.row, req);
+
+    // 桥接失败的处理是**显式**的：默认不降级，宁可失败也不把用户内容悄悄发到云端。
+    // 只有用户自己把该模型的 fallback 设成 'builtin'，才回落到内置通道。
+    if (!result.text && resolved.row.mode === 'bridge') {
+      const policy = resolved.row.fallback === 'builtin' ? 'builtin' : 'none';
+      if (policy === 'builtin') {
+        const envRow = this.envFallbackRow('text');
+        if (envRow) {
+          const fb = await this.adapters.builtin.chat(envRow, req);
+          if (fb.text) {
+            return {
+              ...fb,
+              resolvedFrom: 'env',
+              resolvedKey: 'global',
+              degraded: true,
+              degradedReason: `本机 ${resolved.row.label} 未返回结果，已按设置回落到内置通道`,
+            };
+          }
+        }
+        return {
+          text: '',
+          modelId: resolved.row.model_id || '',
+          resolvedFrom: resolved.resolvedFrom,
+          resolvedKey: resolved.resolvedKey,
+          degraded: true,
+          degradedReason: `本机 ${resolved.row.label} 未返回结果，回落内置通道也没有可用模型`,
+        };
+      }
+      // fallback = 'none'：明确告诉上层「本机不可用」，由它走模板兜底
+      return {
+        text: '',
+        modelId: resolved.row.model_id || '',
+        resolvedFrom: resolved.resolvedFrom,
+        resolvedKey: resolved.resolvedKey,
+        degraded: true,
+        degradedReason: `本机 ${resolved.row.label} 未返回结果（未开启回落云端，数据未出境）`,
+      };
+    }
 
     return {
       ...result,
       resolvedFrom: resolved.resolvedFrom,
       resolvedKey: resolved.resolvedKey,
       degraded: resolved.degraded,
+      ...(resolved.degradedReason ? { degradedReason: resolved.degradedReason } : {}),
     };
   }
 

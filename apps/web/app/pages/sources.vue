@@ -9,11 +9,9 @@
           <a href="/help" class="ml-1 underline decoration-border underline-offset-4 transition-colors hover:text-foreground">查看行业创作者使用手册 ↗</a>
         </p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <Button v-if="searchQuery" size="sm" variant="ghost" @click="clearSearch">清除搜索</Button>
-        <Button variant="dark" size="lg" class="h-9 px-3.5 text-[13px]" @click="tab = 'library'">
-          打开素材库
-        </Button>
+      <!-- 素材库入口只在下方 SOURCE 卡里保留一个：标题区不再重复放「打开素材库」 -->
+      <div v-if="searchQuery" class="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="ghost" @click="clearSearch">清除搜索</Button>
       </div>
     </div>
 
@@ -169,15 +167,9 @@
       </Panel>
     </template>
 
-    <!-- 对标账号 -->
+    <!-- 对标账号：01 赛道地图与对标博主发现 / 02 已监控账号作品与深度拆解 -->
     <template v-else-if="tab === 'accounts'">
-      <Panel title="对标账号" description="赛道地图与对标博主发现。以下能力正在接入，先能看到上升选题卡里的赛道判断与参考样本。">
-        <Empty mark="标" title="账号监测尚未接入本工作台" description="参照站的赛道地图是空壳（只有三步文案无入口）；我们不做空壳。要开通可先从上升选题卡里查看赛道判断与参考样本。" />
-        <div class="mt-3 flex flex-wrap justify-center gap-2">
-          <Button size="sm" @click="tab = 'radar'; view = 'board'">返回上升选题</Button>
-          <Button size="sm" variant="ghost" @click="tab = 'videoIntel'">打开视频情报采集</Button>
-        </div>
-      </Panel>
+      <BenchmarkPanel :initial-view="benchmarkView" />
     </template>
 
     <!-- 素材库：与选题雷达/对标账号平级的切换组件（复用 LibraryBrowser） -->
@@ -187,11 +179,45 @@
 
     <!-- 视频情报（能力保留，入口降级） -->
     <template v-else-if="tab === 'videoIntel'">
-      <Panel title="视频情报" :description="`抖音视频情报 · 采集适配器 ${vi.adapter ?? '—'} · 共 ${viCount} 条。今日热榜、关键词跟踪、对标账号与粘贴链接四种入口。`">
+      <Panel
+        title="视频情报"
+        :description="`抖音视频情报 · 采集适配器 ${vi.adapter ?? '—'} · 共 ${viCount} 条。今日热榜、关键词跟踪、对标账号与粘贴链接四种入口。`"
+      >
         <template #actions>
           <Button size="sm" :disabled="viBusy" @click="loadVideoIntel">刷新</Button>
           <Button size="sm" variant="ghost" @click="tab = 'radar'">返回选题雷达</Button>
         </template>
+
+        <!--
+          数据新鲜度与通道状态。
+          库存数据会让页面看起来一切正常，所以必须把「这批数据是什么时候抓的」摆出来，
+          否则用户以为刷一下就有新数据，实际上通道早就断了。
+        -->
+        <div class="mb-3 flex flex-wrap items-center gap-2 text-[11.5px]">
+          <span class="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+            数据抓取于 {{ viFetchedLabel }}
+          </span>
+          <span
+            v-if="viChannel && viChannel.available === false"
+            class="rounded-full bg-amber-500/10 px-2 py-0.5 text-amber-600"
+            :title="viChannel.reason"
+          >
+            采集通道不可用 · 当前为库存数据
+          </span>
+          <span
+            v-else-if="viChannel?.fallback"
+            class="rounded-full bg-muted px-2 py-0.5 text-muted-foreground"
+            :title="viChannel.reason"
+          >
+            已降级到 {{ viChannel.name }}
+          </span>
+          <span v-else-if="viChannel" class="rounded-full bg-emerald-500/10 px-2 py-0.5 text-emerald-600">
+            通道正常 · {{ viChannel.name }}
+          </span>
+        </div>
+        <p v-if="viChannel?.available === false && viChannel.reason" class="mb-3 text-[11.5px] leading-relaxed text-amber-600">
+          {{ viChannel.reason }}
+        </p>
 
         <div class="mb-3 flex flex-wrap gap-1.5 border-b border-border pb-2">
           <button v-for="v in viViews" :key="v.key" type="button" :class="cn('rounded-full px-3 py-1 text-[12.5px] transition-colors', viView === v.key ? 'bg-foreground font-medium text-background' : 'text-muted hover:bg-selected')" @click="viView = v.key">{{ v.label }}</button>
@@ -209,23 +235,32 @@
         <!-- 视频卡片列表 -->
         <SkeletonCards v-if="showViSkeleton" :count="8" :cols-class="gridColsClass()" />
         <template v-else>
-          <div v-if="viList.length" :class="cn('grid grid-cols-2 gap-2.5 md:grid-cols-3', gridColsClass())">
-            <MediaCard
+          <!-- 与选题雷达、素材库共用同一张基础作品卡（media/BaseMediaItem） -->
+          <div v-if="viList.length" :class="cn('grid grid-cols-2 gap-2.5 md:grid-cols-3', gridColsClass())" data-video-intel-list>
+            <BaseMediaItem
               v-for="(v, i) in viList"
               :key="v.aweme_id ?? v.id"
-              :cover="v.cover_url"
-              :title="v.title"
+              :item="fromIntel(v)"
+              platform-label="抖音"
+              :clickable="false"
               @open="openPreview('videoIntel', i)"
             >
-              <template #badge><Badge v-if="v.status === 'new'" tone="danger">新</Badge></template>
-              <template #overlay><span class="text-[11px]">{{ viSourceLabel(v.source) }} · @{{ v.author?.nickname || v.author_nickname || '未知' }}</span></template>
-              <p class="text-[11px] text-muted">点赞 {{ fmtNum(v.likes ?? v.stats?.likes) }} · 评论 {{ fmtNum(v.comments ?? v.stats?.comments) }} · 粉丝 {{ fmtNum(v.author_followers ?? v.author?.follower_count) }}</p>
-              <template #actions>
-                <Button size="sm" @click="viOpenDetail(v)">摘要/拆解</Button>
-                <Button size="sm" variant="primary" @click="viToInspiration(v)">转选题</Button>
-                <a v-if="v.url" :href="v.url" target="_blank" class="inline-flex items-center rounded-[8px] border border-border px-2 py-1 text-[11.5px] hover:border-accent">原视频</a>
+              <template #badges>
+                <span class="rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">抖音</span>
+                <span v-if="v.status === 'new'" class="rounded bg-rose-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">新</span>
               </template>
-            </MediaCard>
+              <template #metrics>
+                <span>{{ viSourceLabel(v.source) }} · @{{ v.author?.nickname || v.author_nickname || '未知' }}</span>
+              </template>
+              <template #actions>
+                <button type="button" class="rounded-md px-1.5 py-1 text-[11.5px] hover:bg-secondary" @click="viOpenDetail(v)">摘要/拆解</button>
+                <button type="button" class="rounded-md px-1.5 py-1 text-[11.5px] text-primary hover:bg-secondary" @click="viToInspiration(v)">转选题</button>
+                <a v-if="v.url" :href="v.url" target="_blank" class="ml-auto rounded-md px-1.5 py-1 text-[11.5px] text-muted-foreground hover:bg-secondary hover:text-foreground">原视频 ↗</a>
+              </template>
+              <template #footer>
+                <p class="text-[11px] text-muted-foreground">点赞 {{ fmtNum(v.likes ?? v.stats?.likes) }} · 评论 {{ fmtNum(v.comments ?? v.stats?.comments) }} · 粉丝 {{ fmtNum(v.author_followers ?? v.author?.follower_count) }}</p>
+              </template>
+            </BaseMediaItem>
           </div>
           <Empty v-else mark="情" title="这个分组还没有视频" description="点上方任一采集入口抓一批视频情报。" />
         </template>
@@ -294,6 +329,9 @@ import { registerSourcesFilterBridge, unregisterSourcesFilterBridge, normalizeSo
 import SourceFilterBar from '~/components/sources/SourceFilterBar.vue';
 import FilterDrawer from '~/components/sources/FilterDrawer.vue';
 import SourceBoardCard from '~/components/sources/SourceBoardCard.vue';
+import BaseMediaItem from '~/components/media/BaseMediaItem.vue';
+import { fromIntel } from '~/components/media/shared';
+import BenchmarkPanel from '~/components/sources/BenchmarkPanel.vue';
 
 const api = useApi();
 const workspace = useWorkspace();
@@ -301,6 +339,8 @@ const route = useRoute();
 
 const tab = ref(String(route.query.tab ?? 'radar'));
 const view = ref(route.query.view === 'topics' ? 'topics' : 'board');
+/** 对标账号内部视图：01 赛道地图 / 02 已监控账号（URL ?view=02 可直达） */
+const benchmarkView = computed<'sector' | 'monitors'>(() => (String(route.query.view ?? '') === '02' ? 'monitors' : 'sector'));
 const busy = ref(false);
 const listLoading = ref(false);
 const listError = ref('');
@@ -363,8 +403,9 @@ const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
   } else if (type === 'rewrite') {
     navigateTo(`/writing?mode=rewrite&topic=${encodeURIComponent(topic.title)}&pkg=${payload}`);
   } else {
+    // 直达 01 赛道地图：对标账号模块的第一屏就是赛道地图，不再是空壳
     tab.value = 'accounts';
-    notify('已切到对标账号，可查看赛道与监控账号');
+    navigateTo({ path: route.path, query: { ...route.query, tab: 'accounts', view: '01' } });
   }
 };
 
@@ -416,6 +457,24 @@ const viBreakdown = ref('');
 const viCount = computed(() => {
   const d = vi.value;
   return (d?.hot_board?.length ?? 0) + (d?.accounts_videos?.length ?? 0) + (d?.url_videos?.length ?? 0) + Object.values(d?.keyword_groups ?? {}).reduce((n: number, a: any) => n + (Array.isArray(a) ? a.length : 0), 0);
+});
+
+/** 采集通道状态（后端 channelStatus）：不可用时页面必须说清楚，否则库存数据会让人误以为一切正常 */
+const viChannel = computed(() => (vi.value as any)?.channel ?? null);
+
+/**
+ * 数据抓取时间。取后端 `fetched_at`（库里最新一条的抓取时间），
+ * 不是 `updated_at`（接口调用时刻）——后者每刷新一次就变成「刚刚」，会把库存说成新数据。
+ */
+const viFetchedLabel = computed(() => {
+  const raw = (vi.value as any)?.fetched_at;
+  if (!raw) return '暂无数据';
+  const t = new Date(raw);
+  if (Number.isNaN(t.getTime())) return String(raw);
+  const days = Math.floor((Date.now() - t.getTime()) / 86400000);
+  const abs = `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')} ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+  if (days <= 0) return `${abs}（今天）`;
+  return `${abs}（${days} 天前）`;
 });
 const viList = computed(() => {
   const d = vi.value;

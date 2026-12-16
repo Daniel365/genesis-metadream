@@ -33,6 +33,59 @@ export class ModelsService implements OnModuleInit {
     const err = routeKeyCoverageError();
     if (err) this.logger.error(`路由词表不自洽：${err}`);
     this.seedBuiltin();
+    this.migrateLegacyGenerationModels();
+  }
+
+  /**
+   * 旧数据迁移：workspace_settings.generation_models 的 JSON blob → llm_models。
+   *
+   * 幂等（按 key upsert，已有则跳过），跑多次不会重复插入。
+   * 旧结构的 `usage` 是 video/image，与新表 `kind` 同义，直接搬。
+   * 旧数据没有 endpoint/key，一律按 builtin 落库——它们本来就走即梦固定通道。
+   */
+  private migrateLegacyGenerationModels() {
+    const rows = this.db.all<{ workspace_id: string; generation_models: string }>(
+      `SELECT workspace_id, generation_models FROM workspace_settings
+       WHERE generation_models IS NOT NULL AND generation_models != '' AND generation_models != '{}'`,
+    );
+    let moved = 0;
+    for (const row of rows) {
+      let parsed: any;
+      try {
+        parsed = JSON.parse(row.generation_models);
+      } catch {
+        continue; // 坏数据跳过，不阻断启动
+      }
+      const list: any[] = Array.isArray(parsed?.custom_models) ? parsed.custom_models : [];
+      for (const m of list) {
+        const key = String(m?.key ?? '').trim();
+        if (!key) continue;
+        const exists = this.db.get<{ id: string }>(
+          'SELECT id FROM llm_models WHERE workspace_id=? AND key=?',
+          row.workspace_id,
+          key,
+        );
+        if (exists) continue;
+        const kind = m?.usage === 'video' ? 'video' : 'image';
+        this.db.run(
+          `INSERT INTO llm_models
+           (id,key,label,mode,kind,provider,endpoint,model_id,secret_ref,capabilities,
+            credit_multiplier,enabled,fallback,workspace_id,sort_order,source,created_at,updated_at)
+           VALUES (?,?,?,'builtin',?,?,'','','',?,1,1,'none',?,100,'legacy-migrated',?,?)`,
+          uid(),
+          key,
+          String(m?.label ?? key),
+          kind,
+          String(m?.provider ?? 'jimeng'),
+          JSON.stringify(m?.capabilities ?? {}),
+          row.workspace_id,
+          now(),
+          now(),
+        );
+        moved += 1;
+      }
+    }
+    if (moved) this.logger.log(`migrate: 旧自定义生成模型迁入 llm_models ${moved} 个`);
   }
 
   /**
@@ -94,6 +147,7 @@ export class ModelsService implements OnModuleInit {
       capabilities: caps,
       credit_multiplier: row.credit_multiplier,
       enabled: !!row.enabled,
+      fallback: (row.fallback as 'none' | 'builtin') ?? 'none',
       workspace_id: row.workspace_id,
       sort_order: row.sort_order,
       source: row.source,
@@ -151,8 +205,8 @@ export class ModelsService implements OnModuleInit {
     this.db.run(
       `INSERT INTO llm_models
        (id,key,label,mode,kind,provider,endpoint,model_id,secret_ref,capabilities,
-        credit_multiplier,enabled,workspace_id,sort_order,source,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'manual',?,?)`,
+        credit_multiplier,enabled,fallback,workspace_id,sort_order,source,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'manual',?,?)`,
       id,
       key,
       label,
@@ -165,6 +219,7 @@ export class ModelsService implements OnModuleInit {
       JSON.stringify(body?.capabilities ?? {}),
       Number(body?.credit_multiplier ?? 1) || 1,
       body?.enabled === false ? 0 : 1,
+      body?.fallback === 'builtin' ? 'builtin' : 'none',
       workspaceId || '',
       Number(body?.sort_order ?? 100) || 100,
       now(),
@@ -199,7 +254,7 @@ export class ModelsService implements OnModuleInit {
     }
     this.db.run(
       `UPDATE llm_models SET key=?,label=?,mode=?,kind=?,provider=?,endpoint=?,model_id=?,
-       secret_ref=?,capabilities=?,credit_multiplier=?,enabled=?,sort_order=?,updated_at=? WHERE id=?`,
+       secret_ref=?,capabilities=?,credit_multiplier=?,enabled=?,fallback=?,sort_order=?,updated_at=? WHERE id=?`,
       nextKey,
       body?.label !== undefined ? String(body.label).trim() || cur.label : cur.label,
       body?.mode !== undefined ? String(body.mode) : cur.mode,
@@ -211,6 +266,7 @@ export class ModelsService implements OnModuleInit {
       body?.capabilities !== undefined ? JSON.stringify(body.capabilities) : cur.capabilities,
       body?.credit_multiplier !== undefined ? Number(body.credit_multiplier) || 1 : cur.credit_multiplier,
       body?.enabled !== undefined ? (body.enabled ? 1 : 0) : cur.enabled,
+      body?.fallback !== undefined ? (body.fallback === 'builtin' ? 'builtin' : 'none') : cur.fallback,
       body?.sort_order !== undefined ? Number(body.sort_order) || 0 : cur.sort_order,
       now(),
       id,

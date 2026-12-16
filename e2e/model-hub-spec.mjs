@@ -39,6 +39,21 @@ async function req(method, path, body) {
 
 const created = [];
 
+/**
+ * 迁移行归属于具体工作台，`GET /models` 不带 workspace_id 时看不到，
+ * 所以要遍历工作台逐个取。没有工作台（未登录）时返回空。
+ */
+async function legacyMigrated() {
+  const ws = (await req('GET', '/workspaces')).json;
+  if (!Array.isArray(ws)) return [];
+  const out = [];
+  for (const w of ws) {
+    const list = (await req('GET', `/models?workspace_id=${encodeURIComponent(w.id)}`)).json?.models ?? [];
+    out.push(...list.filter((m) => m.source === 'legacy-migrated'));
+  }
+  return out;
+}
+
 async function main() {
   console.log(`模型中心验收 → ${BASE}\n`);
 
@@ -117,6 +132,32 @@ async function main() {
   ok('删除 writing 配置后回落到 global', wRow?.model_key === globalKey, wRow?.model_key);
   ok('回落被标记为 inherited', wRow?.inherited === true);
 
+  // ── 3b. 矩阵完整性：每个 (环节, 类别) 都有一格，不留空白 ──
+  const EXPECTED = {
+    sources: ['text'], writing: ['text'], production: ['text', 'video'],
+    cover: ['text', 'image'], repurpose: ['text', 'image'], publish: ['text'],
+    copilot: ['text'], agentic: ['text'], polish: ['text'],
+    global: ['text', 'image', 'video'],
+  };
+  const matrix = (await req('GET', '/models/scene-routes')).json?.routes ?? [];
+  const missing = [];
+  for (const [surface, kinds] of Object.entries(EXPECTED)) {
+    for (const kind of kinds) {
+      if (!matrix.some((r) => r.surface === surface && r.kind === kind)) missing.push(`${surface}/${kind}`);
+    }
+  }
+  ok('矩阵覆盖全部环节 × 类别', missing.length === 0, `缺 ${missing.join('、')}`);
+  ok('矩阵格数 = 15', matrix.length === 15, `实际 ${matrix.length}`);
+
+  // polish 要求亚秒响应，本地 CLI 冷启动 ~8s，故禁止桥接
+  ok('polish 标记 bridgeBlocked', matrix.find((r) => r.surface === 'polish')?.bridgeBlocked === true);
+
+  // 词表自洽：ModelsService.onModuleInit 会调 routeKeyCoverageError()，非空直接抛错。
+  // 所以「服务能起来」本身就等于这条断言通过；这里再正向确认矩阵里没有野键。
+  const ALLOWED = new Set(Object.keys(EXPECTED));
+  const strays = [...new Set(matrix.map((r) => r.surface))].filter((s) => !ALLOWED.has(s));
+  ok('矩阵里没有未声明的路由键（野值清零）', strays.length === 0, `多出 ${strays.join('、')}`);
+
   // ── 4. polish 拒绝 bridge（§7-10） ──
   const bridgeKey = `custom:spec-bridge-${Date.now()}`;
   const b = await req('POST', '/models', {
@@ -140,6 +181,80 @@ async function main() {
     polishBridge.status === 400,
     `HTTP ${polishBridge.status}`,
   );
+
+  // ── 4b. 桥接失败策略：默认不降级，可显式开启回落 ──
+  ok('bridge 默认 fallback=none（数据不出本机）', b.json?.fallback === 'none', `实际 ${b.json?.fallback}`);
+
+  const fbOn = await req('PUT', `/models/${b.json?.id}`, { fallback: 'builtin' });
+  ok('可切换为 fallback=builtin', fbOn.json?.fallback === 'builtin', `实际 ${fbOn.json?.fallback}`);
+
+  const fbOff = await req('PUT', `/models/${b.json?.id}`, { fallback: 'none' });
+  ok('可切回 fallback=none', fbOff.json?.fallback === 'none', `实际 ${fbOff.json?.fallback}`);
+
+  const fbBogus = await req('PUT', `/models/${b.json?.id}`, { fallback: 'whatever' });
+  ok('非法 fallback 值被归一化为 none', fbBogus.json?.fallback === 'none', `实际 ${fbBogus.json?.fallback}`);
+
+  // 未显式传 fallback 时默认为 none，不因 mode 变化
+  ok('未指定 fallback 时默认 none', g.json?.fallback === 'none', `实际 ${g.json?.fallback}`);
+
+  // ── 4c. 旧数据迁移结果（§P1） ──
+  // 迁移本身在 ModelsService.onModuleInit 里跑，脚本改不了启动时机；
+  // 这里校验已迁入的行形态。迁移行为与幂等由 e2e/README 的手工步骤覆盖
+  // （空库塞 generation_models → 启动 → 重启确认不重复插入）。
+  const migrated = await legacyMigrated();
+  if (migrated.length) {
+    const migKeys = migrated.map((m) => `${m.workspace_id}::${m.key}`);
+    ok('legacy-migrated 无重复 (工作台,key)（迁移幂等）', new Set(migKeys).size === migKeys.length, `共 ${migKeys.length} 条`);
+    ok('legacy-migrated 一律 builtin 通道', migrated.every((m) => m.mode === 'builtin'));
+    ok('legacy-migrated 的 kind 只可能是 image/video', migrated.every((m) => ['image', 'video'].includes(m.kind)));
+    ok('legacy-migrated 默认 fallback=none', migrated.every((m) => m.fallback === 'none'));
+  } else {
+    results.push('  ⏭ legacy-migrated 检查跳过：本库无旧 generation_models 数据');
+  }
+
+  // ── 4d. 停用模型 → 路由降级且可见（§7-9） ──
+  // 前端靠 degraded + degradedReason 把「你配的模型没生效」说清楚，
+  // 所以这两个字段必须真的被填上，不能只标 degraded 不给原因。
+  const disKey = `custom:spec-disable-${Date.now()}`;
+  const dis = await mk(disKey, 'text', '验收待停用');
+  if (dis.json?.id) created.push(dis.json.id);
+  await req('PUT', '/models/scene-routes', { surface: 'writing', kind: 'text', model_key: disKey });
+
+  const beforeDisable = ((await req('GET', '/models/scene-routes')).json?.routes ?? [])
+    .find((r) => r.surface === 'writing' && r.kind === 'text');
+  ok('停用前 writing 命中自己的模型', beforeDisable?.model_key === disKey && beforeDisable?.degraded === false);
+
+  await req('PUT', `/models/${dis.json?.id}`, { enabled: false });
+  const afterDisable = ((await req('GET', '/models/scene-routes')).json?.routes ?? [])
+    .find((r) => r.surface === 'writing' && r.kind === 'text');
+  ok('停用后该行标记 degraded', afterDisable?.degraded === true);
+  ok('停用后给出 degradedReason', /已停用/.test(afterDisable?.degradedReason ?? ''), afterDisable?.degradedReason);
+  ok('停用后不再命中该模型', afterDisable?.model_key !== disKey, afterDisable?.model_key);
+
+  // 停用是「不生效」不是「删除」，模型行必须还在
+  const stillThere = (await req('GET', '/models')).json?.models ?? [];
+  ok('停用不删除模型行', stillThere.some((m) => m.key === disKey));
+
+  // 重新启用应恢复原状
+  await req('PUT', `/models/${dis.json?.id}`, { enabled: true });
+  const afterEnable = ((await req('GET', '/models/scene-routes')).json?.routes ?? [])
+    .find((r) => r.surface === 'writing' && r.kind === 'text');
+  ok('重新启用后恢复命中', afterEnable?.model_key === disKey && afterEnable?.degraded === false);
+
+  await req('DELETE', '/models/scene-routes/writing/text');
+
+  // ── 4e. copilot 环节可独立配置（原 'copilot-agent' 野值已修） ──
+  // 修之前这个 surface 不在 SKILL_SURFACES 里，injectPreview 会静默降级到 global，
+  // 配了也不生效且没人报错。这里确认它能被正常写入并解析回来。
+  const copKey = `custom:spec-copilot-${Date.now()}`;
+  const cop = await mk(copKey, 'text', '验收副驾');
+  if (cop.json?.id) created.push(cop.json.id);
+  await req('PUT', '/models/scene-routes', { surface: 'copilot', kind: 'text', model_key: copKey });
+  const copRow = ((await req('GET', '/models/scene-routes')).json?.routes ?? [])
+    .find((r) => r.surface === 'copilot' && r.kind === 'text');
+  ok('copilot 环节可独立配置', copRow?.model_key === copKey, copRow?.model_key);
+  ok('copilot 命中为本人配置而非继承', copRow?.inherited === false);
+  await req('DELETE', '/models/scene-routes/copilot/text');
 
   // ── 5. 引用审计 / 删除冲突 ──
   const usage = await req('GET', `/models/${w.json?.id}/usage`);

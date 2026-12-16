@@ -1,0 +1,99 @@
+<template>
+  <div class="grid gap-2.5 rounded-lg border border-primary/30 bg-primary/[0.03] p-3">
+    <!-- 骨架：报告接口按需才发，点开先出结构占位 -->
+    <div v-if="loading" class="grid gap-2" data-report-skeleton>
+      <div class="h-3 w-40 animate-pulse rounded bg-secondary" />
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div v-for="n in 4" :key="n" class="grid gap-1 rounded-md border border-border/70 px-2 py-1.5">
+          <div class="h-2 w-12 animate-pulse rounded bg-secondary" />
+          <div class="h-3.5 w-10 animate-pulse rounded bg-secondary" />
+        </div>
+      </div>
+      <div class="h-2.5 w-full animate-pulse rounded bg-secondary" />
+      <div class="h-2.5 w-3/4 animate-pulse rounded bg-secondary" />
+      <div class="h-8 w-full animate-pulse rounded-md bg-secondary/70" />
+    </div>
+
+    <template v-else-if="report">
+      <header class="flex flex-wrap items-center justify-between gap-2">
+        <div class="grid gap-0.5">
+          <h4 class="text-[12.5px] font-semibold">对标报告 · {{ report.name }}</h4>
+          <p class="text-[10.5px] text-muted-foreground">{{ report.baseline_note }}</p>
+        </div>
+        <div class="flex items-center gap-1">
+          <span class="text-[10.5px] text-muted-foreground">报告深度</span>
+          <button
+            v-for="d in depths"
+            :key="d.key"
+            type="button"
+            :class="cn('rounded-full px-2 py-0.5 text-[10.5px] transition-colors', depth === d.key ? 'bg-foreground text-background' : 'border border-border text-muted-foreground hover:text-foreground')"
+            @click="depth = d.key"
+          >{{ d.label }}</button>
+        </div>
+      </header>
+
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div class="grid gap-0.5 rounded-md border border-border/70 px-2 py-1.5">
+          <span class="text-[10px] text-muted-foreground">本轮新出现</span>
+          <strong class="text-[13px] tabular-nums">{{ report.new_this_round }} 条</strong>
+        </div>
+        <div class="grid gap-0.5 rounded-md border border-border/70 px-2 py-1.5">
+          <span class="text-[10px] text-muted-foreground">近 7 天点赞中位</span>
+          <strong class="text-[13px] tabular-nums">{{ fmt(report.windows.recent.median_likes) }}</strong>
+        </div>
+        <div class="grid gap-0.5 rounded-md border border-border/70 px-2 py-1.5">
+          <span class="text-[10px] text-muted-foreground">前 7 天点赞中位</span>
+          <strong class="text-[13px] tabular-nums">{{ fmt(report.windows.previous.median_likes) }}</strong>
+        </div>
+        <div class="grid gap-0.5 rounded-md border border-primary/30 px-2 py-1.5">
+          <span class="text-[10px] text-muted-foreground">两轮变化</span>
+          <strong class="text-[13px] tabular-nums" :class="(report.change_pct ?? 0) >= 0 ? 'text-primary' : 'text-muted-foreground'">
+            {{ report.change_pct === null ? '基线待建' : `${report.change_pct >= 0 ? '+' : ''}${report.change_pct}%` }}
+          </strong>
+        </div>
+      </div>
+
+      <section class="grid gap-1.5">
+        <h5 class="text-[11.5px] font-semibold">可验证的打法</h5>
+        <div v-if="report.playbook.length" class="grid gap-1.5">
+          <div v-for="(p, i) in shownPlaybook" :key="i" class="grid gap-1 rounded-md border border-border/70 bg-card px-2.5 py-2">
+            <a :href="p.source_work.url || '#'" target="_blank" class="line-clamp-1 text-[11.5px] font-medium hover:underline">
+              {{ p.source_work.title }} · {{ fmt(p.source_work.likes) }} 赞 ↗
+            </a>
+            <p class="text-[10.5px] leading-relaxed text-muted-foreground">结构：{{ p.formula }}</p>
+            <p class="text-[10.5px] leading-relaxed text-foreground/85">可复用角度：{{ p.reusable_angle }}</p>
+          </div>
+        </div>
+        <p v-else class="rounded-md border border-dashed border-border px-2.5 py-2 text-[10.5px] text-muted-foreground">
+          暂无可回查原作的样本，先同步一轮作品再来看打法。
+        </p>
+      </section>
+
+      <section v-if="depth !== 'quick' && report.samples.length" class="grid gap-1">
+        <h5 class="text-[11.5px] font-semibold">样本（{{ report.samples.length }}）</h5>
+        <ul class="grid gap-1">
+          <li v-for="(s, i) in report.samples" :key="i" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+            <a :href="s.url || '#'" target="_blank" class="line-clamp-1 text-[10.5px] hover:underline">{{ s.title }}</a>
+            <span class="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">{{ fmt(s.likes) }} 赞</span>
+          </li>
+        </ul>
+      </section>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { cn } from '~/lib/utils';
+import type { MonitorReport } from '~/composables/useBenchmark';
+
+const props = defineProps<{ report: MonitorReport | null; loading: boolean }>();
+const depth = ref<'quick' | 'standard' | 'full'>('standard');
+const depths = [
+  { key: 'quick', label: '快速' },
+  { key: 'standard', label: '标准' },
+  { key: 'full', label: '完整' },
+] as const;
+
+const shownPlaybook = computed(() => (depth.value === 'full' ? props.report?.playbook ?? [] : (props.report?.playbook ?? []).slice(0, 2)));
+const fmt = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n ?? 0));
+</script>

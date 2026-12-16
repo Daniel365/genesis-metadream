@@ -7,7 +7,34 @@
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div class="grid gap-3.5">
-      <!-- 输入区 -->
+      <!--
+        两种导入方式：解析链接（去水印原片，复用资源模块的解析器）
+        / 批量粘贴链接（只要素材记录，不落原片）。
+      -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          v-for="m in modes"
+          :key="m.key"
+          type="button"
+          class="rounded-full px-3 py-1 text-[12.5px] transition-colors"
+          :class="mode === m.key ? 'bg-foreground font-medium text-background' : 'border border-border bg-card text-muted-foreground hover:text-foreground'"
+          :aria-pressed="mode === m.key"
+          @click="mode = m.key"
+        >{{ m.label }}</button>
+        <span class="ml-auto text-[10.5px] text-muted-foreground/80">{{ modes.find((m) => m.key === mode)?.desc }}</span>
+      </div>
+
+      <!-- 解析导入：一条链接 → 标题/封面/无水印直链 → 导入素材库 -->
+      <VideoResolver
+        v-if="mode === 'resolve'"
+        :workspace-id="workspaceId"
+        embed
+        can-import
+        @imported="onResolvedImported"
+      />
+
+      <!-- 批量导入：只要素材记录 -->
+      <template v-else>
       <section class="grid gap-2">
         <div class="flex items-center justify-between">
           <Label label="作品链接" />
@@ -110,11 +137,12 @@
           <Button size="sm" variant="ghost" @click="reset">再导入一批</Button>
         </div>
       </section>
+      </template>
     </div>
 
     <template #footer>
       <Button variant="ghost" size="sm" @click="emit('update:modelValue', false)">关闭</Button>
-      <Button size="sm" variant="primary" :disabled="busy || !selectableCount" @click="submit">
+      <Button v-if="mode === 'batch'" size="sm" variant="primary" :disabled="busy || !selectableCount" @click="submit">
         <Upload class="h-3.5 w-3.5" />{{ busy ? '提交中…' : '导入素材' }}
       </Button>
     </template>
@@ -124,6 +152,7 @@
 <script setup lang="ts">
 import { CheckCircle2, Upload } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
+import VideoResolver from '~/components/resources/VideoResolver.vue';
 
 interface Entry { url: string; valid: boolean; host: string }
 
@@ -133,6 +162,23 @@ const props = defineProps<{ modelValue: boolean }>();
 const emit = defineEmits<{ 'update:modelValue': [boolean]; imported: [] }>();
 const api = useApi();
 const { openProgressCenter } = useProgressCenter();
+const workspaceId = useWorkspace().value?.id;
+
+/**
+ * 导入方式：
+ *   resolve —— 解析视频（去水印），复用资源模块的解析器，带标题/封面/直链
+ *   batch   —— 批量粘贴链接，只建素材记录
+ */
+const modes = [
+  { key: 'resolve', label: '解析视频（去水印）', desc: '抖音 / 小红书 / B站 … 解析标题、封面与无水印原片' },
+  { key: 'batch', label: '批量粘贴链接', desc: '一次多条，只建素材记录，不下载原片' },
+] as const;
+const mode = ref<'resolve' | 'batch'>('resolve');
+
+const onResolvedImported = () => {
+  submitted.value = null;
+  emit('imported');
+};
 
 const text = ref('');
 /** 选中集按 url 存：用户改动文本时行号会漂移，url 不会 */

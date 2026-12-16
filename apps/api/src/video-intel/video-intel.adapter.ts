@@ -35,6 +35,27 @@ export interface CollectorAdapter {
   fetchByKeywords(kws: string[], max: number): Promise<VideoItem[]>;
   fetchByAccounts(ids: string[], max: number): Promise<VideoItem[]>;
   fetchByUrl(url: string): Promise<VideoItem>;
+  /** 通道健康状态；不实现即视为「未知」，不影响原有行为 */
+  health?(): ChannelHealth;
+}
+
+/**
+ * 采集通道健康状态。
+ *
+ * 为什么要这个东西：额度耗尽 / token 过期这类故障是**通道级**的，
+ * 一旦发生，后续每次请求都必然失败。原来的代码只看「token 非空」就认为通道可用，
+ * 于是额度用光后仍然每次硬打 API、吃 403、被 catch 吞成一行 warn，
+ * 前端看到的 `adapter` 字段还是 `apify_douyin`，用户完全无从判断。
+ */
+export interface ChannelHealth {
+  /** 通道是否真的能用。false 时上层应直接走降级，不再发起请求 */
+  available: boolean;
+  /** 不可用的原因，要能直接展示给用户 */
+  reason?: string;
+  /** 是否属于「再试也没用」的硬故障（额度耗尽、鉴权失败）；网络抖动不算 */
+  fatal?: boolean;
+  /** 上次成功的时间，ISO 串 */
+  last_ok_at?: string;
 }
 
 /**

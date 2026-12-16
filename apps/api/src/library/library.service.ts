@@ -242,20 +242,33 @@ export class LibraryService implements OnModuleInit {
     };
   }
 
-  importUrls(urls: string[]) {
+  /**
+   * 导入素材。
+   *
+   * covers 是资源模块解析出来的元信息（标题 / 封面直链 / 作者）：解析过的链接
+   * 不该再显示成「导入作品 7300000…」这种文件名兜底标题，也不该只落个占位色块。
+   * 没有对应解析结果时照旧走 resolveCover 反查语料封面。
+   */
+  importUrls(urls: string[], covers: Array<{ url?: string; cover_url?: string; title?: string; author?: string }> = []) {
     const clean = [...new Set((urls ?? []).map((u) => String(u ?? '').trim()).filter(Boolean))];
     if (!clean.length) throw new BadRequestException('urls 不能为空');
+    const metaByUrl = new Map(
+      (covers ?? []).map((c) => [String(c?.url ?? '').trim(), c] as const).filter(([k]) => k),
+    );
     const results = clean.map((url) => {
+      const meta = metaByUrl.get(url);
       const resolved = this.resolveCover(url);
+      const parsedCover = String(meta?.cover_url ?? '').trim();
       const item: LibraryItem = {
         id: ++this.itemSeq,
-        title: this.titleFromUrl(url),
+        title: String(meta?.title ?? '').trim().slice(0, 120) || this.titleFromUrl(url),
         url,
         source: this.sourceFromUrl(url),
-        author: '',
+        author: String(meta?.author ?? '').trim(),
         cover: resolved.cover,
         source_id: resolved.sourceId,
-        cover_source_url: resolved.coverSourceUrl,
+        // 语料里找得到同源封面就用它（可代理），否则用解析出的原始直链
+        cover_source_url: resolved.coverSourceUrl || parsedCover,
         type: this.typeFromUrl(url),
         favorite: false,
         createdAt: now(),

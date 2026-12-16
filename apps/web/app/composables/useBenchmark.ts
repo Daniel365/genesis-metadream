@@ -1,0 +1,304 @@
+/**
+ * 对标账号（sources → 对标账号）六个薄接口的前端编排。
+ *
+ * 首屏只发两个请求：sector-map/summary 与 account-monitors。
+ * 两者用 Promise.allSettled 并发，各自有独立 loading ref → 独立骨架屏，
+ * 谁先回来谁先渲染。参考站 gxai 是两个巨型接口并行卡 10 秒，这里不再重演。
+ *
+ * 其余接口全部按需：
+ *   creators  赛道下钻（点主赛道 / 点二级细分）
+ *   works     单账号作品切片（切「最新 3 / 高赞 Top 10」时才发）
+ *   report    单账号对标报告（点开才发）
+ */
+
+export interface SectorGroup {
+  key: string;
+  label: string;
+  audience: string;
+  monetization: string;
+  content_form: string;
+  share_pct: number;
+  creator_share_pct: number;
+  creator_count: number;
+  work_count: number;
+  high_likes_threshold: number;
+  sub_tracks: Array<{
+    name: string; work_count: number; share_pct: number; creator_count: number;
+    sample_creators: string[]; median_likes: number; top_work_title: string; top_work_url: string;
+  }>;
+  series: Array<{
+    platform: string; observed: { previous: number; recent: number }; accounts: number;
+    median: { previous: number; recent: number }; change: number; trend: string;
+    points: Array<{ label: string; median_likes: number }>;
+  }>;
+}
+
+export interface SectorSummary {
+  track: string;
+  as_of: string;
+  method: string;
+  window_days: number;
+  groups: SectorGroup[];
+  scanned_works: number;
+  matched_works: number;
+  unclassified_works: number;
+  total_verified_creators: number;
+  tracked_accounts: number;
+  dark_horse_radar: {
+    dark_horse_count: number;
+    recent_dark_horses: Array<{
+      name: string; followers: number; best_likes: number; like_fan_ratio: number;
+      sub_track: string; macro: string; best_title: string; best_url: string; best_aweme_id: string;
+    }>;
+    rising_keywords: string[];
+  };
+  best_group: { key: string; label: string; change: number } | null;
+  source_counts: Record<string, number>;
+}
+
+export interface SectorCreator {
+  name: string; sec_uid: string; unique_id: string; avatar_url: string;
+  followers: number; macro: string; sub_track: string; tier_label: string;
+  low_fan_hit: boolean; work_count: number; recent_7d: number; median_likes: number;
+  high_likes: number; best_likes: number; like_fan_ratio: number | null;
+  best_title: string; best_url: string; best_aweme_id: string; identity_verified: boolean;
+}
+
+export interface MonitorAccount {
+  id: string; name: string; url: string; platform: string; external_uid: string; note: string;
+  followers: number; avatar_url: string; synced_count: number; last_sync_at: string | null;
+  source_label: string; identity_verified: boolean;
+}
+
+export interface MonitorWork {
+  id: string; row_id: string; title: string; hashtags: string[]; url: string; cover_url: string;
+  likes: number; comments: number; published_at: string; published_label: string;
+}
+
+export interface MonitorReport {
+  monitor_id: string; name: string; as_of: string;
+  depth: Record<string, { works: number }>;
+  windows: { recent: { count: number; median_likes: number }; previous: { count: number; median_likes: number } };
+  change_pct: number | null;
+  baseline_note: string;
+  new_this_round: number;
+  high_likes_threshold: number;
+  playbook: Array<{ source_work: { title: string; url: string; likes: number }; formula: string; reusable_angle: string }>;
+  samples: Array<{ title: string; url: string; likes: number; at: string }>;
+}
+
+export const WORK_MODES = [
+  { key: 'latest3', label: '最新 3 条', mode: 'latest', limit: 3 },
+  { key: 'latest10', label: '近 10 条', mode: 'latest', limit: 10 },
+  { key: 'likes10', label: '高赞 Top 10', mode: 'likes', limit: 10 },
+  { key: 'likes15', label: '高赞 Top 15', mode: 'likes', limit: 15 },
+  { key: 'likes20', label: '高赞 Top 20', mode: 'likes', limit: 20 },
+];
+
+export function useBenchmark() {
+  const api = useApi();
+  const workspace = useWorkspace();
+
+  /** 01 首屏：聚合 */
+  const summary = ref<SectorSummary | null>(null);
+  const summaryLoading = ref(false);
+  const summaryError = ref('');
+  const showSummarySkeleton = useDeferredLoading(summaryLoading);
+
+  /** 02 首屏：账号壳 */
+  const accounts = ref<MonitorAccount[]>([]);
+  const accountsLoading = ref(false);
+  const accountsError = ref('');
+  const showAccountsSkeleton = useDeferredLoading(accountsLoading);
+
+  /** 下钻：博主分页 */
+  const creators = ref<SectorCreator[]>([]);
+  const creatorsLoading = ref(false);
+  const showCreatorsSkeleton = useDeferredLoading(creatorsLoading);
+  const drill = ref<{ group: string; sub: string } | null>(null);
+
+  /** 02 卡片作品切片 */
+  const worksById = reactive<Record<string, MonitorWork[]>>({});
+  const worksLoading = reactive<Record<string, boolean>>({});
+  const worksMode = reactive<Record<string, string>>({});
+  /** 02 报告 */
+  const reportById = reactive<Record<string, MonitorReport | null>>({});
+  const reportLoading = reactive<Record<string, boolean>>({});
+
+  const wsId = async (): Promise<string> => {
+    if (workspace.value?.id) return workspace.value.id;
+    try {
+      await loadSession();
+      if (workspace.value?.id) return workspace.value.id;
+    } catch { /* 未登录 */ }
+    const ws = await ensureWorkspace();
+    return ws?.id ?? '';
+  };
+
+  const loadSummary = async () => {
+    if (summaryLoading.value) return;
+    summaryLoading.value = true;
+    summaryError.value = '';
+    try {
+      const id = await wsId();
+      if (!id) return;
+      summary.value = await api.get(`/workspaces/${id}/benchmark/sector-map/summary`);
+    } catch (e: any) {
+      summaryError.value = e?.message ?? '赛道地图加载失败';
+    } finally {
+      summaryLoading.value = false;
+    }
+  };
+
+  const loadAccounts = async () => {
+    if (accountsLoading.value) return;
+    accountsLoading.value = true;
+    accountsError.value = '';
+    try {
+      const id = await wsId();
+      if (!id) return;
+      const res = await api.get<{ items: MonitorAccount[] }>(`/workspaces/${id}/benchmark/account-monitors`);
+      accounts.value = res?.items ?? [];
+    } catch (e: any) {
+      accountsError.value = e?.message ?? '监控账号加载失败';
+    } finally {
+      accountsLoading.value = false;
+    }
+  };
+
+  /** 首屏：两个请求并发，谁先回来谁先渲染 */
+  const loadFirstScreen = () => Promise.allSettled([loadSummary(), loadAccounts()]);
+
+  const loadCreators = async (group: string, sub = '') => {
+    drill.value = { group, sub };
+    creatorsLoading.value = true;
+    creators.value = [];
+    try {
+      const id = await wsId();
+      if (!id) return;
+      const q = new URLSearchParams({ sort: 'followers', limit: '12' });
+      if (sub) q.set('sub', sub);
+      const res = await api.get<{ creators: SectorCreator[] }>(
+        `/workspaces/${id}/benchmark/sector-map/${encodeURIComponent(group)}/creators?${q}`,
+      );
+      creators.value = res?.creators ?? [];
+    } catch (e: any) {
+      notify(e?.message ?? '博主列表加载失败');
+      creators.value = [];
+    } finally {
+      creatorsLoading.value = false;
+    }
+  };
+
+  const clearDrill = () => { drill.value = null; creators.value = []; };
+
+  const loadWorks = async (mid: string, modeKey = 'latest3') => {
+    if (worksLoading[mid]) return; // 正在加载中，忽略重复触发
+    const conf = WORK_MODES.find((m) => m.key === modeKey) ?? WORK_MODES[0];
+    worksMode[mid] = modeKey;
+    worksLoading[mid] = true;
+    try {
+      const id = await wsId();
+      if (!id) return;
+      const res = await api.get<{ works: MonitorWork[] }>(
+        `/workspaces/${id}/benchmark/account-monitors/${mid}/works?mode=${conf.mode}&limit=${conf.limit}`,
+      );
+      worksById[mid] = res?.works ?? [];
+    } catch (e: any) {
+      notify(e?.message ?? '作品加载失败');
+    } finally {
+      worksLoading[mid] = false;
+    }
+  };
+
+  const toggleWorks = async (mid: string) => {
+    if (worksById[mid]) { delete worksById[mid]; delete worksMode[mid]; return; }
+    await loadWorks(mid, 'latest3');
+  };
+
+  const loadReport = async (mid: string) => {
+    if (reportLoading[mid]) return; // 正在加载中，忽略重复点击
+    if (reportById[mid]) { reportById[mid] = null; return; }
+    reportLoading[mid] = true;
+    try {
+      const id = await wsId();
+      if (!id) return;
+      reportById[mid] = await api.get(`/workspaces/${id}/benchmark/account-monitors/${mid}/report`);
+    } catch (e: any) {
+      notify(e?.message ?? '报告加载失败');
+    } finally {
+      reportLoading[mid] = false;
+    }
+  };
+
+  const addAccount = async (payload: { url?: string; name?: string; note?: string }) => {
+    const id = await wsId();
+    if (!id) return;
+    const acc = await api.post(`/workspaces/${id}/benchmark/account-monitors`, payload);
+    await loadAccounts();
+    notify(`已添加监控账号：${acc?.name ?? payload.name ?? payload.url}`);
+    return acc;
+  };
+
+  const removeAccount = async (mid: string) => {
+    const id = await wsId();
+    if (!id) return;
+    await api.del(`/workspaces/${id}/benchmark/account-monitors/${mid}`);
+    delete worksById[mid];
+    delete reportById[mid];
+    await loadAccounts();
+    notify('已移除监控账号');
+  };
+
+  /** 01 博主卡：加入对标并采集（后端会顺手起一个采集任务） */
+  const followCreator = async (c: SectorCreator, macro: string) => {
+    const id = await wsId();
+    if (!id) return;
+    const url = c.sec_uid
+      ? `https://www.douyin.com/user/${c.sec_uid}`
+      : c.best_url;
+    try {
+      await api.post(`/workspaces/${id}/benchmark/account-monitors/follow`, {
+        url, name: c.name, followers: c.followers, note: `sector:${macro}`,
+      });
+      notify(`已加入对标并采集：${c.name}`);
+      await loadAccounts();
+    } catch (e: any) {
+      notify(e?.message ?? '加入对标失败');
+    }
+  };
+
+  /** 单账号同步：后端返回 job_id，轮询到 done/error 后刷新账号壳 */
+  const syncAccount = async (mid: string) => {
+    const id = await wsId();
+    if (!id) return;
+    const job = await api.post<{ job_id?: string }>(`/workspaces/${id}/benchmark/account-monitors/${mid}/sync`, {});
+    const jid = job?.job_id;
+    if (jid) {
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const st = await api.get<{ status: string; error?: string }>(`/workspaces/${id}/video-intel/fetch/status/${jid}`);
+        if (st?.status === 'done') break;
+        if (st?.status === 'error') throw new Error(st.error || '同步失败');
+      }
+    }
+    await loadAccounts();
+    delete worksById[mid];
+    delete reportById[mid];
+    notify('同步完成');
+  };
+
+  const isFollowed = (c: SectorCreator) =>
+    accounts.value.some((a) => (c.sec_uid && a.url?.includes(c.sec_uid)) || a.name === c.name);
+
+  return {
+    summary, summaryLoading, summaryError, showSummarySkeleton,
+    accounts, accountsLoading, accountsError, showAccountsSkeleton,
+    creators, creatorsLoading, showCreatorsSkeleton, drill,
+    worksById, worksLoading, worksMode, reportById, reportLoading,
+    loadSummary, loadAccounts, loadFirstScreen,
+    loadCreators, clearDrill,
+    loadWorks, toggleWorks, loadReport,
+    addAccount, removeAccount, followCreator, isFollowed, syncAccount,
+  };
+}

@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { CollectorAdapter, VideoItem, VideoSource } from './video-intel.adapter';
+import { ChannelHealth, CollectorAdapter, VideoItem, VideoSource } from './video-intel.adapter';
 
 /**
  * 真实采集适配器：直接调用 ai.shunchi.vip 同款 Apify actor。
@@ -23,8 +23,46 @@ export class ApifyDouyinAdapter implements CollectorAdapter {
   private actorId = (process.env.APIFY_ACTOR_ID ?? 'selleraim.com~douyin-pro-scraper').trim();
   private commentsActor = (process.env.APIFY_COMMENTS_ACTOR_ID ?? 'atomus~douyin-scraper').trim();
 
+  /**
+   * 通道故障状态。只有「再试也没用」的错误才记下来：
+   * 额度耗尽、鉴权失败。网络抖动、单次超时不记，否则一次抖就把通道关掉。
+   */
+  private fault: { reason: string; fatal: boolean } | null = null;
+  private lastOkAt = '';
+
   get configured() {
     return !!this.token;
+  }
+
+  health(): ChannelHealth {
+    if (!this.token) return { available: false, reason: '未配置 APIFY_API_TOKEN', fatal: true };
+    if (this.fault) {
+      return { available: false, reason: this.fault.reason, fatal: this.fault.fatal, last_ok_at: this.lastOkAt };
+    }
+    return { available: true, last_ok_at: this.lastOkAt };
+  }
+
+  /**
+   * 从 Apify 的错误响应里认出「通道级故障」。
+   *
+   * 实测的两种形态：
+   *   403 {"error":{"type":"platform-feature-disabled","message":"Monthly usage hard limit exceeded"}}
+   *   非数组 {"error_kind":"free_tier_limit", ...}
+   * 两者都是额度问题，充值/换周期才会好，属于 fatal。
+   */
+  private classifyFailure(status: number, data: any, text: string): { reason: string; fatal: boolean } | null {
+    const type = String(data?.error?.type ?? data?.error_kind ?? '');
+    const msg = String(data?.error?.message ?? data?.reason ?? data?.message ?? text.slice(0, 160));
+    if (type === 'platform-feature-disabled' || type === 'free_tier_limit' || /usage hard limit/i.test(msg)) {
+      return { reason: `Apify 额度已用尽（${msg}），需充值或等下个计费周期`, fatal: true };
+    }
+    if (status === 401 || status === 403) {
+      return { reason: `Apify 鉴权失败（HTTP ${status}）：${msg}`, fatal: true };
+    }
+    if (status === 429) {
+      return { reason: `Apify 限流（HTTP 429），稍后重试`, fatal: false };
+    }
+    return null;
   }
 
   private async run(actor: string, payload: any): Promise<any[]> {
@@ -43,13 +81,26 @@ export class ApifyDouyinAdapter implements CollectorAdapter {
     } catch {
       throw new Error(`Apify ${actor} 非 JSON 响应 (${res.status}): ${text.slice(0, 160)}`);
     }
+    // 故障分类先于抛错：把「再试也没用」和「这次运气不好」分开记录
+    const fault = this.classifyFailure(res.status, data, text);
+    if (fault) {
+      // fatal 才落到通道状态上；429 之类只影响本次请求，不关通道
+      if (fault.fatal) this.fault = fault;
+      else this.logger.warn(fault.reason);
+    }
+
     if (!res.ok && res.status !== 201) {
       throw new Error(`Apify ${actor} 返回 ${res.status}: ${JSON.stringify(data).slice(0, 200)}`);
     }
     if (!Array.isArray(data)) {
-      if (data?.error_kind === 'free_tier_limit') throw new Error(`Apify ${actor} 需要付费套餐: ${data.reason ?? ''}`);
       throw new Error(`Apify ${actor} 返回非数组: ${JSON.stringify(data).slice(0, 200)}`);
     }
+    // 成功一次就说明通道是通的：清掉旧故障，免得额度恢复后还一直以为不可用
+    if (this.fault) {
+      this.logger.log(`Apify 通道恢复：${this.fault.reason} 已解除`);
+      this.fault = null;
+    }
+    this.lastOkAt = new Date().toISOString();
     return data;
   }
 
@@ -116,10 +167,24 @@ export class ApifyDouyinAdapter implements CollectorAdapter {
   async fetchHotBoard(max: number): Promise<VideoItem[]> {
     // 目标站同款：多关键词 search + sortType=_1 热度排序，按 aweme_id 合并
     const keywords = ['AI 自动化', '创业', '职场干货', '短视频运营'];
-    const batches = await Promise.all(keywords.map((kw) =>
-      this.runMain({ mode: 'search', keywords: [kw], sortType: '_1', maxItemsPerInput: Math.max(2, Math.ceil(max / keywords.length)) })
-        .catch((e) => { this.logger.warn(`热榜关键词「${kw}」抓取失败: ${(e as Error).message}`); return []; }),
-    ));
+    // 并发前先看一眼通道：额度耗尽时不必再发这 4 个请求
+    if (!this.health().available) throw new Error(this.health().reason ?? 'Apify 通道不可用');
+    // 串行而不是 Promise.all：通道级故障时并发会把 4 个关键词全部打出去，
+    // 白烧 4 次调用。串行下第一个失败就能确认通道状态，最多损失 1 次。
+    const batches: any[][] = [];
+    for (const kw of keywords) {
+      try {
+        batches.push(await this.runMain({ mode: 'search', keywords: [kw], sortType: '_1', maxItemsPerInput: Math.max(2, Math.ceil(max / keywords.length)) }));
+      } catch (e) {
+        this.logger.warn(`热榜关键词「${kw}」抓取失败: ${(e as Error).message}`);
+        batches.push([]);
+        // 致命故障：不再试剩下的关键词
+        if (!this.health().available) break;
+      }
+    }
+    if (!batches.some((b) => b.length) && !this.health().available) {
+      throw new Error(this.health().reason ?? 'Apify 通道不可用');
+    }
     const items: (VideoItem | null)[] = [];
     batches.forEach((rows, i) => {
       for (const r of rows) items.push(this.toItem(r, 'hot_board', { keyword: keywords[i] }));
@@ -128,6 +193,7 @@ export class ApifyDouyinAdapter implements CollectorAdapter {
   }
 
   async fetchByKeywords(kws: string[], max: number): Promise<VideoItem[]> {
+    if (!this.health().available) throw new Error(this.health().reason ?? 'Apify 通道不可用');
     const per = Math.max(2, Math.ceil(max / Math.max(1, kws.length)));
     const batches = await Promise.all(kws.map((kw) =>
       this.runMain({ mode: 'search', keywords: [kw], sortType: '_1', maxItemsPerInput: per })

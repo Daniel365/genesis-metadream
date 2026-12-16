@@ -44,13 +44,8 @@ const SOURCE_COLOR: Record<string, string> = {
 
 export const sourceColor = (s: string) => SOURCE_COLOR[normalizePlatform(s)] ?? 'bg-muted-foreground';
 
-export const formatTime = (value?: string) => {
-  if (!value) return '—';
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('zh-CN', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  });
-};
+/** 时间格式统一在 media/shared 里，这里只是保持原有导出名 */
+export { formatTime } from '~/components/media/shared';
 
 export interface SideTreeGroup {
   value: string;

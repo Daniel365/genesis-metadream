@@ -193,7 +193,7 @@
 </template>
 
 <script setup lang="ts">
-import { Blocks, BookOpen, ChevronsUpDown, Gem, Package, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
+import { Blocks, BookOpen, ChevronsUpDown, Download, Gem, Package, SlidersHorizontal, Sparkles, Ticket } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 
 defineProps<{ open?: boolean; collapsed?: boolean }>();
@@ -239,6 +239,7 @@ const studioBase = [
 ];
 const resourcesBase = [
   { label: '素材库', path: '/library', icon: Package },
+  { label: '资源', path: '/resources', icon: Download },
   { label: '技能管理', path: '/skills', icon: Sparkles },
   { label: 'IP 风格', path: '/styles', icon: Sparkles },
 ];
