@@ -1,0 +1,19 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "metadream-web",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@metadream/web", "dev"],
+      "port": 3201,
+      "env": { "MD_WEB_PORT": "3201", "PORT": "3202" }
+    },
+    {
+      "name": "metadream-api",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["--filter", "@metadream/api", "dev"],
+      "port": 3202,
+      "env": { "PORT": "3202" }
+    }
+  ]
+}
