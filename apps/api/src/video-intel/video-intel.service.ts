@@ -10,7 +10,10 @@ import { CollectHub } from '../collect/collect-hub.service';
 import { Scene } from '../collect/channel.contract';
 import { fromLegacy } from '../collect/bridge';
 import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
+import { GatewayProxyService } from '../collect/gateway-proxy.service';
+import { toVideoItems } from '../collect/gateway-item';
 import {
+  ChannelHealth,
   ChannelSpec,
   SeedFixtureAdapter,
   UpstreamApiAdapter,
@@ -26,6 +29,7 @@ export class VideoIntelService implements OnModuleInit {
   private readonly logger = new Logger(VideoIntelService.name);
   private apifyReady = false;
   private upstreamReady = false;
+  private gatewayReady = false;
 
   constructor(
     private readonly db: StorageService,
@@ -38,13 +42,16 @@ export class VideoIntelService implements OnModuleInit {
     private readonly tikhub: TikHubAdapter,
     private readonly hub: CollectHub,
     private readonly direct: DirectDouyinAdapter,
+    private readonly gateway: GatewayProxyService,
   ) {
     this.apifyReady = this.apify.configured;
     this.upstreamReady = this.proxy.configured;
+    this.gatewayReady = this.gateway.configured;
     // 通道优先级只在 channels() 里排一次；这里只把启动时的配置情况打进日志
     this.logger.log(
       `采集通道: TikHub ${this.tikhub.configured ? 'on' : 'off'} · `
-      + `Apify ${this.apifyReady ? 'on' : 'off'} · 上游代理 ${this.upstreamReady ? 'on' : 'off'} · 种子常备`,
+      + `Apify ${this.apifyReady ? 'on' : 'off'} · 上游代理 ${this.upstreamReady ? 'on' : 'off'} · `
+      + `自建网关 ${this.gatewayReady ? 'on' : 'off'} · 种子常备`,
     );
   }
 
@@ -328,6 +335,71 @@ export class VideoIntelService implements OnModuleInit {
           accounts: (ids, max) => this.apify.fetchByAccounts(ids, max),
           // Apify 的 fetchByUrl 返回单条，统一成数组
           url: async (url) => [await this.apify.fetchByUrl(url)],
+        },
+      });
+    }
+    // 自建网关排在第三方上游之前：同一个平台有两条路时优先走自己的，
+    // 因为 gateway 的计费、配额、审计都在自己手里，而上游 token 随时可能过期。
+    if (this.gatewayReady) {
+      // health 必须是一个「会被调用当场改」的对象，不能写死 available: true。
+      // CollectHub 的降级规则是：通道自报可用却抛错 = 调用方 bug，直接向上抛不降级。
+      // 写死可用的话，gateway 一挂就会把整次采集打死，而不是回落到下一条通道。
+      // bridge 的 health: () => ch.health 返回的是同一个引用，所以原地改字段即可生效。
+      const health: ChannelHealth = { available: true };
+      const markOk = () => {
+        health.available = true;
+        health.fatal = false;
+        health.reason = undefined;
+        health.last_ok_at = new Date().toISOString();
+      };
+      const markDown = (e: unknown) => {
+        // 鉴权/连不上属于通道级故障：标记不可用，让 hub 降级到 tikhub/apify，
+        // 而不是把这次任务判死。其它错误（解析 bug）原样抛出。
+        health.available = false;
+        health.fatal = true;
+        health.reason = `自建网关调用失败：${(e as Error).message}`;
+      };
+      // 参数原样透传：这些 run 方法的签名各不相同（hot 只吃 max，url 只吃 link），
+      // 包一层只为维护健康状态，不能顺手改它们的调用约定。
+      const guard = <A extends any[], T>(fn: (...args: A) => Promise<T>) =>
+        async (...args: A): Promise<T> => {
+          try {
+            const out = await fn(...args);
+            markOk();
+            return out;
+          } catch (e) {
+            markDown(e);
+            throw e;
+          }
+        };
+      list.push({
+        name: 'genesis_gateway',
+        health,
+        run: {
+          // 热榜走 gateway 的组合场景：它内部出词 → 逐词搜 → 去重，
+          // 对外返回的仍是作品列表，与本通道其它方法的形状一致。
+          hot: guard((max: number) =>
+            this.gateway.hotContent('douyin', max, 3).then((r) => toVideoItems(r.items, 'hot_board')),
+          ),
+          keywords: guard(async (kws: string[], max: number) => {
+            const out: VideoItem[] = [];
+            for (const kw of kws) {
+              const r = await this.gateway.search('douyin', kw, max);
+              out.push(...toVideoItems(r.items, 'keyword', { keyword: kw }));
+            }
+            return out;
+          }),
+          accounts: guard(async (ids: string[], max: number) => {
+            const out: VideoItem[] = [];
+            for (const id of ids) {
+              const r = await this.gateway.search('douyin', id, max);
+              out.push(...toVideoItems(r.items, 'account', { account_id: id }));
+            }
+            return out;
+          }),
+          url: guard((link: string) =>
+            this.gateway.url(link).then((r) => toVideoItems(r.items, 'url')),
+          ),
         },
       });
     }

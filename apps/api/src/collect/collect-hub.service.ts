@@ -24,15 +24,20 @@ import {
 /** 场景 × 平台的优先链。按 name 匹配 CollectChannel.name */
 const PRIORITY: Record<Scene, string[]> = {
   // 免费直连在抖音的 url/profile/download 场景永远第一：这是成本纪律
-  url: ['direct_douyin', 'tikhub', 'redfox', 'apify_douyin', 'upstream_proxy'],
-  download: ['direct_douyin', 'tikhub', 'redfox', 'upstream_proxy'],
-  profile: ['direct_douyin', 'tikhub', 'redfox', 'upstream_proxy'],
-  // 直连拿不到作品列表（Argus 签名），必须靠供应商
-  // 直连热榜免签名（实测 50 条），免费且实时，排在供应商前面
-  hot: ['direct_douyin', 'redfox', 'tikhub', 'apify_douyin', 'upstream_proxy', 'seed_fixture'],
-  search: ['tikhub', 'redfox', 'apify_douyin', 'upstream_proxy'],
-  accounts: ['tikhub', 'redfox', 'apify_douyin', 'upstream_proxy'],
-  comments: ['tikhub', 'redfox', 'apify_douyin'],
+  url: ['direct_douyin', 'genesis_gateway', 'tikhub', 'redfox', 'apify_douyin', 'upstream_proxy'],
+  download: ['direct_douyin', 'genesis_gateway', 'tikhub', 'redfox', 'upstream_proxy'],
+  profile: ['direct_douyin', 'genesis_gateway', 'tikhub', 'redfox', 'upstream_proxy'],
+  // 热榜场景要的是「作品」，不是「词」。
+  // direct_douyin 的热榜免签名、免费、实时，但它只给词，包成作品形状后
+  // aweme_id 是 hot_xxx、作者与视频地址全空——那不是内容，喂给选题流只会污染库存
+  // （曾一次性落库 30 条这种行）。自建网关的热榜是组合场景：内部出词→逐词搜→去重，
+  // 返回的是真作品，所以排第一；direct 退到网关之后当兜底。
+  hot: ['genesis_gateway', 'direct_douyin', 'redfox', 'tikhub', 'apify_douyin', 'upstream_proxy', 'seed_fixture'],
+  // 自建网关排在第三方上游之前：同一个平台有两条路时优先走自己的，
+  // 因为 gateway 的计费、配额、审计都在自己手里，上游 token 随时可能过期。
+  search: ['genesis_gateway', 'tikhub', 'redfox', 'apify_douyin', 'upstream_proxy'],
+  accounts: ['genesis_gateway', 'tikhub', 'redfox', 'apify_douyin', 'upstream_proxy'],
+  comments: ['genesis_gateway', 'tikhub', 'redfox', 'apify_douyin'],
 };
 
 export interface SpendLedger {

@@ -34,8 +34,15 @@ export interface HotWord {
 export class DirectDouyinAdapter implements CollectChannel {
   readonly name = 'direct_douyin';
   readonly costPerCall = 0;
+  // 注意：这里**不声明** hot。
+  // 直连的榜单接口给的是词（word / hot_value / video_count），不是作品：
+  // 没有 aweme_id、没有作者、没有播放地址。把它包成 VideoItem 塞进选题流，
+  // 库存里就会出现一批「作者为空、视频地址为空、id 是 hot_123」的行，
+  // 而且它们永远命中不了去重之外的任何后续环节（总结、拆解、封面都得要真作品）。
+  // 热榜场景交给 genesis_gateway 的组合热榜：它内部出词→逐词搜→去重，返回真作品。
+  // hotWords() 仍保留为公开方法，谁要「词」可以直接调，不必经过场景路由。
   readonly supports = [
-    { platform: 'douyin' as Platform, scenes: ['hot', 'url', 'profile', 'download'] as any[] },
+    { platform: 'douyin' as Platform, scenes: ['url', 'profile', 'download'] as any[] },
   ];
 
   private fault: { reason: string; fatal: boolean } | null = null;

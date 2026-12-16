@@ -50,6 +50,11 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     fallback: 'https://ai.shunchi.vip/api/v1',
   },
   { key: 'VIDEO_INTEL_UPSTREAM_TOKEN', group: 'collect', label: '上游 Token', desc: '上游登录态 mw_token', secret: true },
+  {
+    key: 'GATEWAY_URL', group: 'collect', label: '自建网关地址', desc: 'genesis-gateway 的 API 根地址（自建采集与计费）',
+    fallback: 'http://127.0.0.1:3101/api',
+  },
+  { key: 'GATEWAY_KEY', group: 'collect', label: '自建网关 Key', desc: 'genesis-gateway 的 API Key，在网关 /keys 页面创建', secret: true },
   { key: 'TIKHUB_API_KEY', group: 'collect', label: 'TikHub 令牌', desc: '发现层：热榜/搜索/账号作品，一个 key 覆盖多平台，自己带签名', secret: true },
   {
     key: 'TIKHUB_BASE_URL', group: 'collect', label: 'TikHub 地址', desc: 'TikHub API 根地址',
