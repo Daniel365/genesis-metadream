@@ -1,6 +1,6 @@
 <template>
   <div class="page-stack">
-    <PageHeader title="复盘" description="导入账号作品数据，按播放、涨粉、互动看相对位置，再决定下周做什么。">
+    <PageHeader eyebrow="STAGE 06 · 复盘" title="复盘" description="导入账号作品数据，按播放、涨粉、互动看相对位置，再决定下周做什么。">
       <template #actions>
         <Button size="sm" @click="navigateTo('/repurpose')">去一稿多吃 →</Button>
         <Button size="sm" :disabled="busy" @click="load">刷新</Button>
@@ -18,16 +18,13 @@
       </template>
       <div class="flex flex-wrap gap-1.5">
         <template v-if="showReviewSkeleton"><Skeleton variant="line" class="h-7 w-28 rounded-full" /><Skeleton variant="line" class="h-7 w-24 rounded-full" /></template>
-        <template v-else>
-          <button
-            v-for="a in accounts"
-            :key="a.id"
-            type="button"
-            :class="cn('rounded-full border px-3 py-1 text-[12.5px]', activeAccount === a.id ? 'border-accent bg-selected font-semibold text-accent' : 'border-border text-muted')"
-            @click="activeAccount = a.id"
-          >{{ a.handle }}</button>
-          <span v-if="!accounts.length" class="text-[12.5px] text-muted">还没有添加{{ platformLabel('douyin') }}账号。</span>
-        </template>
+        <ChipGroup
+          v-else
+          v-model="activeAccount"
+          :options="accounts.map((a) => ({ key: a.id, label: a.handle }))"
+          aria-label="选择复盘账号"
+          :empty-text="`还没有添加${platformLabel('douyin')}账号。`"
+        />
       </div>
     </Panel>
 
@@ -43,6 +40,26 @@
           </template>
           <Stat v-else v-for="k in kpis" :key="k.label" :label="k.label" :value="k.value" :description="k.hint" />
         </div>
+        <div v-if="flow.length" class="mt-3.5 grid gap-2" aria-label="近期数据流转漏斗">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <strong class="text-[12.5px]">数据流转</strong>
+            <span class="text-[11.5px] text-muted">近 {{ days }} 天从曝光到涨粉的逐级转化效率</span>
+          </div>
+          <div class="flex items-stretch gap-1">
+            <template v-for="(s, i) in flow" :key="s.key">
+              <div class="grid min-w-0 flex-1 content-start gap-1 rounded-[9px] border border-border px-2 py-1.5" :class="i === 0 ? 'bg-secondary/40' : ''">
+                <span class="truncate text-[11px] text-muted">{{ s.label }}</span>
+                <span class="font-mono text-[12px] font-semibold" :class="s.pct >= 0.05 ? 'text-accent' : 'text-muted'">{{ fmtRate(s.pct) }}</span>
+                <b class="text-[11.5px] font-medium">{{ s.abs }}</b>
+                <div class="h-1 overflow-hidden rounded-full bg-secondary">
+                  <div class="h-full rounded-full" :class="i === flow.length - 1 ? 'bg-accent' : 'bg-primary'" :style="{ width: `${s.bar}%` }" />
+                </div>
+              </div>
+              <span v-if="i < flow.length - 1" class="self-center text-[11px] text-muted/60">→</span>
+            </template>
+          </div>
+        </div>
+
         <details class="mt-3 rounded-[10px] border border-border px-3 py-2">
           <summary class="cursor-pointer text-[12px] font-semibold text-muted">更多指标</summary>
           <div class="mt-2 grid grid-cols-2 gap-1.5 text-[12px] text-muted sm:grid-cols-3">
@@ -54,9 +71,9 @@
 
       <Panel title="用户画像" description="年龄、性别、地域与兴趣分布。">
         <div v-if="showReviewSkeleton" class="grid gap-2"><Skeleton variant="line" v-for="i in 4" :key="i" class="h-5" /></div>
-        <div v-else-if="metrics?.audience" class="grid gap-2 text-[12.5px]">
-          <div v-for="(v, k) in metrics.audience" :key="k" class="flex items-center justify-between gap-2 border-b border-border pb-1.5 last:border-0">
-            <span class="text-muted">{{ AUDIENCE_LABEL[k] ?? k }}</span><b>{{ v }}</b>
+        <div v-else-if="audienceRows.length" class="grid gap-2 text-[12.5px]">
+          <div v-for="row in audienceRows" :key="row.key" class="flex items-center justify-between gap-2 border-b border-border pb-1.5 last:border-0">
+            <span class="text-muted">{{ row.label }}</span><b>{{ row.value }}</b>
           </div>
         </div>
         <p v-else class="text-[12.5px] text-muted">导入账号数据后显示画像。</p>
@@ -141,8 +158,8 @@
       <p class="text-[12.5px] text-muted">添加账号后可以生成下周方案，确认的排期也会在这里显示。</p>
     </Panel>
 
-    <details class="rounded-[14px] border border-border bg-paper px-4 py-3">
-      <summary class="cursor-pointer text-[13px] font-semibold">评分怎么算</summary>
+    <details class="rounded-[14px] border border-border bg-card px-4 py-3">
+      <summary class="cursor-pointer text-[13px] font-semibold">评分怎么算 <span class="ml-1 font-normal text-muted">播放 35% · 涨粉 25% · 点赞 20% · 收藏 15% · 评论 5%</span></summary>
       <div class="mt-2 grid gap-1.5 text-[12px] leading-relaxed text-muted">
         <p>播放 35% · 涨粉 25% · 点赞 20% · 收藏 15% · 评论 5%</p>
         <p>综合对比账号全期与同期作品的相对位置：按播放/阅读 35%、涨粉 25%、点赞 20%、收藏 15%、评论 5% 加权，并结合同期中位数对数比值拉开梯队（12–97 分）。缺失的指标不计入分母，按其余可用指标重算权重。</p>
@@ -179,6 +196,15 @@ const stageOn = computed(() => stageEnabled('review'));
 const workspace = useWorkspace();
 
 const AUDIENCE_LABEL: Record<string, string> = { age: '年龄', gender: '性别', region: '地域', interest: '兴趣' };
+
+/** 后端 audience 目前只返回字符串值，归一成可渲染的行；空值直接不显示，避免出现空行 */
+const audienceRows = computed(() => {
+  const a = metrics.value?.audience;
+  if (!a || typeof a !== 'object') return [];
+  return Object.entries(a as Record<string, unknown>)
+    .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+    .map(([k, v]) => ({ key: k, label: AUDIENCE_LABEL[k] ?? k, value: String(v) }));
+});
 
 const accounts = ref<any[]>([]);
 const activeAccount = ref('');
@@ -245,6 +271,25 @@ const moreMetrics = computed(() => {
   return defs.map((d: any) => ({ label: d.label, value: metricValue(d.key) }));
 });
 const topPosts = computed(() => (metrics.value?.posts ?? []).filter((p: any) => (p.score ?? 0) >= 45).slice(0, 5));
+
+/** 数据流转漏斗：曝光→点赞→收藏→评论→涨粉，比率全由 totals 现算，无额外后端 */
+const fmtRate = (p: number) => (p >= 1 ? '100%' : p >= 0.01 ? `${(p * 100).toFixed(1)}%` : p > 0 ? `${(p * 100).toFixed(2)}%` : '0%');
+const flow = computed(() => {
+  const t = metrics.value?.totals;
+  if (!t?.plays) return [];
+  const steps = [
+    { key: 'plays', label: '播放曝光', abs: t.plays ?? 0 },
+    { key: 'likes', label: '点赞认可', abs: t.likes ?? 0 },
+    { key: 'saves', label: '收藏沉淀', abs: t.saves ?? 0 },
+    { key: 'comments', label: '评论互动', abs: t.comments ?? 0 },
+    { key: 'fans', label: '新增粉丝', abs: t.fans_delta ?? 0 },
+  ];
+  return steps.map((s, i) => {
+    const pct = i === 0 ? 1 : s.abs / (t.plays || 1);
+    // sqrt 压缩：后段比率极小（如粉播比 0.8%）仍可见，纯线性会让最后几格归零
+    return { ...s, pct, bar: Math.min(100, Math.max(6, Math.sqrt(Math.max(0, pct)) * 180)) };
+  });
+});
 
 const calendarCells = computed(() => {
   const month = calendar.value?.month ?? new Date().toISOString().slice(0, 7);

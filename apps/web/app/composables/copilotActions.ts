@@ -393,7 +393,9 @@ export const COPILOT_ACTIONS: Record<AgentActionType, CopilotActionDefinition> =
         ratio,
         resolution,
         model,
-        voice: value(params.voice) || 'Tingting',
+        // 模型没指定音色就不传，由后端按工作台默认解析（→ 全局 → 内置兜底）；
+        // 前端别自己填死一个 key，否则用户改了默认音色这里还在用旧值。
+        voice: value(params.voice) || undefined,
         source_id: contentId || topicId || undefined,
         source_type: sourceType,
         content_id: contentId || undefined,

@@ -72,18 +72,23 @@
         @action="onRisingAction"
       />
 
-      <!-- 精简结果条 + 单一「筛选」入口（带激活数角标）；筛选控件全部收进右侧 Drawer -->
-      <SourceFilterBar
-        :active-count="activeCount"
-        :total="items.length"
-        :visible="boardItems.length"
-        :active-chips="activeChips"
-        :sort="filters.sort"
-        @open="filterDrawerOpen = true"
-        @remove="removeChip"
-        @clear="resetFilters"
-        @sort="filters.sort = $event"
-      />
+      <!--
+        结果条 + 筛选入口：吸顶。
+        选题页不做左侧常驻筛选栏——筛选控件全部在右侧抽屉里，由这一条的「筛选」按钮打开。
+      -->
+      <div class="sticky top-0 z-20 -mx-1 bg-background/95 px-1 py-1 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+        <SourceFilterBar
+          :active-count="activeCount"
+          :total="items.length"
+          :visible="boardItems.length"
+          :active-chips="activeChips"
+          :sort="filters.sort"
+          @open="filterDrawerOpen = true"
+          @remove="removeChip"
+          @clear="resetFilters"
+          @sort="filters.sort = $event"
+        />
+      </div>
 
       <!-- 看板：默认展开，列表直接可见（收起只是可选动作） -->
       <CollapsibleModule

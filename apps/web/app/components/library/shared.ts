@@ -71,7 +71,17 @@ export const groupByTimeline = (items: LibraryItem[], now = new Date()): Timelin
 
   for (const item of sorted) {
     const date = new Date(item.createdAt);
-    if (Number.isNaN(date.getTime())) continue;
+    // 时间无效的条目不能丢：归到「时间未知」，否则封面卡按时间分组会少卡片
+    if (Number.isNaN(date.getTime())) {
+      let unknown = byKey.get('unknown');
+      if (!unknown) {
+        unknown = { key: 'unknown', label: '时间未知', items: [] };
+        byKey.set('unknown', unknown);
+        groups.push(unknown);
+      }
+      unknown.items.push(item);
+      continue;
+    }
     const dayStart = startOfDay(date);
     const diffDays = Math.round((today - dayStart) / 86400000);
 

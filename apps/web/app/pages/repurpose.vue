@@ -20,7 +20,7 @@
       <span v-if="busy" class="self-center text-[11.5px] text-muted">正在处理…</span>
     </div>
 
-    <div class="grid gap-4 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
+    <div class="grid items-start gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <Panel>
         <template #header><h2 class="text-[15px] font-bold">生成{{ repurposeFormatLabel(format) }}</h2></template>
         <div class="grid gap-3">
@@ -42,21 +42,19 @@
             <Label label="图卡画幅">
               <Segmented v-model="imageRatio" :options="imageRatioOptions" />
             </Label>
-            <div class="grid gap-3 sm:grid-cols-2">
-              <Label label="清晰度">
-                <Segmented v-model="imageResolution" :options="imageResolutionOptions" />
-              </Label>
-              <Label label="出图模型">
-                <Select :model-value="imageModel" @update:model-value="pickImageModel($event as ModelKey)">
-                  <optgroup label="内置">
-                    <option v-for="m in imageModelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
-                  </optgroup>
-                  <optgroup v-if="imageModelOptions.some((x) => x.custom)" label="自定义">
-                    <option v-for="m in imageModelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
-                  </optgroup>
-                </Select>
-              </Label>
-            </div>
+            <Label label="清晰度">
+              <Segmented v-model="imageResolution" :options="imageResolutionOptions" />
+            </Label>
+            <Label label="出图模型">
+              <Select :model-value="imageModel" @update:model-value="pickImageModel($event as ModelKey)">
+                <optgroup label="内置">
+                  <option v-for="m in imageModelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </optgroup>
+                <optgroup v-if="imageModelOptions.some((x) => x.custom)" label="自定义">
+                  <option v-for="m in imageModelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                </optgroup>
+              </Select>
+            </Label>
           </template>
           <Label label="改写要求（选填）"><Textarea v-model="requirements" rows="3" maxlength="3000" placeholder="希望强调的重点、需要的结构" smart target-id="repurpose.requirement" field-hint="改写要求" ai-mode="polish" /></Label>
           <p class="rounded-[10px] bg-selected/50 px-3 py-2 text-[11px] leading-relaxed text-muted">
@@ -311,7 +309,8 @@ const renderPreview = async () => {
   const id = workspace.value?.id;
   if (!id || !result.value?.id) return;
   try {
-    const res = await fetch(`http://localhost:3101/api/workspaces/${id}/repurpose/${result.value.id}/preview?theme=${theme.value}`, { credentials: 'include' });
+    const apiBase = useRuntimeConfig().public.apiBase || '/api';
+    const res = await fetch(`${apiBase}/workspaces/${id}/repurpose/${result.value.id}/preview?theme=${theme.value}`, { credentials: 'include' });
     resultHtml.value = await res.text();
   } catch {
     resultHtml.value = `<pre>${result.value.body ?? ''}</pre>`;

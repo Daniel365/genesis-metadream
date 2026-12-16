@@ -9,31 +9,20 @@
  */
 import type { Component } from 'vue';
 import {
-  Blocks,
-  BookOpen,
-  ChartNoAxesCombined,
-  Clapperboard,
   Compass,
-  Download,
   FilePlus,
   FolderOpen,
-  Gem,
-  Images,
-  Library,
   Link2,
-  Package,
   PanelLeftClose,
-  PenTool,
   PlugZap,
   RefreshCw,
-  Repeat2,
   ScanSearch,
-  Settings,
   Sparkles,
   SunMoon,
-  Ticket,
   UserRound,
 } from 'lucide-vue-next';
+import { NAV_TREE, flattenNav } from '~/lib/nav-config';
+import { navIcon } from '~/lib/nav-icons';
 
 export type CommandGroup = '导航' | '页面操作' | '工具与设置' | 'AI助手';
 
@@ -93,43 +82,26 @@ const bridge: CommandBridge = {
 export const setCommandBridge = (next: Partial<CommandBridge>) => Object.assign(bridge, next);
 export const getCommandBridge = () => bridge;
 
-const navCommand = (
-  id: string,
-  title: string,
-  subtitle: string,
-  path: string,
-  icon: Component,
-  keywords: string[],
-  stage?: string,
-): AppCommand => ({
-  id,
-  title,
-  subtitle,
-  group: '导航',
-  icon,
-  keywords: [...keywords, path.replace(/^\//, '')],
-  when: stage ? () => getCommandBridge().stageOn(stage) : undefined,
-  run: () => getCommandBridge().navigate(path),
-});
+const FALLBACK_NAV_ICON: Component = Compass;
 
-/** 14 条导航命令：覆盖 AppSidebar 全部导航项（创作流程 6 + 工作室 5 + 资源 3） */
-const navCommands: AppCommand[] = [
-  navCommand('nav.sources', '选题', '采集素材、发现热点与低粉爆款', '/sources', Compass, ['选题', '素材', '采集', 'xuan ti', 'sources', 'topic'], 'sources'),
-  navCommand('nav.writing', '成稿', '按选题写稿、改写与定稿', '/writing', PenTool, ['成稿', '写稿', 'draft', 'writing'], 'writing'),
-  navCommand('nav.production', '成片', '生成与管理成片任务', '/production', Clapperboard, ['成片', '视频', 'production'], 'production'),
-  navCommand('nav.cover', '封面', '视频封面 · 标题方案与出图', '/cover', Images, ['封面', '视频封面', 'cover', '出图'], 'cover'),
-  navCommand('nav.repurpose', '一稿多吃', '定稿改公众号 / 小红书多端分发', '/repurpose', Repeat2, ['一稿多吃', '多端', 'repurpose'], 'repurpose'),
-  navCommand('nav.review', '复盘', '导入作品数据并生成下周方案', '/publish', ChartNoAxesCombined, ['复盘', '数据', 'publish', 'review'], 'review'),
-  navCommand('nav.tasks', '任务与成果', '查看采集与生成任务进度', '/tasks', Package, ['任务', '成果', 'tasks']),
-  navCommand('nav.billing', '会员与积分', '余额、积分与充值', '/billing', Gem, ['会员', '积分', '账单', '充值', 'billing']),
-  navCommand('nav.referral', '邀请奖励', '推广链接与返佣记录', '/referral', Ticket, ['邀请奖励', '返佣', 'referral']),
-  navCommand('nav.settings', '工作台设置', '外观、规则、成员与工作台管理', '/settings', Settings, ['设置', '工作台', 'settings']),
-  navCommand('nav.styles', 'IP风格', '提取运营档案，分析账号风格', '/styles', Sparkles, ['IP风格', 'ip', '风格分析']),
-  navCommand('nav.plugins', '插件管理', '扫描、启用与停用插件', '/plugins', Blocks, ['插件管理', '插件中心', 'plugin']),
-  navCommand('nav.library', '素材库', '浏览全部素材与稿件', '/library', Library, ['素材库', 'library', '素材']),
-  navCommand('nav.resources', '解析管理', '链接解析、去水印下载与主页采集', '/resources', Download, ['解析', '去水印', '下载', '资源', '主页', 'resources']),
-  navCommand('nav.help', '帮助手册', '五分钟跑通第一条稿', '/help', BookOpen, ['帮助手册', '帮助', 'help', '文档']),
-];
+/**
+ * 导航命令 = 侧栏菜单树 flatten（~/lib/nav-config.ts），不再手写第二份。
+ * 跳过无 path 的纯分组与只有 action 的运行时节点（插件中心走 page.plugins 命令）。
+ * icon 用白名单查表，未命中给 Compass 兜底（AppCommand.icon 是必填的 Component）。
+ */
+const navCommands: AppCommand[] = flattenNav(NAV_TREE).map((node) => {
+  const path = node.path as string;
+  return {
+    id: `nav.${node.key}`,
+    title: node.label,
+    subtitle: node.subtitle,
+    group: '导航',
+    icon: navIcon(node.icon) ?? FALLBACK_NAV_ICON,
+    keywords: [...(node.keywords ?? []), path.replace(/^\//, '')],
+    when: node.stage ? () => getCommandBridge().stageOn(node.stage as string) : undefined,
+    run: () => getCommandBridge().navigate(path),
+  };
+});
 
 /** 6 条页面操作命令：复用已有页面能力，不重写业务逻辑 */
 const actionCommands: AppCommand[] = [

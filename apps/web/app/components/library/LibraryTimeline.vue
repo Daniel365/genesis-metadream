@@ -4,9 +4,9 @@
     <section v-for="group in groups" :key="group.key" class="relative pb-5 last:pb-0">
       <span class="absolute -left-[23px] top-1.5 h-[9px] w-[9px] rounded-full border-2 border-primary bg-card shadow-sm" aria-hidden="true" />
       <header class="mb-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-        <h3 class="text-[13px] font-semibold">{{ group.label }}</h3>
-        <span v-if="group.sublabel" class="text-[10.5px] text-muted-foreground">{{ group.sublabel }}</span>
-        <span class="rounded-full bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{{ group.items.length }} 条</span>
+        <h3 class="text-[15px] font-semibold leading-snug">{{ group.label }}</h3>
+        <span v-if="group.sublabel" class="text-[11px] text-muted-foreground">{{ group.sublabel }}</span>
+        <span class="rounded-full bg-secondary px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">{{ group.items.length }} 条</span>
       </header>
       <div class="grid gap-1.5">
         <article

@@ -13,22 +13,35 @@
   -->
   <article
     :class="cn(
-      'group relative flex flex-col overflow-hidden rounded-xl border bg-card text-left transition duration-200',
+      'group relative flex overflow-hidden rounded-xl border bg-card text-left transition duration-200',
       'hover:-translate-y-0.5 hover:border-ring/60 hover:shadow-md',
       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
       selected ? 'border-primary ring-1 ring-primary/40' : 'border-border',
+      // 上下：封面在上、正文在下；左右：封面定宽在左、正文在右
+      horizontal ? 'flex-row' : 'flex-col',
     )"
     :data-media-id="item.id"
     :data-video-ready="videoReady ? '1' : '0'"
-    :tabindex="clickable ? 0 : undefined"
-    :role="clickable ? 'button' : undefined"
-    :aria-label="`预览 ${item.title}`"
-    @click="onBodyClick"
-    @keydown.enter.prevent="onBodyClick"
-    @keydown.space.prevent="onBodyClick"
+    :data-layout="horizontal ? 'horizontal' : 'vertical'"
   >
-    <!-- 封面：竖屏作品用 3:4，比 16:9 少裁两成画面 -->
-    <div :class="cn('relative w-full overflow-hidden bg-secondary', ratioClass)">
+    <!--
+      封面：竖屏作品用 3:4，比 16:9 少裁两成画面。
+      点封面一律打开预览（卡片本身的职责就是被点开看），批选/收藏按钮各自 @click.stop 吃掉自己的点击。
+      正文区域是否也能点由 clickable 控制，避免含菜单的卡片出现误触。
+    -->
+    <div
+      :class="cn(
+        'relative cursor-pointer overflow-hidden bg-secondary outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+        horizontal ? 'w-[92px] shrink-0 sm:w-[112px]' : 'w-full',
+        ratioClass,
+      )"
+      role="button"
+      tabindex="0"
+      :aria-label="`预览 ${item.title}`"
+      @click.stop="emit('open')"
+      @keydown.enter.prevent.stop="emit('open')"
+      @keydown.space.prevent.stop="emit('open')"
+    >
       <img
         v-if="coverSrc && !imageFailed"
         :src="coverSrc"
@@ -106,7 +119,13 @@
     </div>
 
     <!-- 正文：标题 / 一行元信息 / 一行动作 -->
-    <div class="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5">
+    <div
+      class="flex min-w-0 flex-1 flex-col gap-1.5 p-2.5"
+      :class="clickable && 'cursor-pointer'"
+      @click="onBodyClick"
+      @keydown.enter.prevent="onBodyClick"
+      @keydown.space.prevent="onBodyClick"
+    >
       <h3 class="line-clamp-2 min-h-[2.45em] text-[13.5px] font-semibold leading-[1.3]" :title="item.title">{{ item.title }}</h3>
 
       <p class="flex min-w-0 items-center gap-1 text-[11px] leading-none text-muted-foreground">
@@ -116,10 +135,13 @@
         <span v-if="kindLabel" class="ml-auto shrink-0 rounded bg-secondary px-1.5 py-0.5 font-sans text-[10px] leading-none text-secondary-foreground">{{ kindLabel }}</span>
       </p>
 
-      <div class="mt-auto flex items-center gap-1 pt-0.5">
+      <div class="mt-auto flex flex-wrap items-center gap-1 pt-0.5" @click.stop>
         <slot name="actions" />
       </div>
-      <slot name="footer" />
+      <!-- footer 常承载浮层菜单，点它不应冒泡成「打开详情」 -->
+      <div v-if="$slots.footer" @click.stop>
+        <slot name="footer" />
+      </div>
     </div>
   </article>
 </template>
@@ -143,10 +165,12 @@ const props = withDefaults(
     selected?: boolean;
     /** undefined = 不显示收藏按钮；true/false = 显示并反映状态 */
     favorite?: boolean;
-    /** 点正文打开预览；含交互元素的卡片（批选）可以关掉 */
+    /** 点正文也能打开预览；封面始终可点，这里只关正文误触 */
     clickable?: boolean;
+    /** 卡片形态：vertical = 封面在上（默认）；horizontal = 封面在左、正文在右 */
+    layout?: 'vertical' | 'horizontal';
   }>(),
-  { ratio: '3:4', stillLabel: '仅文字线索', selectable: false, selected: false, clickable: true },
+  { ratio: '3:4', stillLabel: '仅文字线索', selectable: false, selected: false, clickable: true, layout: 'vertical' },
 );
 
 const emit = defineEmits<{
@@ -183,6 +207,8 @@ const videoReady = computed(() => props.item?.videoReady !== false && Boolean(pr
 const kindLabel = computed(() => props.kindLabel ?? props.item?.kindLabel ?? '');
 
 const ratioClass = computed(() => ({ '3:4': 'aspect-[3/4]', '4:5': 'aspect-[4/5]', '16:9': 'aspect-video' })[props.ratio]);
+/** 横排时封面是左侧定宽块，比例沿用同一套，只是宽度由容器定 */
+const horizontal = computed(() => props.layout === 'horizontal');
 
 /** 无封面时的确定性占位：同一条素材每次渲染色相一致 */
 const hashOf = (value: string) => {

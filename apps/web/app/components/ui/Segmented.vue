@@ -1,5 +1,5 @@
 <template>
-  <div :class="cn('inline-flex flex-wrap gap-0.5 rounded-lg bg-secondary p-0.5', $attrs.class as string)" role="group">
+  <div :class="cn('flex flex-wrap gap-1.5', $attrs.class as string)" role="group">
     <button
       v-for="o in options"
       :key="o.key"
@@ -7,8 +7,10 @@
       :aria-pressed="modelValue === o.key"
       :class="
         cn(
-          'rounded-[7px] px-2.5 py-1 text-[12.5px] transition-colors',
-          modelValue === o.key ? 'bg-card font-semibold text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+          'flex items-center rounded-full border px-3 py-1 text-[12.5px] transition-colors',
+          modelValue === o.key
+            ? 'border-accent bg-selected font-semibold text-accent'
+            : 'border-border text-muted hover:text-ink',
         )
       "
       @click="emit('update:modelValue', o.key)"
@@ -20,6 +22,11 @@
 </template>
 
 <script setup lang="ts">
+/**
+ * 分段选择器：与 ChipGroup 共用胶囊外观（`rounded-full border px-3 py-1 text-[12.5px]` +
+ * `border-accent bg-selected font-semibold text-accent`），但保留 `ratio` 图标位。
+ * 早先是「轨道里浮一个白色药丸」的样式，和全站胶囊不一致，已统一。
+ */
 import { cn } from '~/lib/utils';
 import RatioGlyph from '~/components/ratio/RatioGlyph.vue';
 defineOptions({ inheritAttrs: false });

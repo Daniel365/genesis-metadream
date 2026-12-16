@@ -9,7 +9,7 @@
     :kind-label="media.kindLabel"
     :selectable="true"
     :selected="checked"
-    :clickable="false"
+    clickable
     :data-source-id="item.id"
     data-source-card
     @update:selected="emit('batch', item)"

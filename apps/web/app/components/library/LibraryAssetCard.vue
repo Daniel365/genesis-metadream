@@ -9,10 +9,11 @@
     :platform-label="sourceLabel(item.source)"
     :kind-label="media.kindLabel"
     :still-label="item.type && item.type !== 'video' ? '无原视频' : '仅封面'"
+    :layout="layout"
     :selectable="true"
     :selected="selected"
     :favorite="Boolean(item.favorite)"
-    :clickable="false"
+    clickable
     data-library-card
     @update:selected="emit('update:selected', $event)"
     @favorite="emit('toggle-favorite', item)"
@@ -53,7 +54,12 @@ import { fromLibrary } from '~/components/media/shared';
 import type { LibraryItem } from './shared';
 import { sourceLabel } from './shared';
 
-const props = defineProps<{ item: LibraryItem; selected: boolean }>();
+const props = withDefaults(defineProps<{
+  item: LibraryItem;
+  selected: boolean;
+  /** 封面卡形态：默认上下（vertical），可切左右（horizontal） */
+  layout?: 'vertical' | 'horizontal';
+}>(), { layout: 'vertical' });
 const emit = defineEmits<{
   'update:selected': [boolean];
   'toggle-favorite': [LibraryItem];

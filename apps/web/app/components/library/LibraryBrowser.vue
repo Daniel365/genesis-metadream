@@ -1,47 +1,103 @@
 <template>
   <div class="grid gap-3" data-library-browser>
-    <LibraryFilterPanel
-      v-model="filters"
-      v-model:keyword="keyword"
-      :total="total"
-      @apply="reload"
-      @reset="resetFilters"
-    />
+    <!-- 吸顶结果条：条数 + 已选筛选 chips + 排序切换；滚动时筛选由左侧栏承接 -->
+    <div ref="filterBarRef" class="sticky top-0 z-20 -mx-1 bg-background/95 px-1 py-1 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+      <div class="grid gap-1.5">
+        <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <strong class="text-[13px] font-semibold">共 {{ total }} 条素材</strong>
+          <span v-if="activeCount" class="text-[11.5px] text-muted-foreground">/ 已选 {{ activeCount }} 项筛选</span>
+          <span class="text-[11.5px] text-muted-foreground">· 已选 {{ selectedIds.length }} 条</span>
 
-    <!-- 窄屏：分类改成横向 chip 行，不做侧栏挤压 -->
-    <div class="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 lg:hidden" aria-label="素材分类（横向）">
-      <button type="button" :class="chipClass(isAllScope)" @click="selectScope({ kind: 'all' })">全部 {{ facetTotal }}</button>
-      <button
-        v-for="g in platformGroups"
-        :key="`mp-${g.value}`"
-        type="button"
-        :class="chipClass(filters.sources.includes(g.value))"
-        @click="selectScope({ kind: 'source', value: g.value })"
-      >{{ g.label }} {{ g.count }}</button>
-      <button
-        v-for="g in typeGroups"
-        :key="`mt-${g.value}`"
-        type="button"
-        :class="chipClass(filters.types.includes(g.value))"
-        @click="selectScope({ kind: 'type', value: g.value })"
-      >{{ g.label }} {{ g.count }}</button>
-      <button type="button" :class="chipClass(filters.favorite === 'true')" @click="selectScope({ kind: 'favorite' })">
-        只看收藏 {{ favoriteCount }}
-      </button>
+          <!-- 窄屏：筛选控件折叠在这里，桌面常驻左侧栏 -->
+          <Button
+            size="sm"
+            variant="ghost"
+            class="h-8 border border-border px-2.5 text-[12px] lg:hidden"
+            :aria-expanded="mobileFilterOpen"
+            @click="mobileFilterOpen = !mobileFilterOpen"
+          >
+            <SlidersHorizontal class="mr-1 h-3.5 w-3.5" />筛选
+            <span v-if="activeCount" class="ml-1 font-mono text-[10px]">{{ activeCount }}</span>
+          </Button>
+
+          <button
+            v-if="activeCount"
+            type="button"
+            class="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+            @click="resetFilters"
+          >清除</button>
+
+          <div class="ml-auto flex flex-wrap items-center gap-1.5">
+            <Segmented :model-value="view" :options="viewOptions" aria-label="素材视图" @update:model-value="setView" />
+            <!-- 封面卡形态只在卡片视图下有意义 -->
+            <Segmented
+              v-if="view === 'cards'"
+              :model-value="cardLayout"
+              :options="layoutOptions"
+              aria-label="封面卡形态"
+              @update:model-value="setLayout"
+            />
+            <Button size="sm" variant="ghost" :disabled="busy" @click="reload">刷新</Button>
+            <Button size="sm" variant="primary" @click="importOpen = true"><Plus class="h-3 w-3" />导入素材</Button>
+          </div>
+        </div>
+
+        <!-- 已选条件 chips -->
+        <div v-if="activeTags.length" class="flex flex-wrap items-center gap-1.5">
+          <button
+            v-for="tag in activeTags"
+            :key="tag.key"
+            type="button"
+            class="group inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] transition-colors hover:border-ring/60"
+            :aria-label="`移除筛选 ${tag.label}`"
+            @click="removeTag(tag)"
+          >
+            {{ tag.label }}<X class="h-3 w-3 text-muted-foreground transition-colors group-hover:text-foreground" />
+          </button>
+        </div>
+
+        <!-- 窄屏展开的筛选控件 -->
+        <div v-if="mobileFilterOpen" class="rounded-xl border border-border bg-card p-2.5 lg:hidden">
+          <LibraryFilterControls
+            v-model="filters"
+            v-model:keyword="keyword"
+            :total="total"
+            :favorite-count="favoriteCount"
+            :platform-groups="platformGroups"
+            :type-groups="typeGroups"
+          />
+        </div>
+      </div>
     </div>
 
-    <div class="grid items-start gap-4 lg:grid-cols-[176px_minmax(0,1fr)]">
-      <aside class="sticky top-3 hidden rounded-xl border border-border bg-card p-2.5 lg:block">
-        <LibrarySideTree
-          :total="facetTotal"
-          :favorite-count="favoriteCount"
-          :platform-groups="platformGroups"
-          :type-groups="typeGroups"
-          :active-sources="filters.sources"
-          :active-types="filters.types"
-          :active-favorite="filters.favorite === 'true'"
-          @select="selectScope"
-        />
+    <div class="grid items-start gap-3 lg:grid-cols-[188px_minmax(0,1fr)]">
+      <!-- 左侧常驻筛选栏（桌面）：与选题页同一套布局口径 -->
+      <aside class="hidden lg:block" aria-label="筛选素材">
+        <div :class="cn('sticky top-14 rounded-xl border border-border bg-card p-2.5', stuck && 'shadow-sm')">
+          <div class="mb-2 flex items-center justify-between">
+            <span class="inline-flex items-center gap-1.5 text-[12px] font-semibold">
+              <SlidersHorizontal class="h-3.5 w-3.5 text-primary" />筛选素材
+              <span
+                v-if="activeCount"
+                class="rounded-full bg-foreground px-1.5 py-0.5 font-mono text-[10px] leading-none text-background"
+              >{{ activeCount }}</span>
+            </span>
+            <button
+              v-if="activeCount"
+              type="button"
+              class="text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              @click="resetFilters"
+            >清空</button>
+          </div>
+          <LibraryFilterControls
+            v-model="filters"
+            v-model:keyword="keyword"
+            :total="total"
+            :favorite-count="favoriteCount"
+            :platform-groups="platformGroups"
+            :type-groups="typeGroups"
+          />
+        </div>
       </aside>
 
       <Panel padded>
@@ -50,11 +106,6 @@
             <FolderOpen class="h-4 w-4 text-primary" />
             <span>素材资产</span>
           </div>
-        </template>
-        <template #actions>
-          <Segmented :model-value="view" :options="viewOptions" aria-label="素材视图" @update:model-value="setView" />
-          <span class="text-[11px] text-muted-foreground">共 {{ total }} 条 · 已选 {{ selectedIds.length }} 条</span>
-          <Button size="sm" variant="ghost" :disabled="busy" @click="reload">刷新</Button>
         </template>
 
         <div v-if="error" class="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
@@ -71,19 +122,30 @@
                 @click="togglePageSelection"
               >{{ pageAllSelected ? '取消本页全选' : '全选本页' }}</button>
               <Button v-if="selectedIds.length" size="sm" variant="outline" class="h-6 px-2 text-[11px]" @click="batchRemove">批量删除 {{ selectedIds.length }}</Button>
-              <Button size="sm" variant="primary" class="h-6 px-2 text-[11px]" @click="importOpen = true"><Plus class="h-3 w-3" />导入素材</Button>
             </div>
-            <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-              <LibraryAssetCard
-                v-for="item in items"
-                :key="item.id"
-                :item="item"
-                :selected="selectedIds.includes(item.id)"
-                @update:selected="setSelected(item.id, $event)"
-                @toggle-favorite="toggleFavorite"
-                @remove="remove"
-                @open="openItem"
-              />
+            <!-- 封面卡也走时间轴分组：分组头 + 组内卡片网格，和列表视图口径一致 -->
+            <div class="grid gap-4">
+              <section v-for="group in timelineGroups" :key="group.key" class="grid gap-1.5">
+                <header class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <h3 class="text-[15px] font-semibold leading-snug">{{ group.label }}</h3>
+                  <span v-if="group.sublabel" class="text-[11px] text-muted-foreground">{{ group.sublabel }}</span>
+                  <span class="rounded-full bg-secondary px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">{{ group.items.length }} 条</span>
+                </header>
+                <!-- 上下形态：多列小网格；左右形态：少列宽卡，封面定宽在左 -->
+                <div :class="cn('grid gap-2.5', cardLayout === 'horizontal' ? 'grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5')">
+                  <LibraryAssetCard
+                    v-for="item in group.items"
+                    :key="item.id"
+                    :item="item"
+                    :layout="cardLayout"
+                    :selected="selectedIds.includes(item.id)"
+                    @update:selected="setSelected(item.id, $event)"
+                    @toggle-favorite="toggleFavorite"
+                    @remove="remove"
+                    @open="openItem"
+                  />
+                </div>
+              </section>
             </div>
           </template>
           <LibraryTimeline
@@ -131,12 +193,14 @@
 </template>
 
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, FolderOpen, Plus } from 'lucide-vue-next';
+import { ChevronLeft, ChevronRight, FolderOpen, Plus, SlidersHorizontal, X } from 'lucide-vue-next';
 import type { LibraryFilters, LibraryItem, SideTreeGroup } from '~/components/library/shared';
 import { groupByTimeline, sourceLabel } from '~/components/library/shared';
+import { useStickySentinel } from '~/composables/useStickySentinel';
 import { cn } from '~/lib/utils';
 
 const VIEW_STORAGE_KEY = 'metadream-library-view';
+const LAYOUT_STORAGE_KEY = 'metadream-library-card-layout';
 const FACET_PAGE_SIZE = 200;
 
 const api = useApi();
@@ -149,6 +213,15 @@ const viewOptions = [
   { key: 'cards', label: '封面卡' },
   { key: 'timeline', label: '时间轴' },
 ];
+/** 封面卡形态：默认上下，可切左右；选择持久化，下次进来沿用 */
+const cardLayout = ref<'vertical' | 'horizontal'>('vertical');
+const layoutOptions = [
+  { key: 'vertical', label: '上下' },
+  { key: 'horizontal', label: '左右' },
+];
+/** 窄屏筛选控件折叠开关 */
+const mobileFilterOpen = ref(false);
+/** 两个视图都按时间分组：cards 是组内网格，timeline 是组内行列表 */
 const page = ref(1);
 const pageSize = 24;
 const items = ref<LibraryItem[]>([]);
@@ -157,6 +230,11 @@ const selectedIds = ref<number[]>([]);
 const importOpen = ref(false);
 const busy = ref(false);
 const error = ref('');
+
+/** 吸顶结果条哨兵：滚出视野时左侧栏加投影，提示筛选已由左栏承接 */
+const filterBarRef = ref<HTMLElement | null>(null);
+const { stuck, observe } = useStickySentinel();
+watch(filterBarRef, (el) => observe(el), { flush: 'post' });
 
 /**
  * 预览层状态：素材点击复用 VideoPreview。
@@ -169,16 +247,20 @@ const previewItems = ref<any[]>([]);
 const toPreviewItem = (i: LibraryItem) => (i.source_id && i.video_ready
   ? { ...i, id: i.source_id, __preview_kind: 'source' }
   : { ...i, cover: i.cover || '', __preview_kind: 'library' });
+/**
+ * 打开预览：按「当前视图实际展示的顺序」建预览列表。
+ * 封面卡视图按时间分组重新排过序，用 items 的原始下标会指到另一条素材，
+ * 所以统一用当前展示的扁平顺序。
+ */
 const openItem = (item: LibraryItem) => {
-  const idx = items.value.findIndex((i) => i.id === item.id);
-  previewItems.value = items.value.map(toPreviewItem);
-  previewIndex.value = Math.max(0, idx);
+  const shown = view.value === 'cards' ? timelineGroups.value.flatMap((g) => g.items) : items.value;
+  previewItems.value = shown.map(toPreviewItem);
+  previewIndex.value = Math.max(0, shown.findIndex((i) => i.id === item.id));
   previewOpen.value = true;
 };
 
 /** 分类树计数：从一份全量样本派生（后端分页，最多取 200 条），不写死 */
 const facetItems = ref<LibraryItem[]>([]);
-const facetTotal = computed(() => Math.max(total.value, facetItems.value.length));
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)));
 const timelineGroups = computed(() => groupByTimeline(items.value));
@@ -205,21 +287,36 @@ const typeGroups = computed<SideTreeGroup[]>(() => {
   return countBy((i) => i.type || 'other').map((g) => ({ ...g, label: labelOf[g.value] ?? g.value }));
 });
 const favoriteCount = computed(() => facetItems.value.filter((i) => i.favorite).length);
-const isAllScope = computed(
-  () => !filters.value.sources.length && !filters.value.types.length && filters.value.favorite !== 'true',
-);
 
-const chipClass = (active: boolean) =>
-  cn(
-    'shrink-0 whitespace-nowrap rounded-full border px-2 py-1 text-[11.5px] transition-colors',
-    active
-      ? 'border-primary/40 bg-primary/10 font-medium text-primary'
-      : 'border-border text-muted-foreground hover:border-ring/60 hover:text-foreground',
-  );
+const typeLabel = (value: string) => typeGroups.value.find((g) => g.value === value)?.label ?? value;
+
+/** 已选条件：每一项都能单独移除，口径与选题页一致 */
+const activeTags = computed(() => [
+  ...filters.value.sources.map((value) => ({ key: `s-${value}`, label: sourceLabel(value), field: 'sources' as const, value })),
+  ...filters.value.types.map((value) => ({ key: `t-${value}`, label: typeLabel(value), field: 'types' as const, value })),
+  ...(filters.value.favorite === 'all' ? [] : [{ key: 'favorite', label: filters.value.favorite === 'true' ? '已收藏' : '未收藏', field: 'favorite' as const, value: 'all' }]),
+  ...(filters.value.range === 'all' ? [] : [{ key: 'range', label: filters.value.range === '7d' ? '近 7 天' : '近 30 天', field: 'range' as const, value: 'all' }]),
+  ...(keyword.value.trim() ? [{ key: 'keyword', label: `“${keyword.value.trim()}”`, field: 'keyword' as const, value: '' }] : []),
+]);
+const activeCount = computed(() => activeTags.value.length);
+
+const removeTag = (tag: (typeof activeTags.value)[number]) => {
+  if (tag.field === 'keyword') { keyword.value = ''; return; }
+  if (tag.field === 'favorite' || tag.field === 'range') {
+    filters.value = { ...filters.value, [tag.field]: tag.value };
+    return;
+  }
+  filters.value = { ...filters.value, [tag.field]: filters.value[tag.field].filter((v) => v !== tag.value) };
+};
 
 const setView = (next: string) => {
   view.value = next === 'timeline' ? 'timeline' : 'cards';
   try { localStorage.setItem(VIEW_STORAGE_KEY, view.value); } catch { /* ignore storage failure */ }
+};
+
+const setLayout = (next: string) => {
+  cardLayout.value = next === 'horizontal' ? 'horizontal' : 'vertical';
+  try { localStorage.setItem(LAYOUT_STORAGE_KEY, cardLayout.value); } catch { /* ignore storage failure */ }
 };
 
 const setSelected = (id: number, checked: boolean) => {
@@ -237,28 +334,6 @@ const togglePageSelection = () => {
   selectedIds.value = [...new Set([...selectedIds.value, ...pageIds])];
 };
 
-/** 侧树 / 窄屏 chip 的点击：单值切换（平台、类型、收藏），全部=清空 */
-const selectScope = (payload: { kind: 'all' | 'source' | 'type' | 'favorite'; value?: string }) => {
-  const next: LibraryFilters = { ...filters.value, sources: [...filters.value.sources], types: [...filters.value.types] };
-  if (payload.kind === 'all') {
-    next.sources = [];
-    next.types = [];
-    next.favorite = 'all';
-  } else if (payload.kind === 'favorite') {
-    next.favorite = next.favorite === 'true' ? 'all' : 'true';
-  } else if (payload.kind === 'source' && payload.value) {
-    next.sources = next.sources.includes(payload.value)
-      ? next.sources.filter((s) => s !== payload.value)
-      : [...next.sources, payload.value];
-  } else if (payload.kind === 'type' && payload.value) {
-    next.types = next.types.includes(payload.value)
-      ? next.types.filter((t) => t !== payload.value)
-      : [...next.types, payload.value];
-  }
-  filters.value = next;
-  reload();
-};
-
 const loadFacets = async () => {
   try {
     const res = await api.get<{ items: LibraryItem[]; total: number }>(`/library?page=1&pageSize=${FACET_PAGE_SIZE}`);
@@ -268,7 +343,14 @@ const loadFacets = async () => {
   }
 };
 
+/**
+ * 请求序号：筛选现在是实时的，连点几个 chip 会有多个请求在飞，
+ * 只让最后一次的结果落地，避免旧响应盖掉新结果。
+ */
+let loadSeq = 0;
+
 const load = async () => {
+  const seq = ++loadSeq;
   busy.value = true;
   error.value = '';
   try {
@@ -283,24 +365,31 @@ const load = async () => {
     if (filters.value.range !== 'all') params.set('range', filters.value.range);
 
     const res = await api.get<{ items: LibraryItem[]; total: number }>(`/library?${params}`);
+    if (seq !== loadSeq) return;
     items.value = Array.isArray(res?.items) ? res.items : [];
     total.value = Number(res?.total ?? 0);
     selectedIds.value = selectedIds.value.filter((id) => items.value.some((i) => i.id === id));
   } catch (e: any) {
+    if (seq !== loadSeq) return;
     error.value = e.message ?? '加载失败';
     items.value = [];
     total.value = 0;
   } finally {
-    busy.value = false;
+    if (seq === loadSeq) busy.value = false;
   }
 };
 
 const reload = () => { page.value = 1; void load(); void loadFacets(); };
 const goPage = (p: number) => { page.value = Math.max(1, p); void load(); };
+/**
+ * 清空筛选：有改动时交给 watch 触发；本来就全空时 watch 不会触发，
+ * 这里兜底 reload，保证点「清空」总有反馈。
+ */
 const resetFilters = () => {
+  const hadFilter = Boolean(keyword.value.trim()) || activeCount.value > 0;
   keyword.value = '';
   filters.value = { sources: [], favorite: 'all', range: 'all', types: [] };
-  reload();
+  if (!hadFilter) reload();
 };
 
 const toggleFavorite = async (item: LibraryItem) => {
@@ -336,8 +425,21 @@ onMounted(() => {
     if (saved === 'timeline' || saved === 'cards' || saved === 'list') {
       view.value = saved === 'timeline' ? 'timeline' : 'cards';
     }
+    if (localStorage.getItem(LAYOUT_STORAGE_KEY) === 'horizontal') cardLayout.value = 'horizontal';
   } catch { /* ignore storage failure */ }
   void load();
   void loadFacets();
 });
+
+/**
+ * 筛选即时生效：控件一改就重新拉数据，回到第 1 页（换条件后停在第 3 页没有意义）。
+ * 关键词走 300ms 防抖，避免每敲一个字发一次请求；chip 切换是离散操作，直接触发。
+ */
+let keywordTimer: ReturnType<typeof setTimeout> | undefined;
+watch(keyword, () => {
+  clearTimeout(keywordTimer);
+  keywordTimer = setTimeout(() => { page.value = 1; void load(); }, 300);
+});
+watch(filters, () => { page.value = 1; void load(); }, { deep: true });
+onBeforeUnmount(() => clearTimeout(keywordTimer));
 </script>

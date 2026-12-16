@@ -1,6 +1,9 @@
 import tailwindcss from '@tailwindcss/vite';
 import { BRAND_NAME, BRAND_TAGLINE } from './app/constants/brand';
 
+/** 后端端口：与 apps/api 共用同一个 PORT 环境变量，默认 3101。 */
+const API_PORT = Number(process.env.PORT ?? 3101);
+
 export default defineNuxtConfig({
   ssr: false,
   devtools: { enabled: false },
@@ -31,11 +34,12 @@ export default defineNuxtConfig({
   },
   nitro: {
     devProxy: {
-      '/api': { target: 'http://localhost:3101/api', changeOrigin: true },
+      // 后端端口跟随 PORT，与 apps/api 的默认端口保持一致（换端口只需设 PORT）
+      '/api': { target: `http://localhost:${API_PORT}/api`, changeOrigin: true },
     },
   },
   routeRules: {
-    '/api/**': { proxy: 'http://localhost:3101/api/**' },
+    '/api/**': { proxy: `http://localhost:${API_PORT}/api/**` },
   },
   compatibilityDate: '2025-01-01',
 })
