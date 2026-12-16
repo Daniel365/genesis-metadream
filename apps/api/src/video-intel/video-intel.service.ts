@@ -189,8 +189,24 @@ export class VideoIntelService implements OnModuleInit {
   private saveItems(ws: string, items: VideoItem[], source: string) {
     let added = 0;
     for (const v of items) {
-      const exists = this.db.get('SELECT id FROM video_intel WHERE workspace_id=? AND aweme_id=?', ws, v.aweme_id);
-      if (exists) continue;
+      const exists = this.db.get('SELECT * FROM video_intel WHERE workspace_id=? AND aweme_id=?', ws, v.aweme_id) as any;
+      if (exists) {
+        // 已入库不等于「无事可做」：热榜和搜索给的行 video_url 通常是空的
+        // （RedFox 的搜索接口不返回直链），只有用户主动粘贴链接时才会拿到播放地址。
+        // 原来这里直接 continue，于是「解析成功」了库里却还是打不开，
+        // 用户看到 added:0 会以为失败。这里只补空字段，绝不覆盖已有值——
+        // 已有直链是之前解析出来的，不该被这次的空值冲掉。
+        if (v.video_url && !String(exists.video_url ?? '')) {
+          this.db.run('UPDATE video_intel SET video_url=? WHERE id=?', v.video_url, exists.id);
+        }
+        if (v.cover_url && !String(exists.cover_url ?? '')) {
+          this.db.run('UPDATE video_intel SET cover_url=? WHERE id=?', v.cover_url, exists.id);
+        }
+        if (v.title && !String(exists.title ?? '')) {
+          this.db.run('UPDATE video_intel SET title=? WHERE id=?', v.title, exists.id);
+        }
+        continue;
+      }
       this.db.run(
         `INSERT INTO video_intel (
           id,workspace_id,aweme_id,source,account_id,account_name,keyword,category,url,
@@ -340,7 +356,9 @@ export class VideoIntelService implements OnModuleInit {
     }
     // 自建网关排在第三方上游之前：同一个平台有两条路时优先走自己的，
     // 因为 gateway 的计费、配额、审计都在自己手里，而上游 token 随时可能过期。
-    if (this.gatewayReady) {
+    // 用实时判断而不是构造期快照：ConfigService 依赖 db，而 db 的初始化时机
+    // 晚于本服务构造，构造期读到的 key 可能是空的，通道就再也注册不上了。
+    if (this.gateway.configured) {
       // health 必须是一个「会被调用当场改」的对象，不能写死 available: true。
       // CollectHub 的降级规则是：通道自报可用却抛错 = 调用方 bug，直接向上抛不降级。
       // 写死可用的话，gateway 一挂就会把整次采集打死，而不是回落到下一条通道。
@@ -488,7 +506,7 @@ export class VideoIntelService implements OnModuleInit {
    * 统一采集入口：所有 fetch* 都从这里走。
    * run 只负责「怎么调某个通道」，通道选择、形状归一、故障降级都在这里做一次。
    */
-  private startFetch(ws: string, source: string, label: string, scene: Scene, max: number, run: (ch: ChannelSpec) => Promise<VideoItem[]>) {
+  private startFetch(ws: string, source: string, label: string, scene: Scene, max: number, run: (ch: ChannelSpec) => Promise<VideoItem[]>, rawUrl = '') {
     const job = this.jobs.enqueue({
       workspaceId: ws,
       type: 'collection' as any,
@@ -506,14 +524,24 @@ export class VideoIntelService implements OnModuleInit {
         // 不并进来的话热榜永远轮不到它，只能走 apify 烧额度。
         bridged.push(this.direct as any);
         try {
-          // 直连走自己的 run；旧通道按 name 回查，避免把 max 当平台参数传进去
+          // 直连走自己的 run；旧通道按 name 回查，避免把 max 当平台参数传进去。
+          //
+          // 参数必须按场景给：url 场景的签名是 url(link)，热榜是 hot(_p, max)。
+          // 早先统一传 ('douyin', max)，于是粘贴链接时真正被解析的是字符串
+          // "douyin"，必然失败并被静默降级到下一条通道——错误信息还挂在别的
+          // 通道上，排查时完全看不出是这个原因。
           const r = await this.hub.exec(bridged, 'douyin', scene, async (c) => {
             if (c.name === this.direct.name) {
               const fn = (this.direct.run as any)[scene];
               if (typeof fn !== 'function') throw new Error(`直连不支持 ${scene}`);
+              if (scene === 'url') return fn.call(this.direct.run, rawUrl);
               return fn.call(this.direct.run, 'douyin', max);
             }
-            return run(legacy.find((l) => l.name === c.name) ?? legacy[0]);
+            const found = legacy.find((l) => l.name === c.name);
+            // 找不到就如实报错。原来的 `?? legacy[0]` 会把「通道没注册」伪装成
+            // 「用第一个通道」，错误信息指向 apify，把真正的原因盖住。
+            if (!found) throw new Error(`通道 ${c.name} 未注册`);
+            return run(found);
           });
           const arr = Array.isArray(r.items) ? r.items : [];
           const saved = this.saveItems(ws, arr, source);
@@ -552,7 +580,7 @@ export class VideoIntelService implements OnModuleInit {
   fetchUrl(ws: string, body: any) {
     const url = String(body?.url ?? '').trim();
     if (!url) throw new Error('url 不能为空');
-    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`, 'url', 1, (ch) => ch.run.url(url));
+    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`, 'url', 1, (ch) => ch.run.url(url), url);
   }
 
   jobDetail(ws: string, jid: string) {

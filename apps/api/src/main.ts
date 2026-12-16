@@ -2,15 +2,20 @@ import 'reflect-metadata';
 // 本机 homebrew node 内置 CA 不信任 ai.shunchi.vip 的 Let's Encrypt YE1 中间证书，
 // 显式挂系统证书链，否则服务端 fetch 上游封面/流会 UNABLE_TO_GET_ISSUER_CERT_LOCALLY。
 process.env.NODE_EXTRA_CA_CERTS ||= '/etc/ssl/cert.pem';
-import { NestFactory } from '@nestjs/core';
-import { ValidationPipe, Logger } from '@nestjs/common';
-import cookieParser from 'cookie-parser';
-import express from 'express';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { AppModule } from './app.module';
 
-// 轻量 .env 加载：apps/api/.env 覆盖进程已有环境变量
+/**
+ * 轻量 .env 加载：apps/api/.env 覆盖进程已有环境变量。
+ *
+ * ⚠️ 必须在所有业务模块之前执行。
+ *
+ * TypeScript 的 import 会被提升到文件顶部，编译成 CJS 后 `require("./app.module")`
+ * 出现在 loadEnv() 之前——app.module 会连带加载全部 service，它们的构造函数
+ * 在 env 还没写进 process.env 时就跑完了。表现是日志显示「自建网关 on」
+ * （读的是别的信号）、但进程里 GATEWAY_KEY 长度为 0、每次调用都 401。
+ * 所以这里用 require 动态加载，把加载时机压到 loadEnv() 之后。
+ */
 function loadEnv() {
   const file = path.resolve(__dirname, '../.env');
   if (!fs.existsSync(file)) return;
@@ -20,6 +25,14 @@ function loadEnv() {
   }
 }
 loadEnv();
+
+// 业务模块在 env 就位后才 require，见上面的注释。
+/* eslint-disable @typescript-eslint/no-var-requires */
+const { NestFactory } = require('@nestjs/core');
+const { ValidationPipe, Logger } = require('@nestjs/common');
+const cookieParser = require('cookie-parser');
+const express = require('express');
+const { AppModule } = require('./app.module');
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {

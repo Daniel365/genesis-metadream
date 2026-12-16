@@ -23,12 +23,27 @@ export class GatewayProxyService {
   private readonly logger = new Logger(GatewayProxyService.name);
   constructor(@Optional() private readonly config?: ConfigService) {}
 
+  /**
+   * 配置读取：ConfigService 优先，但它返回空字符串时不能短路回退。
+   *
+   * ConfigService.get() 在 db 未就绪或没配 fallback 时返回 ''，而 `??` 只挡
+   * null/undefined——空串会一路穿过去，把 .env 里的值盖掉。表现就是通道
+   * 日志显示「自建网关 on」、进程里 keylen=0、所有调用 401。
+   */
+  private cfg(key: string, fallback: string): string {
+    const fromDb = this.config?.get(key);
+    if (fromDb) return fromDb;
+    const fromEnv = process.env[key];
+    if (fromEnv) return fromEnv;
+    return fallback;
+  }
+
   private get base() {
-    return (this.config?.get('GATEWAY_URL') ?? process.env.GATEWAY_URL ?? 'http://127.0.0.1:3101/api').replace(/\/$/, '');
+    return this.cfg('GATEWAY_URL', 'http://127.0.0.1:3101/api').replace(/\/$/, '');
   }
 
   private get key() {
-    return this.config?.get('GATEWAY_KEY') ?? process.env.GATEWAY_KEY ?? '';
+    return this.cfg('GATEWAY_KEY', '');
   }
 
   get configured() {
