@@ -41,10 +41,13 @@
                 <optgroup label="内置">
                   <option v-for="m in modelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
                 </optgroup>
-                <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义">
-                  <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义与桥接">
+                  <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}{{ m.hint ? `（${m.hint}）` : '' }}</option>
                 </optgroup>
               </Select>
+              <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                桥接与自带 Key 的模型在「资源 › 模型管理」里增删；这里只列当前可用的。
+              </p>
             </Label>
             <Label label="音色">
               <Select v-model="form.voice" @change="voiceTouched = true">
@@ -151,10 +154,17 @@ const ratioOptions = computed(() => videoEff.value.ratios.map((r) => ({ key: r, 
 const resolutionOptions = computed(() =>
   (videoEff.value.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') })),
 );
+/**
+ * hint 用来在「自定义与桥接」分组里标明来源：桥接模型带上 provider（codex / opencode），
+ * 让用户一眼看出这条走的是本机 agent、不是站内内置通道。自建模型给「自建」。
+ */
 const modelOptions = computed(() =>
   videoEff.value.models.map((m) => {
     const def = resolveModelDef(m, customModels.value);
-    return { key: m, label: def ? def.label : modelLabel(m), custom: def ? (def as any).builtin === false : false };
+    const custom = def ? (def as any).builtin === false : false;
+    const provider = String((def as any)?.provider ?? '');
+    const hint = !custom ? '' : provider && !['jimeng', ''].includes(provider) ? provider : '自建';
+    return { key: m, label: def ? def.label : modelLabel(m), custom, hint };
   }),
 );
 
