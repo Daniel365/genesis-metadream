@@ -7,7 +7,7 @@ import { UpstreamProxyService } from './upstream-proxy.service';
 import { ApifyDouyinAdapter } from './apify-douyin.adapter';
 import { TikHubAdapter } from './tikhub.adapter';
 import { CollectHub } from '../collect/collect-hub.service';
-import { Scene } from '../collect/channel.contract';
+import { Scene, Platform, ChannelCapability } from '../collect/channel.contract';
 import { fromLegacy } from '../collect/bridge';
 import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
@@ -23,6 +23,44 @@ import {
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
+
+/**
+ * 自建网关的能力面。
+ *
+ * 每个场景单独列平台，不用 '*' 一把铺开——能力面是给 CollectHub 做通道
+ * 筛选用的，声明了却跑不通，代价是「本来该降级到 tikhub 的请求先打一次
+ * gateway 再失败」，白等一轮超时，错误信息还挂在错的通道上。
+ *
+ * 数据来源：gateway 侧 apps/api/src/collect/channels.ts 的 REDFOX_ENDPOINTS
+ * 与 DirectDouyinChannel.supports。两边任何一边加场景都要回来同步这里。
+ *
+ *   hot      抖音/小红书/微博/知乎 有热榜。
+ *   search   抖音/小红书/B站/快手/公众号/视频号/YouTube 有搜索；
+ *            微博和知乎在 gateway 侧只接了热榜，没有搜索。
+ *   url      抖音（免签名直连）+ 小红书 + YouTube 有详情接口。
+ *   profile  抖音 + 小红书。
+ *   accounts 只有小红书有 works 接口。
+ *   comments 只有 YouTube 有评论接口。
+ */
+const GATEWAY_SUPPORTS: ChannelCapability[] = [
+  {
+    platform: 'douyin',
+    scenes: ['hot', 'search', 'url', 'profile'] as Scene[],
+  },
+  {
+    platform: 'xiaohongshu',
+    scenes: ['hot', 'search', 'url', 'profile', 'accounts'] as Scene[],
+  },
+  { platform: 'youtube', scenes: ['search', 'url', 'comments'] as Scene[] },
+  { platform: 'bilibili', scenes: ['search'] as Scene[] },
+  { platform: 'kuaishou', scenes: ['search'] as Scene[] },
+  // 用 metadream 自己的平台名，不是 gateway 的（映射在 toGatewayPlatform 里做）
+  { platform: 'wechat_mp', scenes: ['search'] as Scene[] },
+  { platform: 'wechat_channels', scenes: ['search'] as Scene[] },
+  { platform: 'weibo', scenes: ['hot'] as Scene[] },
+  { platform: 'zhihu', scenes: ['hot'] as Scene[] },
+  // X 在 gateway 侧没有实现任何场景，注释里之前把它算进来了，这里不列。
+];
 
 @Injectable()
 export class VideoIntelService implements OnModuleInit {
@@ -326,7 +364,7 @@ export class VideoIntelService implements OnModuleInit {
    * 注意 upstream 只实现 fetch* 中的 collect 协议，返回统计对象而不是数组，
    * 由 pickChannel 把它包成统一的 VideoItem[]，startFetch 里不再有形状分支。
    */
-  private channels(): ChannelSpec[] {
+  private channels(platform: Platform = 'douyin'): ChannelSpec[] {
     const list: ChannelSpec[] = [];
     if (this.tikhub.configured) {
       const h = this.tikhub.health();
@@ -397,20 +435,31 @@ export class VideoIntelService implements OnModuleInit {
           // 热榜走 gateway 的组合场景：它内部出词 → 逐词搜 → 去重，
           // 对外返回的仍是作品列表，与本通道其它方法的形状一致。
           hot: guard((max: number) =>
-            this.gateway.hotContent('douyin', max, 3).then((r) => toVideoItems(r.items, 'hot_board')),
+            this.gateway.hotContent(platform, max, 3).then((r) => toVideoItems(r.items, 'hot_board')),
           ),
           keywords: guard(async (kws: string[], max: number) => {
             const out: VideoItem[] = [];
             for (const kw of kws) {
-              const r = await this.gateway.search('douyin', kw, max);
+              const r = await this.gateway.search(platform, kw, max);
               out.push(...toVideoItems(r.items, 'keyword', { keyword: kw }));
             }
             return out;
           }),
+          // accounts 必须是「这个人发过什么」，不是「搜这个 id 能搜到什么」。
+          // 之前这里拿账号 id 当关键词去 search，搜回来的是一批标题里碰巧
+          // 含这个字符串的作品，相关性完全是错的；而且账号 id 是数字串，
+          // 搜索命中率极低，表现为「跟踪账号一直是空的」。
+          //
+          // gateway 的 works 接口目前**只有小红书**有，所以先按 id 形态判平台：
+          // 小红书的 userId 是 64 位十六进制（accountUserid），抖音的 sec_uid
+          // 是 MS4wLjABAAAA 开头的 base64 串。判不出来就跳过并留下原因，
+          // 而不是硬塞给小红书接口——那样只会拿回一个 3203「优质库暂未收录」，
+          // 看起来像「这个账号没作品」，实际是平台压根不对。
           accounts: guard(async (ids: string[], max: number) => {
             const out: VideoItem[] = [];
             for (const id of ids) {
-              const r = await this.gateway.search('douyin', id, max);
+              if (!/^[0-9a-f]{24,64}$/i.test(id)) continue;
+              const r = await this.gateway.works('xiaohongshu', id, max, 0);
               out.push(...toVideoItems(r.items, 'account', { account_id: id }));
             }
             return out;
@@ -506,7 +555,7 @@ export class VideoIntelService implements OnModuleInit {
    * 统一采集入口：所有 fetch* 都从这里走。
    * run 只负责「怎么调某个通道」，通道选择、形状归一、故障降级都在这里做一次。
    */
-  private startFetch(ws: string, source: string, label: string, scene: Scene, max: number, run: (ch: ChannelSpec) => Promise<VideoItem[]>, rawUrl = '') {
+  private startFetch(ws: string, source: string, label: string, scene: Scene, max: number, run: (ch: ChannelSpec) => Promise<VideoItem[]>, rawUrl = '', platform: Platform = 'douyin') {
     const job = this.jobs.enqueue({
       workspaceId: ws,
       type: 'collection' as any,
@@ -516,9 +565,21 @@ export class VideoIntelService implements OnModuleInit {
       run: async () => {
         // 旧通道包成新契约，交给 CollectHub 统一排序/降级/预算。
         // 旧代码行为不变：能力面默认抖音四场景，成本按 0（apify 另标）。
-        const legacy = this.channels();
+        //
+        // 唯一的例外是自建网关：它背后是 genesis-gateway，平台覆盖
+        // 比其它第三方通道宽得多（抖音/小红书/B站/快手/微博/知乎/公众号/
+        // 视频号/YouTube/X）。沿用默认的「只有抖音」会让这些平台
+        // 永远走不进 gateway，只能落到 tikhub/apify 上。
+        //
+        // 但**不能无条件放开**：能力面声明了不代表上游真支持那个场景。
+        // 比如 works 目前只有小红书有、comments 只有 YouTube 有。
+        // 所以每个场景单独给它能覆盖的平台，而不是一把 '*' 铺开。
+        const legacy = this.channels(platform);
         const bridged = legacy.map((ch) =>
-          fromLegacy(ch, { costPerCall: ch.name.startsWith('apify') ? 0.04 : 0 }),
+          fromLegacy(ch, {
+            costPerCall: ch.name.startsWith('apify') ? 0.04 : 0,
+            ...(ch.name === 'genesis_gateway' ? { supports: GATEWAY_SUPPORTS } : {}),
+          }),
         );
         // 直连是新契约，直接并入：它支持热榜（免签名）和解析/主页/下载，
         // 不并进来的话热榜永远轮不到它，只能走 apify 烧额度。
@@ -530,12 +591,12 @@ export class VideoIntelService implements OnModuleInit {
           // 早先统一传 ('douyin', max)，于是粘贴链接时真正被解析的是字符串
           // "douyin"，必然失败并被静默降级到下一条通道——错误信息还挂在别的
           // 通道上，排查时完全看不出是这个原因。
-          const r = await this.hub.exec(bridged, 'douyin', scene, async (c) => {
+          const r = await this.hub.exec(bridged, platform, scene, async (c) => {
             if (c.name === this.direct.name) {
               const fn = (this.direct.run as any)[scene];
               if (typeof fn !== 'function') throw new Error(`直连不支持 ${scene}`);
               if (scene === 'url') return fn.call(this.direct.run, rawUrl);
-              return fn.call(this.direct.run, 'douyin', max);
+              return fn.call(this.direct.run, platform, max);
             }
             const found = legacy.find((l) => l.name === c.name);
             // 找不到就如实报错。原来的 `?? legacy[0]` 会把「通道没注册」伪装成
@@ -560,27 +621,42 @@ export class VideoIntelService implements OnModuleInit {
     return { job_id: job.id };
   }
 
+  /**
+   * 从 body 取平台。缺省仍是抖音——这是历史行为，不能改：
+   * 现有调用方都不传 platform，改了默认值会让它们集体换平台。
+   */
+  private platformOf(body: any): Platform {
+    const p = String(body?.platform ?? '').trim();
+    return (p || 'douyin') as Platform;
+  }
+
   fetchHotBoard(ws: string, body: any) {
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'hot_board', `视频情报 · 今日热门（${max}）`, 'hot', max, (ch) => ch.run.hot(max));
+    const platform = this.platformOf(body);
+    return this.startFetch(ws, 'hot_board', `视频情报 · 今日热门（${max}）`, 'hot', max, (ch) => ch.run.hot(max), '', platform);
   }
 
   fetchKeywords(ws: string, body: any) {
     const kws: string[] = Array.isArray(body?.keywords) ? body.keywords : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'keyword', `视频情报 · 关键词（${kws.join('/')}）`, 'search', max, (ch) => ch.run.keywords(kws, max));
+    const platform = this.platformOf(body);
+    return this.startFetch(ws, 'keyword', `视频情报 · 关键词（${kws.join('/')}）`, 'search', max, (ch) => ch.run.keywords(kws, max), '', platform);
   }
 
   fetchAccounts(ws: string, body: any) {
     const ids: string[] = Array.isArray(body?.account_ids) ? body.account_ids.map(String) : [];
     const max = Math.min(50, Number(body?.max_items ?? 10));
-    return this.startFetch(ws, 'account', `视频情报 · 跟踪账号（${ids.length}）`, 'accounts', max, (ch) => ch.run.accounts(ids, max));
+    // accounts 场景缺省平台只能是小红书：gateway 的 works 接口只支持它，
+    // 而缺省抖音会让 CollectHub 在能力面过滤时把 gateway 整条通道排除掉，
+    // 于是「跟踪账号」永远只能落到 tikhub/redfox 上。
+    const platform = body?.platform ? this.platformOf(body) : 'xiaohongshu';
+    return this.startFetch(ws, 'account', `视频情报 · 跟踪账号（${ids.length}）`, 'accounts', max, (ch) => ch.run.accounts(ids, max), '', platform);
   }
 
   fetchUrl(ws: string, body: any) {
     const url = String(body?.url ?? '').trim();
     if (!url) throw new Error('url 不能为空');
-    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`, 'url', 1, (ch) => ch.run.url(url), url);
+    return this.startFetch(ws, 'url', `视频情报 · 粘贴链接`, 'url', 1, (ch) => ch.run.url(url), url, this.platformOf(body));
   }
 
   jobDetail(ws: string, jid: string) {

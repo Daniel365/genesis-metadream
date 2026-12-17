@@ -110,4 +110,57 @@ export class GatewayProxyService {
     const r = await this.post('/v1/collect/profile', { platform: p, id });
     return r?.profile ?? null;
   }
+
+  /**
+   * 账号作品列表。
+   *
+   * 这才是 accounts 场景该调的接口。之前 video-intel 里 accounts 是拿账号 id
+   * 去 search 当关键词搜——搜出来的是「和这个 id 相关的作品」，不是
+   * 「这个人发过什么」，相关性完全是错的。
+   *
+   * offset 必须按返回的 paging.next_offset 推进，不能按 max 累加：
+   * 上游忽略 size（传 5 也返回 20 条），按 max 推会拿到重复数据。
+   * paging.unstable_order 为真时列表顺序不稳定，翻页可能重复或漏，
+   * 调用方要按 id 自行去重——这里把标记原样透出，不假装是干净分页。
+   */
+  async works(platform: string, id: string, max: number, offset = 0) {
+    const p = toGatewayPlatform(platform as any);
+    const r = await this.post('/v1/collect/works', { platform: p, id, max, offset });
+    return {
+      items: r?.items ?? [],
+      failed: r?.failed ?? [],
+      paging: r?.paging ?? null,
+      meta: r?.meta,
+    };
+  }
+
+  /** 作品评论。cursor 是上游的不透明续页令牌，第一页不传。 */
+  async comments(platform: string, contentId: string, cursor?: string) {
+    const p = toGatewayPlatform(platform as any);
+    const r = await this.post('/v1/collect/comments', {
+      platform: p,
+      content_id: contentId,
+      ...(cursor ? { cursor } : {}),
+    });
+    return { comments: r?.comments ?? [], cursor: r?.cursor ?? null, meta: r?.meta };
+  }
+
+  /**
+   * 热词下挂的作品（一步到位）。
+   *
+   * 和 hotContent 的差别不是快慢，是语义：hotContent 搜「这个词」的全网
+   * 相关作品，这个取「挂在该热词条目下的作品」——相关性更硬，但条数完全
+   * 取决于上游收录（实测同一个榜单里有 1 条、3 条、202 条三种）。
+   * 条数少通常不是接口坏了，别据此判断通道故障。
+   */
+  async hotWorks(platform: string, max: number, words = 3) {
+    const p = toGatewayPlatform(platform as any);
+    const r = await this.post('/v1/collect/hot-works-combo', { platform: p, max, words });
+    return {
+      items: r?.items ?? [],
+      failed: r?.failed ?? [],
+      sourceWords: r?.source_words ?? [],
+      meta: r?.meta,
+    };
+  }
 }

@@ -22,7 +22,13 @@ export const TO_GATEWAY: Partial<Record<Platform, string>> = {
   wechat_channels: 'shipinhao',     // 视频号
   twitter: 'x',                     // X（原 Twitter）
 
-  // 以下五个 gateway 暂不支持：toutiao / baijiahao / youtube / tiktok / instagram / facebook
+  // youtube 之前这里写着「gateway 暂不支持」——那句话已经过时了。
+  // gateway 侧 youtube 接了 search / url / comments，但能不能跑起来还取决于
+  // video-intel 那边 supports 有没有放开平台（见 video-intel.service.ts）。
+  // 映射先加上，能力面跟着一起放。
+  youtube: 'youtube',
+
+  // 以下四个 gateway 确实不支持：toutiao / baijiahao / tiktok / instagram / facebook
   // 故意留空而不是映射到 'unknown'——调用方需要知道「不支持」而不是「未知」。
 };
 
@@ -37,6 +43,7 @@ export const FROM_GATEWAY: Record<string, Platform> = {
   gongzhonghao: 'wechat_mp',
   shipinhao: 'wechat_channels',
   x: 'twitter',
+  youtube: 'youtube',
 };
 
 /**
