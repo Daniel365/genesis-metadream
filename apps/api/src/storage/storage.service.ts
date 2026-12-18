@@ -144,8 +144,54 @@ CREATE TABLE IF NOT EXISTS sources (
   saved INTEGER DEFAULT 0,
   created_at TEXT,
   cover_url TEXT,
-  aweme_id TEXT
+  aweme_id TEXT,
+  -- 真实互动指标。NULL = 平台没回传该字段，绝不能当 0 参与判定
+  -- （选题卡的「数据分析 · 部分指标待补」就是靠这些 NULL 算出来的）
+  collects INTEGER,
+  comments INTEGER,
+  shares INTEGER,
+  plays INTEGER
 );
+
+-- 选题卡的「文案分析 / 选题拆解」结果。
+-- 单独成表而不是往 sources 上堆列：同一条素材可以按不同切口反复拆解，
+-- 一份正文对应多份分析，列存不下，也没法留历史。
+CREATE TABLE IF NOT EXISTS source_analyses (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT,
+  source_id TEXT,
+  kind TEXT,
+  payload TEXT,
+  model TEXT,
+  credits INTEGER DEFAULT 0,
+  created_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_analyses_source ON source_analyses(workspace_id, source_id, kind);
+
+-- 导入素材的流水账（docs/INTAKE_AND_ANGLES_PRD.md §3.6）。
+-- 为什么不并进 sources：记录要能表达「还没入库 / 转写失败」这类中间态，
+-- 而 sources 行一写就是一条真实素材。两笔账分开记，失败重试才不会在素材库里留垃圾。
+-- 正文不在这里：全文的唯一归属是 sources.fulltext，这里只存字数与状态。
+CREATE TABLE IF NOT EXISTS intake_records (
+  id            TEXT PRIMARY KEY,
+  workspace_id  TEXT NOT NULL,
+  kind          TEXT NOT NULL,            -- url | text | file | media
+  source_id     TEXT,                     -- 落库后的 sources.id（可能为空：仅记录未入库）
+  platform      TEXT,
+  title         TEXT,
+  origin_url    TEXT,
+  status        TEXT NOT NULL,            -- pending | running | success | partial | failed
+  chars         INTEGER DEFAULT 0,
+  job_id        TEXT,
+  error         TEXT,
+  engine        TEXT,                     -- direct | faster-whisper | metadata-fallback | manual
+  partial       INTEGER DEFAULT 0,
+  created_at    TEXT,
+  updated_at    TEXT
+);
+-- 列表固定按工作台 + 时间倒序翻页，索引跟着这个顺序建
+CREATE INDEX IF NOT EXISTS idx_intake_ws ON intake_records(workspace_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS contents (
   id TEXT PRIMARY KEY,

@@ -100,33 +100,51 @@
           <Button size="sm" :disabled="busy" @click="refresh">刷新</Button>
         </template>
 
+        <!--
+          判定口径说明。门槛来自工作台采集规则，必须摆出来——
+          否则用户看到角标不出现，会以为是采集坏了，其实是自己把门槛调高了。
+        -->
+        <p class="mb-2 flex items-start gap-1.5 rounded-lg bg-secondary/40 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-muted-foreground" data-board-explainer>
+          <span aria-hidden="true">ⓘ</span>
+          <span>
+            <b class="text-foreground">低粉爆款</b>：0 &lt; 粉丝 ≤ {{ fmtNum(collectQuote?.rules?.low_fans_max ?? 10000) }}、点赞 ≥ {{ fmtNum(collectQuote?.rules?.low_fans_min_likes ?? 1000) }}，且赞粉比 ≥ 1（点赞 ÷ 粉丝）。
+            缺粉丝数或缺点赞的素材不参与判定，卡片显示「—」。<b class="text-foreground">赞粉比</b>与榜单热度分开展示。
+          </span>
+        </p>
+
         <div v-if="listError && !boardItems.length" class="mb-3 rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-[11.5px] text-destructive">
           加载失败：{{ listError }} · <button type="button" class="underline" @click="refresh">重试</button>
         </div>
 
         <div class="grid content-start gap-2.5">
-          <!-- 批选操作条 -->
-          <div v-if="batchIds.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-[11.5px]">
+          <!--
+            批选操作条。参考站在批选后给的是「批量提取 N 条」，我们原来只有「批量加入收藏」，
+            而提取全文恰恰是最常批量的动作（一屏十条，逐条点太慢）。两个都保留。
+          -->
+          <div v-if="batchIds.length" class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-secondary/40 px-2.5 py-1.5 text-[11.5px]" data-batch-bar>
             已批选 {{ batchIds.length }} 条
-            <Button size="sm" variant="dark" class="h-7 text-[11.5px]" :disabled="batchBusy" @click="batchSave">{{ batchBusy ? '处理中…' : '批量加入收藏' }}</Button>
-            <Button size="sm" variant="ghost" class="h-7 text-[11.5px]" @click="batchIds = []">清空</Button>
+            <Button size="sm" variant="dark" class="h-7 text-[11.5px]" :disabled="batchBusy" @click="batchExtract">
+              {{ batchBusy ? '排队中…' : `批量提取 ${batchIds.length} 条` }}
+            </Button>
+            <Button size="sm" class="h-7 text-[11.5px]" :disabled="batchBusy" @click="batchSave">{{ batchBusy ? '处理中…' : '批量加入收藏' }}</Button>
+            <Button size="sm" variant="ghost" class="h-7 text-[11.5px]" @click="batchIds = []">清空选择</Button>
           </div>
 
           <SkeletonCards v-if="showListSkeleton" :count="9" :cols-class="cn('grid-cols-2 sm:grid-cols-3', gridColsClass())" />
           <template v-else>
             <!-- 低密度大封面卡：手机 2 列、平板 3 列、桌面列数取自工作台设置（默认 6，可在设置里改） -->
             <div v-if="boardItems.length" :class="cn('grid grid-cols-2 gap-3 sm:grid-cols-3', gridColsClass())" data-board>
+              <!-- 卡片只 emit 动作（PRD §4.2）：分析类动作交给 SourceActionDrawer，卡片高度不变 -->
               <SourceBoardCard
                 v-for="(item, i) in boardItems"
                 :key="item.id"
                 :item="item"
                 :platform-label="platformLabel(item.platform || 'other')"
                 :checked="batchIds.includes(item.id)"
-                :extracting="transcribingId === item.id"
+                :extracting="transcribingIds.includes(item.id)"
                 @open="openPreview('radar', i)"
                 @extract="extractTranscript"
-                @angles="(it) => navigateTo(`/writing?mode=angle&source=${it.id}&topic=${encodeURIComponent(it.title)}`)"
-                @analysis="(it) => navigateTo(`/writing?mode=rewrite&source=${it.id}&topic=${encodeURIComponent(it.title)}`)"
+                @action="onCardAction"
                 @save="toggleSave"
                 @batch="toggleBatch"
               />
@@ -310,6 +328,23 @@
 
     <LibraryImportDrawer v-model="importOpen" @imported="onImported" />
 
+    <!--
+      选题操作抽屉：选题拆解 / 文案分析 / 数据 三个 tab 共用。
+      页面持有它（而不是卡片自己持有），关掉抽屉卡片回到原样；
+      抽屉内的「按这个切口写稿」「带入成稿改写」由页面接线到成稿页。
+    -->
+    <SourceActionDrawer
+      v-model:open="actionDrawerOpen"
+      :item="actionItem"
+      :kind="actionKind"
+      :workspace-id="workspace?.id"
+      :extracting="Boolean(actionItem && transcribingIds.includes(actionItem.id))"
+      :track="profileTrack"
+      @write="onCardAngle"
+      @rewrite="onCardRewrite"
+      @extract="extractTranscript"
+    />
+
     <!-- 右侧筛选抽屉：与页面共享 useSourcesFilter 的 filters ref（P0 红线：单一状态源） -->
     <FilterDrawer
       v-model:open="filterDrawerOpen"
@@ -334,6 +369,8 @@ import { registerSourcesFilterBridge, unregisterSourcesFilterBridge, normalizeSo
 import SourceFilterBar from '~/components/sources/SourceFilterBar.vue';
 import FilterDrawer from '~/components/sources/FilterDrawer.vue';
 import SourceBoardCard from '~/components/sources/SourceBoardCard.vue';
+import type { SourceActionKind } from '~/components/sources/SourceBoardCard.vue';
+import SourceActionDrawer from '~/components/sources/SourceActionDrawer.vue';
 import BaseMediaItem from '~/components/media/BaseMediaItem.vue';
 import { fromIntel } from '~/components/media/shared';
 import BenchmarkPanel from '~/components/sources/BenchmarkPanel.vue';
@@ -352,7 +389,8 @@ const listError = ref('');
 const showListSkeleton = useDeferredLoading(listLoading);
 const topicBusy = ref(false);
 const showTopicsSkeleton = useDeferredLoading(topicBusy);
-const transcribingId = ref('');
+/** 正在提取全文的素材 id 集合：可以同时排队多条，所以是数组不是单个值 */
+const transcribingIds = ref<string[]>([]);
 const transcriptOpen = ref(false);
 const transcriptLoading = ref(false);
 const transcriptText = ref('');
@@ -414,13 +452,21 @@ const onRisingAction = ({ type, topic }: { type: string; topic: any }) => {
   }
 };
 
-/** 来源卡：导入入口已并入素材库（LibraryBrowser 内），这里只保留三个平级组件入口 */
+/**
+ * 来源卡。参考站是四张：选题雷达 / 对标账号 / 导入素材 / 素材库。
+ * 「导入素材」我们原来藏在素材库内部，用户第一屏看不到自己贴链接的入口，这里补成平级卡。
+ */
 const sourceCards = computed(() => [
   { key: 'radar', label: '选题雷达', desc: '发现热点，查看推荐选题', active: tab.value === 'radar' },
   { key: 'accounts', label: '对标账号', desc: '监测账号，采集热门作品', active: tab.value === 'accounts' },
+  { key: 'import', label: '导入素材', desc: '作品链接、文字与本地文件', active: false },
   { key: 'library', label: '素材库', desc: '按账号整理素材与可复用知识', active: tab.value === 'library' },
 ]);
 const onSourceCard = (key: string) => {
+  if (key === 'import') {
+    importOpen.value = true;
+    return;
+  }
   tab.value = key;
   if (key === 'radar') view.value = 'board';
 };
@@ -526,6 +572,39 @@ const batchSave = async () => {
   }
 };
 
+/**
+ * 批量提取全文：一次请求把整批排进队列，后端逐条建 job。
+ * 已有真正文的会被后端跳过（不重复扣分），所以这里把整批都传上去，不做前端预筛。
+ */
+const batchExtract = async () => {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (!id || !batchIds.value.length) return;
+  const ids = [...batchIds.value];
+  batchBusy.value = true;
+  try {
+    const res = await api.post(`/workspaces/${id}/sources/extract/batch`, { source_ids: ids, seconds: 1800 });
+    const queued = Number(res?.queued ?? 0);
+    const skipped = Number(res?.skipped ?? 0);
+    const failed = Number(res?.failed ?? 0);
+    transcribingIds.value = Array.from(new Set([...transcribingIds.value, ...ids]));
+    const parts = [`已排队 ${queued} 条`];
+    if (skipped) parts.push(`${skipped} 条已有全文`);
+    if (failed) parts.push(`${failed} 条排队失败`);
+    notify(parts.join('，'));
+    batchIds.value = [];
+    // 逐条挂后台轮询：完成后回写 fulltext，卡片自动变成「查看全文」
+    for (const r of res?.results ?? []) {
+      if (!r?.job_id) continue;
+      const item = items.value.find((i) => i.id === r.source_id);
+      if (item) void pollExtract(id, item, r.job_id);
+    }
+  } catch (e: any) {
+    notify(e.message ?? '批量提取失败');
+  } finally {
+    batchBusy.value = false;
+  }
+};
+
 /** Copilot setFilter bridge：真实写入当前页筛选 state，保留现有 UI 与其他筛选逻辑 */
 const copilotFilterBridge = (params: any) => {
   const patch = normalizeSourcesFilterPatch(params ?? {});
@@ -534,21 +613,19 @@ const copilotFilterBridge = (params: any) => {
   if (patch.platforms || patch.angle || patch.days || patch.keyword || patch.sort) view.value = 'board';
 };
 
-/** 采集规则由工作台设置统一定义，这里只回填展示，改它就去设置页 */
+/**
+ * 采集规则由工作台设置统一定义，这里只回填「采集触点」两个字段（关键词、每平台条数）。
+ *
+ * 不再把「采集平台」「回看天数」写进看板筛选，三条原因：
+ *  1. 采集规则说的是「去采什么」，看板筛选是「看已采的」——两件事；
+ *  2. applyRules 每次 load() 都会跑，用户手动改过的筛选（包括「清除全部」）一刷新就被覆盖；
+ *  3. 回看天数（默认 7 天）会把更早采到的素材默认筛掉：104 条只显示 68 条，
+ *     素材稍旧一点的工作台打开就是「共 0 条选题」。
+ */
 const applyRules = (r: any) => {
   if (!r) return;
   if (Array.isArray(r.keywords) && r.keywords.length) filters.value.keywords = r.keywords.join(', ');
   if (r.per_platform) filters.value.limit = r.per_platform;
-  /** 平台清单优先读工作台统一 platform_config.enabledPlatforms，回落 collect.platforms */
-  const wsSettings = useWorkspaceSettings().value[workspace.value?.id ?? ''] ?? {};
-  const pc = r.platform_config ?? wsSettings.platform_config;
-  const enabled = Array.isArray(pc?.enabledPlatforms) ? pc.enabledPlatforms : (Array.isArray(r.platforms) ? r.platforms : null);
-  if (enabled?.length) filters.value.platforms = enabled;
-  /** 回看天数规则 → 筛选器时间档（规则值是数字，筛选器是文案枚举） */
-  const daysNum = Number(r.days);
-  if (Number.isFinite(daysNum) && daysNum > 0) {
-    filters.value.days = daysNum <= 1 ? '近 24 小时' : daysNum <= 7 ? '近 7 天' : daysNum <= 30 ? '近 30 天' : '全部';
-  }
 };
 
 /** 并发去重：onMounted 与 workspace watch 会同时触发，重复请求既浪费又会互相覆盖错误态 */
@@ -635,55 +712,134 @@ const toggleSave = async (item: any) => {
   }
 };
 
-/** 本地 faster-whisper 转写：先扣积分建 job，再轮询到 success 后展示全文 */
+/**
+ * 提取全文：后台队列，不阻塞页面。
+ *
+ * 以前是「点一下 → 弹对话框 → 最多轮询 6 分钟」，用户被钉在这条卡片上，
+ * 期间点不了别的、也切不了页面。现在点完立刻返回，卡片就地显示「排队/提取中…」，
+ * 用户可以接着批选别的卡片。转写完成的全文仍收进同一个对话框，但不再是必经之路。
+ */
 const extractTranscript = async (item: any) => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
-  if (!id || transcribingId.value) return;
-  const existing = (item.fulltext ?? '').trim();
-  // 「原链接：」是后端文案兜底的标记。它不算真转写，用户再点一次必须重新走流程，
-  // 否则会永远停在这段占位文案上，拿不到完整口播稿。
-  const isPlaceholder = existing.includes('原链接：') && existing.length < 2000;
-  if (existing.length > 40 && !isPlaceholder) {
+  if (!id) return;
+
+  // 已经有真正文：直接看，不重新排队也不重复扣分
+  if (isRealFulltext(item.fulltext)) {
     transcriptTitle.value = item.title;
-    transcriptText.value = existing;
+    transcriptText.value = String(item.fulltext);
     transcriptOpen.value = true;
     return;
   }
-  transcribingId.value = item.id;
-  transcriptTitle.value = `正在转写：${item.title}`;
-  transcriptText.value = '';
-  transcriptLoading.value = true;
-  transcriptOpen.value = true;
+  if (transcribingIds.value.includes(item.id)) return;
+
+  transcribingIds.value = [...transcribingIds.value, item.id];
   try {
     const res = await api.post(`/workspaces/${id}/sources/${item.id}/extract`, { seconds: 1800 });
     const jobId = res?.job_id;
     if (!jobId) throw new Error('转写任务创建失败');
-    let done: any = null;
+    // 轮询放到后台：不 await 等待整个转写过程，用户可以先干别的
+    void pollExtract(id, item, jobId);
+    notify('已加入提取队列，可以继续浏览，完成后会提示');
+  } catch (e: any) {
+    transcribingIds.value = transcribingIds.value.filter((x) => x !== item.id);
+    notify(e.message ?? '提取失败');
+  }
+};
+
+/** 后台轮询：完成/失败都从队列里摘掉，并把结果写回列表行 */
+const pollExtract = async (id: string, item: any, jobId: string) => {
+  let done: any = null;
+  try {
     for (let i = 0; i < 180; i++) {
-      await new Promise((r) => setTimeout(r, 2000));
+      await new Promise((r) => setTimeout(r, 3000));
       done = await api.get(`/workspaces/${id}/jobs/${jobId}`);
       if (done?.status === 'success' || done?.status === 'failed') break;
+      // 任务被用户在进度中心取消：直接结束，不再空转
+      if (done?.status === 'cancelled') break;
     }
-    if (done?.status !== 'success') throw new Error(done?.error ?? '转写超时，请稍后再试');
+    if (done?.status !== 'success') {
+      notify(`${item.title.slice(0, 12)}：${done?.error ?? '转写超时，可在进度中心重试'}`);
+      return;
+    }
     const text = String(done?.result?.fulltext ?? '');
     const partial = Boolean(done?.result?.partial);
     const reason = String(done?.result?.reason ?? '');
-    transcriptTitle.value = partial
-      ? `${item.title} · 文案信息（未取到视频）`
-      : `${item.title} · ${done.result?.segments ?? 0} 段 / ${done.result?.duration?.toFixed?.(0) ?? 0} 秒`;
-    transcriptText.value = reason ? `${reason}\n\n${'—'.repeat(12)}\n\n${text}` : text;
-    item.fulltext = text;
     const idx = items.value.findIndex((i) => i.id === item.id);
-    if (idx >= 0) items.value[idx] = { ...item };
-    notify(partial ? '没有取到视频直链，已提取文案信息' : `转写完成，共 ${text.length} 字`);
+    if (idx >= 0) {
+      items.value[idx] = {
+        ...items.value[idx],
+        fulltext: text,
+        has_fulltext: !partial && isRealFulltext(text),
+      };
+    }
+    // 降级交付要单独说清楚：拿到的是文案信息，不是完整口播稿
+    transcriptTitle.value = partial ? `${item.title} · 文案信息（未取到视频）` : item.title;
+    transcriptText.value = reason ? `${reason}\n\n${'—'.repeat(12)}\n\n${text}` : text;
+    notify(partial ? '没有取到视频直链，已提取文案信息' : `${item.title.slice(0, 12)}：转写完成，共 ${text.length} 字`);
   } catch (e: any) {
-    transcriptTitle.value = `转写失败：${item.title}`;
-    transcriptText.value = '';
-    notify(e.message ?? '转写失败');
+    notify(`${item.title.slice(0, 12)}：${e?.message ?? '转写失败'}`);
   } finally {
-    transcribingId.value = '';
-    transcriptLoading.value = false;
+    transcribingIds.value = transcribingIds.value.filter((x) => x !== item.id);
   }
+};
+
+/** 后端口径同步：文案兜底（带「原链接：」且很短）不算真全文 */
+const isRealFulltext = (text: unknown) => {
+  const t = String(text ?? '').trim();
+  return t.length > 40 && !(t.includes('原链接：') && t.length < 2000);
+};
+
+/**
+ * 选题操作抽屉：页面持有，卡片只 emit `action`。
+ * 「数据」也走同一个抽屉（tab=data），不再是卡片里就地展开。
+ */
+const actionDrawerOpen = ref(false);
+const actionKind = ref<SourceActionKind>('angles');
+const actionItem = ref<any>(null);
+/** 当前赛道：热点+行业切入的行业默认值 */
+const profileTrack = computed(() => String(workspace.value?.track ?? ''));
+
+const onCardAction = ({ kind, item }: { kind: SourceActionKind; item: any }) => {
+  // 批选由卡片直接 emit('batch')，不会走到这里；兜底一下，避免将来新增动作漏接
+  if (kind === 'batch') { toggleBatch(item); return; }
+  actionItem.value = item;
+  actionKind.value = kind;
+  actionDrawerOpen.value = true;
+};
+
+/**
+ * 抽屉「按这个切口写稿」→ 进成稿页。
+ *
+ * pkg 带上切口的全部可拍字段（PRD §4.7）：title/angle/method/treatment/on_screen/
+ * theme/audience/contents/rules。上一版只带 borrowed/how/hook，成稿页拿不到
+ * 「具体做法 / 主拍法 / 镜头内容」，补出来的稿子和切口对不上。
+ */
+const onCardAngle = ({ item, topic }: { item: any; topic: any }) => {
+  const title = topic?.title || item?.title || '';
+  const pkg = encodeURIComponent(JSON.stringify({
+    title,
+    angle: topic?.angle ?? '',
+    method: topic?.method ?? '',
+    treatment: topic?.treatment ?? '',
+    on_screen: topic?.on_screen ?? '',
+    theme: topic?.theme ?? '',
+    audience: topic?.audience ?? '',
+    contents: Array.isArray(topic?.contents) ? topic.contents : [],
+    rules: Array.isArray(topic?.rules) ? topic.rules : [],
+    // 兼容旧字段：history pkg 与成稿页既有读取逻辑都认这两个
+    borrowed: topic?.angle ?? '',
+    how: topic?.method ?? '',
+    hook: topic?.on_screen ?? '',
+    evidence: topic?.evidence ?? '',
+  }));
+  actionDrawerOpen.value = false;
+  navigateTo(`/writing?mode=original&source=${item?.id ?? ''}&topic=${encodeURIComponent(title)}&pkg=${pkg}`);
+};
+
+/** 抽屉「文案分析 · 带入成稿改写」→ 带原文进成稿页改写 */
+const onCardRewrite = (item: any) => {
+  actionDrawerOpen.value = false;
+  navigateTo(`/writing?mode=rewrite&source=${item?.id ?? ''}&topic=${encodeURIComponent(item?.title ?? '')}`);
 };
 
 const refreshTopics = async () => {

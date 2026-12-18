@@ -1,271 +1,469 @@
 <template>
-  <Sheet
+  <SideDrawer
     :model-value="modelValue"
     title="导入素材"
-    description="粘贴作品链接，可一次多条：换行、逗号或空格分隔都行。"
-    wide
+    description="链接 / 粘贴 / 本地文件 / 音视频，四路入库都会在下方留下一条提取记录。"
+    size="lg"
+    storage-key="library-import"
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div class="grid gap-3.5">
       <!--
-        两种导入方式：解析链接（去水印原片，复用资源模块的解析器）
-        / 批量粘贴链接（只要素材记录，不落原片）。
+        五个 tab（PRD §3.2）：前四个是入口，第五个是同一个记录列表的全量视图。
+        记录不是第五个 tab 的私有物，而是四路共用的落库结果——所以四个 tab 下方
+        都渲染同一个 IntakeRecordList，只是精简视图。
       -->
       <div class="flex flex-wrap items-center gap-1.5">
         <button
-          v-for="m in modes"
-          :key="m.key"
+          v-for="t in tabs"
+          :key="t.key"
           type="button"
           class="rounded-full px-3 py-1 text-[12.5px] transition-colors"
-          :class="mode === m.key ? 'bg-foreground font-medium text-background' : 'border border-border bg-card text-muted-foreground hover:text-foreground'"
-          :aria-pressed="mode === m.key"
-          @click="mode = m.key"
-        >{{ m.label }}</button>
-        <span class="ml-auto text-[10.5px] text-muted-foreground/80">{{ modes.find((m) => m.key === mode)?.desc }}</span>
+          :class="tab === t.key ? 'bg-foreground font-medium text-background' : 'border border-border bg-card text-muted-foreground hover:text-foreground'"
+          :aria-pressed="tab === t.key"
+          :data-intake-tab="t.key"
+          @click="switchTab(t.key)"
+        >{{ t.label }}</button>
+        <span class="ml-auto text-[10.5px] text-muted-foreground/80">{{ currentTab?.desc }}</span>
       </div>
 
-      <!-- 解析导入：一条链接 → 标题/封面/无水印直链 → 导入素材库 -->
-      <VideoResolver
-        v-if="mode === 'resolve'"
-        :workspace-id="workspaceId"
-        embed
-        can-import
-        @imported="onResolvedImported"
-      />
-
-      <!-- 批量导入：只要素材记录 -->
-      <template v-else>
-      <section class="grid gap-2">
-        <div class="flex items-center justify-between">
-          <Label label="作品链接" />
-          <span class="font-mono text-[10.5px] text-muted-foreground">
-            {{ entries.length }} 条 · 合法 {{ validEntries.length }} · 剔除 {{ entries.length - validEntries.length }}
-          </span>
-        </div>
-        <Textarea
-          :model-value="text"
-          rows="6"
-          placeholder="https://www.douyin.com/video/…&#10;https://www.xiaohongshu.com/explore/…&#10;也支持逗号 / 空格分隔一次贴多条"
-          @update:model-value="text = $event"
-        />
+      <!-- ① 公开链接 -->
+      <section v-if="tab === 'url'" class="grid gap-2">
+        <Label label="作品链接">
+          <Textarea
+            :model-value="urlText"
+            rows="5"
+            placeholder="https://www.douyin.com/video/…&#10;https://www.xiaohongshu.com/explore/…&#10;一次贴多条：换行、逗号或空格分隔都行"
+            @update:model-value="urlText = $event"
+          />
+        </Label>
         <p class="text-[11px] leading-relaxed text-muted-foreground">
-          支持抖音 / 小红书 / 公众号 / B站 / YouTube / X 链接；仅接受 http(s) 开头的地址，其余条目会被自动剔除。
+          支持抖音 / 小红书 / 公众号 / B站 / YouTube / X 链接；仅接受 http(s) 开头的地址，其余条目会被剔除。
         </p>
         <div class="flex flex-wrap items-center gap-2">
-          <Button variant="primary" size="sm" :disabled="busy || !selectableCount" @click="submit">
-            <Upload class="h-3.5 w-3.5" />{{ busy ? '提交中…' : `提交 ${selectableCount} 条` }}
+          <Button variant="primary" size="sm" :disabled="busy || !urlCount" @click="submitUrl">
+            <Download class="h-3.5 w-3.5" />{{ busy ? '提交中…' : '提取文稿' }}
           </Button>
-          <Button size="sm" :disabled="busy || !text" @click="text = ''">清空</Button>
-          <span v-if="submitted" class="ml-auto text-[11.5px] text-muted-foreground">
-            已提交 {{ submitted.count }} 条，进度见右上角
+          <Button size="sm" :disabled="busy || !urlText" @click="urlText = ''">清空</Button>
+          <span v-if="urlError" class="text-[11.5px] text-destructive">{{ urlError }}</span>
+          <span v-else-if="urlText" class="text-[11px] text-muted-foreground">
+            {{ urlCount }} 条 · 剔除 {{ urlEntries.length - urlCount }}
           </span>
         </div>
       </section>
 
-      <!-- 待导入列表（可勾选 / 可收起） -->
-      <section v-if="entries.length" class="grid gap-1.5 rounded-lg border border-border bg-background/40 p-2.5">
-        <header class="flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground">
-          <label class="flex cursor-pointer items-center gap-1.5">
-            <input
-              type="checkbox"
-              class="h-3 w-3 accent-[var(--primary)]"
-              :checked="allSelected"
-              :indeterminate.prop="someSelected && !allSelected"
-              @change="toggleAll(($event.target as HTMLInputElement).checked)"
-            />
-            全选
-          </label>
-          <span class="text-muted-foreground/60">|</span>
-          <span>已选 {{ selectedCount }} / {{ validEntries.length }} 条</span>
-          <button
-            v-if="entries.length > COLLAPSE_AT && expanded"
-            type="button"
-            class="ml-auto rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-            @click="expanded = false"
-          >
-            全部收起
-          </button>
-        </header>
-
-        <ul class="grid gap-1">
-          <li
-            v-for="(entry, idx) in visibleEntries"
-            :key="`${idx}-${entry.url}`"
-            :class="cn(
-              'grid grid-cols-[14px_minmax(0,1fr)_auto] items-center gap-2 rounded-md border px-2 py-1.5',
-              entry.valid ? 'border-border/60' : 'border-destructive/40 bg-destructive/[0.06]',
-            )"
-          >
-            <input
-              type="checkbox"
-              class="h-3 w-3 accent-[var(--primary)]"
-              :disabled="!entry.valid"
-              :checked="entry.valid && selected.has(entry.url)"
-              :aria-label="`选择 ${entry.url}`"
-              @change="toggleOne(entry.url, ($event.target as HTMLInputElement).checked)"
-            />
-            <p class="min-w-0 truncate font-mono text-[11px]" :class="entry.valid ? 'text-foreground/90' : 'text-destructive/90'" :title="entry.url">
-              {{ entry.url }}
-            </p>
-            <Badge v-if="!entry.valid" tone="danger" class="shrink-0">非 http(s)</Badge>
-            <span v-else class="shrink-0 text-[10.5px] text-muted-foreground">{{ entry.host }}</span>
-          </li>
-        </ul>
-
-        <button
-          v-if="entries.length > COLLAPSE_AT && !expanded"
-          type="button"
-          class="justify-self-start rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-          @click="expanded = true"
-        >
-          展开其余 {{ entries.length - visibleEntries.length }} 条
-        </button>
-      </section>
-
-      <!-- 提交结果 -->
-      <section v-if="submitted" class="grid gap-1.5 rounded-lg border border-success/40 bg-success/[0.07] p-2.5">
-        <p class="flex items-center gap-1.5 text-[12px] font-medium text-foreground">
-          <CheckCircle2 class="h-3.5 w-3.5 text-success" />
-          已提交 {{ submitted.count }} 条，进度见右上角
-        </p>
-        <p class="text-[11px] leading-relaxed text-muted-foreground">
-          解析在后台进行，这里不轮询进度；<template v-if="submitted.taskIds.length">任务 ID：<span class="font-mono">{{ submitted.taskIds.join(', ') }}</span>。</template>
-          完成后素材会出现在列表里。
-        </p>
-        <div class="flex gap-2">
-          <Button size="sm" variant="outline" @click="viewProgress">查看进度</Button>
-          <Button size="sm" variant="ghost" @click="reset">再导入一批</Button>
+      <!-- ② 粘贴文稿 -->
+      <section v-else-if="tab === 'text'" class="grid gap-2">
+        <Label label="选题标题"><Input v-model="textForm.title" placeholder="例如：我用 3 个问题让 AI 一次写出能播的稿子" /></Label>
+        <Label label="想法或完整文案">
+          <Textarea
+            v-model="textForm.body"
+            rows="8"
+            :placeholder="`把想法或完整文案粘进来（最多 ${TEXT_MAX} 字）`"
+          />
+        </Label>
+        <div class="flex items-center justify-between">
+          <Label label="使用说明（可选）" class="flex-1">
+            <Input v-model="textForm.note" placeholder="例如：口播改写 / 作为选题参考" />
+          </Label>
+          <span class="ml-3 shrink-0 self-end font-mono text-[10.5px]" :class="textChars > TEXT_MAX ? 'text-destructive' : 'text-muted-foreground'">
+            {{ textChars.toLocaleString('zh-CN') }} / {{ TEXT_MAX.toLocaleString('zh-CN') }}
+          </span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" :disabled="busy || !textForm.body.trim() || textChars > TEXT_MAX" @click="submitText">
+            <Save class="h-3.5 w-3.5" />{{ busy ? '保存中…' : '保存到素材库' }}
+          </Button>
+          <Button size="sm" :disabled="busy" @click="resetText">清空</Button>
+          <span v-if="textError" class="text-[11.5px] text-destructive">{{ textError }}</span>
         </div>
       </section>
-      </template>
+
+      <!-- ③ 本地文稿：前端读文本，后端只收文本（2MB 上限两端都判） -->
+      <section v-else-if="tab === 'file'" class="grid gap-2">
+        <Label label="导入本地 TXT / Markdown 素材">
+          <input
+            type="file"
+            accept=".txt,.md,.markdown,text/plain,text/markdown"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-[12px] text-foreground file:mr-2 file:rounded-md file:border-0 file:bg-secondary file:px-2 file:py-1 file:text-[11.5px] file:text-secondary-foreground"
+            data-intake-file
+            @change="onFilePick"
+          />
+        </Label>
+        <Label label="标题（可选，默认取文件名）"><Input v-model="fileForm.title" placeholder="留空则用文件名" /></Label>
+        <p class="text-[11px] leading-relaxed text-muted-foreground">
+          支持 .txt / .md，单文件不超过 2 MB。超过会明确报错，不会截断后冒充全文。
+        </p>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" :disabled="busy || !fileForm.body" @click="submitFile">
+            <FileText class="h-3.5 w-3.5" />{{ busy ? '导入中…' : '导入到素材库' }}
+          </Button>
+          <Button size="sm" :disabled="busy || !fileForm.body" @click="resetFile">清空</Button>
+          <span v-if="fileForm.body" class="font-mono text-[10.5px] text-muted-foreground">
+            {{ fileForm.body.length.toLocaleString('zh-CN') }} 字
+          </span>
+          <span v-if="fileError" class="text-[11.5px] text-destructive">{{ fileError }}</span>
+        </div>
+      </section>
+
+      <!-- ④ 上传音视频：multipart → 后端临时文件 → job 转写 -->
+      <section v-else-if="tab === 'media'" class="grid gap-2">
+        <Label label="原视频或音频文件">
+          <input
+            type="file"
+            accept=".mp4,.mov,.m4v,.mkv,.webm,.mp3,.m4a,.wav,.ogg,.aac,.flac"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-[12px] text-foreground file:mr-2 file:rounded-md file:border-0 file:bg-secondary file:px-2 file:py-1 file:text-[11.5px] file:text-secondary-foreground"
+            data-intake-media
+            @change="onMediaPick"
+          />
+        </Label>
+        <p class="text-[11px] leading-relaxed text-muted-foreground">
+          视频上限 60 分钟 / 160 MB，超限不会截断冒充全文；30 分钟未完成会停止并提示重试。
+        </p>
+        <Label label="原作品链接（可选）"><Input v-model="mediaForm.url" placeholder="https://…" /></Label>
+        <Label label="文稿标题（可选）"><Input v-model="mediaForm.title" placeholder="留空则用文件名" /></Label>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" :disabled="busy || !mediaFile" @click="submitMedia">
+            <Mic class="h-3.5 w-3.5" />{{ busy ? '上传中…' : '开始转写' }}
+          </Button>
+          <Button size="sm" :disabled="busy || !mediaFile" @click="resetMedia">清空</Button>
+          <span v-if="mediaFile" class="font-mono text-[10.5px] text-muted-foreground">
+            {{ mediaFile.name }} · {{ (mediaFile.size / 1024 / 1024).toFixed(1) }} MB
+          </span>
+          <span v-if="mediaError" class="text-[11.5px] text-destructive">{{ mediaError }}</span>
+        </div>
+        <p v-if="mediaUploading" class="text-[11px] leading-relaxed text-muted-foreground">
+          正在上传并排队转写，完成后记录会自动从「转写中」变成「成功」。
+        </p>
+      </section>
+
+      <!-- ⑤ 提取记录：全量视图 -->
+      <IntakeRecordList
+        v-if="workspaceId"
+        :key="`records-${tab}`"
+        :workspace-id="workspaceId"
+        :full="tab === 'records'"
+        @open="openRecord"
+        @changed="emit('imported')"
+      />
+
+      <!--
+        解析视频去水印：原有能力保留（PRD §3.1 明确「别直接删掉能力」），
+        降为一个次要入口，收在折叠模块里，不占五个 tab 的位置。
+      -->
+      <CollapsibleModule
+        v-if="tab !== 'records'"
+        title="解析视频去水印（进阶）"
+        description="需要取回无水印原片时用这个：解析标题 / 封面 / 无水印直链后直接入库。"
+        default-collapsed
+      >
+        <VideoResolver :workspace-id="workspaceId" embed can-import @imported="onResolvedImported" />
+      </CollapsibleModule>
     </div>
 
     <template #footer>
       <Button variant="ghost" size="sm" @click="emit('update:modelValue', false)">关闭</Button>
-      <Button v-if="mode === 'batch'" size="sm" variant="primary" :disabled="busy || !selectableCount" @click="submit">
-        <Upload class="h-3.5 w-3.5" />{{ busy ? '提交中…' : '导入素材' }}
-      </Button>
     </template>
-  </Sheet>
+
+    <!-- 二级视图：嵌套抽屉，一次 Esc 只关最上层 -->
+    <IntakeRecordDetail
+      v-if="workspaceId"
+      v-model="detailOpen"
+      :workspace-id="workspaceId"
+      :record-id="detailId"
+      @changed="emit('imported')"
+    />
+  </SideDrawer>
 </template>
 
 <script setup lang="ts">
-import { CheckCircle2, Upload } from 'lucide-vue-next';
-import { cn } from '~/lib/utils';
+import { Download, FileText, Mic, Save } from 'lucide-vue-next';
 import VideoResolver from '~/components/resources/VideoResolver.vue';
+import IntakeRecordList from '~/components/intake/IntakeRecordList.vue';
+import IntakeRecordDetail from '~/components/intake/IntakeRecordDetail.vue';
 
-interface Entry { url: string; valid: boolean; host: string }
+/**
+ * 导入素材抽屉（PRD §3，实现拆分 B1 / B2）。
+ *
+ * 五个 tab 只改「怎么把内容送进库」，落库结果全部收敛到 intake_records 一张表，
+ * 因此每个 tab 下方都是同一个 IntakeRecordList —— 用户在哪一路导入，
+ * 都能在同一个位置确认「这条进来了、状态是什么、点开看全文」。
+ */
 
-const COLLAPSE_AT = 5;
+const TEXT_MAX = 20000;
+const FILE_MAX_BYTES = 2 * 1024 * 1024;
+const MEDIA_MAX_BYTES = 160 * 1024 * 1024;
 
 const props = defineProps<{ modelValue: boolean }>();
 const emit = defineEmits<{ 'update:modelValue': [boolean]; imported: [] }>();
+
 const api = useApi();
-const { openProgressCenter } = useProgressCenter();
-const workspaceId = useWorkspace().value?.id;
-
+/* useRuntimeConfig 必须在 setup 期间取；上传音视频的 fetch 在事件回调里跑，那里已经没有 Nuxt 上下文 */
+const apiBase = useRuntimeConfig().public.apiBase as string;
 /**
- * 导入方式：
- *   resolve —— 解析视频（去水印），复用资源模块的解析器，带标题/封面/直链
- *   batch   —— 批量粘贴链接，只建素材记录
+ * 必须是响应式读取，不能写成 `useWorkspace().value?.id` 取一次快照。
+ *
+ * 抽屉是常驻组件（destroyOnClose=false），只在首次渲染时求值的话，
+ * 之后切换工作台、或首屏时 /auth/me 还没回来（此刻 id 是 undefined），
+ * 这个值就永久停在旧值/空值上——提交时会打到别人的工作台或空 id，
+ * 后端直接回 403「无权访问该工作台」。实测粘贴文稿就是这么挂的。
  */
-const modes = [
-  { key: 'resolve', label: '解析视频（去水印）', desc: '抖音 / 小红书 / B站 … 解析标题、封面与无水印原片' },
-  { key: 'batch', label: '批量粘贴链接', desc: '一次多条，只建素材记录，不下载原片' },
-] as const;
-const mode = ref<'resolve' | 'batch'>('resolve');
+const workspaceId = computed(() => useWorkspace().value?.id ?? '');
 
-const onResolvedImported = () => {
-  submitted.value = null;
-  emit('imported');
+const tabs = [
+  { key: 'url', label: '公开链接', desc: '粘贴作品链接，提取标题、封面与口播全文' },
+  { key: 'text', label: '粘贴文稿', desc: '已经有文案了？直接存进素材库，不用再转写' },
+  { key: 'file', label: '本地文稿', desc: '导入本机 .txt / .md，单文件不超过 2 MB' },
+  { key: 'media', label: '上传音视频', desc: '上传原片，走本地 faster-whisper 转写' },
+  { key: 'records', label: '提取记录', desc: '四路导入的全部记录，可筛选、搜索、看全文' },
+] as const;
+type TabKey = (typeof tabs)[number]['key'];
+
+const tab = ref<TabKey>('url');
+const currentTab = computed(() => tabs.find((t) => t.key === tab.value));
+
+const busy = ref(false);
+const switchTab = (k: TabKey) => {
+  tab.value = k;
 };
 
-const text = ref('');
-/** 选中集按 url 存：用户改动文本时行号会漂移，url 不会 */
-const selected = ref<Set<string>>(new Set());
-const expanded = ref(false);
-const busy = ref(false);
-const submitted = ref<{ count: number; taskIds: number[] } | null>(null);
+/* ---------- ① 公开链接 ---------- */
+
+const urlText = ref('');
+const urlError = ref('');
 
 /** 逐行 / 逗号 / 分号 / 空格 / 顿号 均可分隔，一次贴一大批也不用手工整理 */
-const entries = computed<Entry[]>(() => {
-  const seenUrl = new Set<string>();
-  return text.value
-    .split(/[\s,，、;；]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .filter((url) => (seenUrl.has(url) ? false : (seenUrl.add(url), true)))
-    .map((url) => {
-      const valid = /^https?:\/\/\S+$/i.test(url);
-      let host = '';
-      try { host = valid ? new URL(url).hostname.replace(/^www\./, '') : ''; } catch { host = ''; }
-      return { url, valid, host };
-    });
-});
+const urlEntries = computed(() =>
+  Array.from(
+    new Set(
+      urlText.value
+        .split(/[\s,，、;；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  ),
+);
+const urlCount = computed(() => urlEntries.value.filter((u) => /^https?:\/\/\S+$/i.test(u)).length);
 
-const validEntries = computed(() => entries.value.filter((e) => e.valid));
-const visibleEntries = computed(() => (expanded.value ? entries.value : entries.value.slice(0, COLLAPSE_AT)));
-const selectedCount = computed(() => validEntries.value.filter((e) => selected.value.has(e.url)).length);
-const selectableCount = selectedCount;
-const allSelected = computed(() => validEntries.value.length > 0 && validEntries.value.every((e) => selected.value.has(e.url)));
-const someSelected = computed(() => validEntries.value.some((e) => selected.value.has(e.url)));
-
-const toggleOne = (url: string, checked: boolean) => {
-  const next = new Set(selected.value);
-  if (checked) next.add(url); else next.delete(url);
-  selected.value = next;
-};
-const toggleAll = (checked: boolean) => {
-  selected.value = checked ? new Set(validEntries.value.map((e) => e.url)) : new Set<string>();
-};
-
-/** 新出现的合法链接默认勾选；用户手动取消过的不再回填 */
-const seen = new Set<string>();
-watch(validEntries, (list) => {
-  const next = new Set(selected.value);
-  for (const e of list) {
-    if (seen.has(e.url)) continue;
-    seen.add(e.url);
-    next.add(e.url);
-  }
-  selected.value = next;
-}, { immediate: true });
-
-const submit = async () => {
-  const urls = validEntries.value.filter((e) => selected.value.has(e.url)).map((e) => e.url);
-  if (!urls.length || busy.value) return;
+const submitUrl = async () => {
+  if (busy.value || !urlCount.value) return;
+  urlError.value = '';
   busy.value = true;
   try {
-    const res = await api.post<{ taskIds?: number[]; results?: { taskId?: number }[] }>('/library/import', { urls });
-    const taskIds = Array.isArray(res?.taskIds)
-      ? res.taskIds.filter((id): id is number => typeof id === 'number')
-      : Array.isArray(res?.results)
-        ? res.results.map((r) => r?.taskId).filter((id): id is number => typeof id === 'number')
-        : [];
-    submitted.value = { count: urls.length, taskIds };
-    notify(`已提交 ${urls.length} 条，进度见右上角`);
-    text.value = '';
-    selected.value = new Set<string>();
+    const res = await api.post<{ job_id: string; record_ids: string[]; credits: number; rejected?: string[] }>(
+      `/workspaces/${workspaceId.value}/intake/url`,
+      { url: urlText.value },
+    );
+    const n = Array.isArray(res?.record_ids) ? res.record_ids.length : 0;
+    notify(`已提交 ${n} 条，进度见下方提取记录`);
+    urlText.value = '';
     emit('imported');
   } catch (e: any) {
-    notify(e.message ?? '导入失败');
+    // 平台不支持 / 链接格式不对：后端已经把中文原因放在 message 里，直接透传
+    urlError.value = e?.message ?? '提交失败';
   } finally {
     busy.value = false;
   }
 };
 
-const viewProgress = () => {
-  openProgressCenter();
-  emit('update:modelValue', false);
+/* ---------- ② 粘贴文稿 ---------- */
+
+const textForm = reactive({ title: '', body: '', note: '' });
+const textError = ref('');
+const textChars = computed(() => textForm.body.length);
+
+const resetText = () => {
+  textForm.title = '';
+  textForm.body = '';
+  textForm.note = '';
+  textError.value = '';
 };
 
-const reset = () => {
-  text.value = '';
-  selected.value = new Set<string>();
-  seen.clear();
-  expanded.value = false;
-  submitted.value = null;
+const submitText = async () => {
+  if (busy.value) return;
+  textError.value = '';
+  if (textChars.value > TEXT_MAX) {
+    textError.value = `正文超过 ${TEXT_MAX.toLocaleString('zh-CN')} 字，请拆分后再导入`;
+    return;
+  }
+  busy.value = true;
+  try {
+    await api.post(`/workspaces/${workspaceId.value}/intake/text`, {
+      title: textForm.title,
+      body: textForm.body,
+      note: textForm.note,
+    });
+    notify('已保存到素材库');
+    resetText();
+    emit('imported');
+  } catch (e: any) {
+    textError.value = e?.message ?? '保存失败';
+  } finally {
+    busy.value = false;
+  }
 };
 
-watch(() => props.modelValue, (v) => { if (v) expanded.value = false; });
+/* ---------- ③ 本地文稿 ---------- */
+
+const fileForm = reactive<{ title: string; body: string; file: File | null }>({ title: '', body: '', file: null });
+const fileError = ref('');
+
+const resetFile = () => {
+  fileForm.title = '';
+  fileForm.body = '';
+  fileForm.file = null;
+  fileError.value = '';
+};
+
+const onFilePick = async (ev: Event) => {
+  fileError.value = '';
+  const input = ev.target as HTMLInputElement;
+  const f = input.files?.[0];
+  if (!f) return;
+  // 先判大小再读：2MB 的文件读进内存问题不大，但没必要的分配就不做
+  if (f.size > FILE_MAX_BYTES) {
+    fileError.value = '文件超过 2 MB，请拆分后再导入';
+    fileForm.body = '';
+    fileForm.file = null;
+    input.value = '';
+    return;
+  }
+  if (!/\.(txt|md|markdown)$/i.test(f.name) && !/^text\//.test(f.type)) {
+    fileError.value = '只支持 .txt / .md 文本文件';
+    input.value = '';
+    return;
+  }
+  try {
+    const text = await f.text();
+    if (!text.trim()) {
+      fileError.value = '文件内容为空';
+      return;
+    }
+    fileForm.body = text;
+    fileForm.file = f;
+    if (!fileForm.title.trim()) fileForm.title = f.name.replace(/\.[^.]+$/, '');
+  } catch (e: any) {
+    fileError.value = e?.message ?? '文件读取失败';
+  }
+};
+
+const submitFile = async () => {
+  if (busy.value || !fileForm.body) return;
+  fileError.value = '';
+  busy.value = true;
+  try {
+    // 发原始文件而不是读出来的文本：后端按字节判 2MB 上限，
+    // 前端读文本只用于即时提示字数，不能让它成为「先转码再校验」的绕过口子
+    const fd = new FormData();
+    if (fileForm.file) fd.append('file', fileForm.file);
+    else fd.append('body', fileForm.body);
+    if (fileForm.title.trim()) fd.append('title', fileForm.title.trim());
+
+    const res = await fetch(`${apiBase}/workspaces/${workspaceId.value}/intake/file`, {
+      method: 'POST',
+      body: fd,
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.message ?? `导入失败（${res.status}）`);
+    notify('已导入到素材库');
+    resetFile();
+    emit('imported');
+  } catch (e: any) {
+    fileError.value = e?.message ?? '导入失败';
+  } finally {
+    busy.value = false;
+  }
+};
+
+/* ---------- ④ 上传音视频 ---------- */
+
+const mediaForm = reactive({ url: '', title: '' });
+const mediaFile = ref<File | null>(null);
+const mediaError = ref('');
+const mediaUploading = ref(false);
+
+const resetMedia = () => {
+  mediaForm.url = '';
+  mediaForm.title = '';
+  mediaFile.value = null;
+  mediaError.value = '';
+};
+
+const onMediaPick = (ev: Event) => {
+  mediaError.value = '';
+  const input = ev.target as HTMLInputElement;
+  const f = input.files?.[0] ?? null;
+  if (f && f.size > MEDIA_MAX_BYTES) {
+    // 超限不提交（PRD §3.4）：不静默砍时长，明确告诉用户超了哪条限制
+    mediaError.value = '视频上限 60 分钟 / 160 MB，超限不会截断冒充全文';
+    mediaFile.value = null;
+    input.value = '';
+    return;
+  }
+  mediaFile.value = f;
+};
+
+const submitMedia = async () => {
+  if (busy.value || !mediaFile.value) return;
+  mediaError.value = '';
+  busy.value = true;
+  mediaUploading.value = true;
+  try {
+    // multipart 而不是 base64：160MB 的 base64 会变成 ~213MB 的 JSON，浏览器和服务端都吃不消
+    const fd = new FormData();
+    fd.append('file', mediaFile.value);
+    if (mediaForm.url.trim()) fd.append('url', mediaForm.url.trim());
+    if (mediaForm.title.trim()) fd.append('title', mediaForm.title.trim());
+
+    const res = await fetch(`${apiBase}/workspaces/${workspaceId.value}/intake/media`, {
+      method: 'POST',
+      body: fd,
+      credentials: 'include',
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.message ?? `上传失败（${res.status}）`);
+    notify('已开始转写，进度见下方提取记录');
+    resetMedia();
+    emit('imported');
+  } catch (e: any) {
+    mediaError.value = e?.message ?? '上传失败';
+  } finally {
+    busy.value = false;
+    mediaUploading.value = false;
+  }
+};
+
+/* ---------- ⑤ 记录详情（二级视图） ---------- */
+
+const detailOpen = ref(false);
+const detailId = ref('');
+
+const openRecord = (id: string) => {
+  detailId.value = id;
+  detailOpen.value = true;
+};
+
+/* ---------- 次要入口：解析视频去水印 ---------- */
+
+const onResolvedImported = () => {
+  emit('imported');
+};
+
+/**
+ * 打开抽屉时回到默认 tab，但不清表单——用户可能是去别的页面拿链接又回来了，
+ * 清掉输入等于惩罚「中途离开」。表单在关闭时保留（SideDrawer 默认不销毁内容）。
+ */
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (!open) {
+      detailOpen.value = false;
+      urlError.value = '';
+      textError.value = '';
+      fileError.value = '';
+      mediaError.value = '';
+    }
+  },
+);
 </script>

@@ -10,6 +10,7 @@ import { WorkspacesModule } from './workspaces/workspaces.module';
 import { BillingModule } from './billing/billing.module';
 import { ReferralModule } from './referral/referral.module';
 import { SourcesModule } from './sources/sources.module';
+import { IntakeModule } from './intake/intake.module';
 import { WritingModule } from './writing/writing.module';
 import { RepurposeModule } from './repurpose/repurpose.module';
 import { CoverModule } from './cover/cover.module';
@@ -41,6 +42,7 @@ import { McpModule } from './mcp/mcp.module';
     BillingModule,
     ReferralModule,
     SourcesModule,
+    IntakeModule,
     WritingModule,
     RepurposeModule,
     CoverModule,
