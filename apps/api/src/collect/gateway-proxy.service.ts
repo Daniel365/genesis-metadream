@@ -1,5 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { requestJson } from '../common/net';
+import { request, requestJson } from '../common/net';
 import { ConfigService } from '../system/config.service';
 import { toGatewayPlatform } from './gateway-platform';
 
@@ -58,6 +58,89 @@ export class GatewayProxyService {
       return status === 200;
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * 给 gateway 自己的地址附加鉴权头（media 代理端点沿用 X-API-KEY，§4）。
+   * 非 gateway 地址或未配置 key 时返回空对象，调用方拿去合并 headers 不会泄漏。
+   */
+  authHeaders(url: string): Record<string, string> {
+    if (!this.key) return {};
+    try {
+      const target = new URL(url);
+      const base = new URL(this.base);
+      const prefix = base.pathname.replace(/\/$/, '');
+      if (target.origin === base.origin && target.pathname.startsWith(prefix)) {
+        return { 'X-API-KEY': this.key };
+      }
+    } catch { /* 非法 URL 不带 key */ }
+    return {};
+  }
+
+  /** GET 请求（带 X-API-KEY），用于只读端点 */
+  private async get(path: string, timeoutMs = 8000) {
+    const { data } = await requestJson(`${this.base}${path}`, {
+      headers: { 'X-API-KEY': this.key },
+      timeoutMs,
+    });
+    if (data?.error) throw new Error(`gateway: ${data.error.message ?? data.error.code}`);
+    return data;
+  }
+
+  /**
+   * 封面代理地址：GET /v1/media/cover?platform=&id=（docs/COLLECT_GATEWAY_MIGRATION.md §4）。
+   * gateway 代持上游 token，避免客户端拿过期签名直链 401/403。
+   * 端点尚未上线时由调用方兜底（不在这里发请求）。
+   */
+  mediaCoverUrl(platform: string, id: string): string {
+    const p = toGatewayPlatform(platform as any);
+    return `${this.base}/v1/media/cover?platform=${encodeURIComponent(p)}&id=${encodeURIComponent(id)}`;
+  }
+
+  /** 视频流代理地址：GET /v1/media/stream?platform=&id=（支持 Range 透传，§4） */
+  mediaStreamUrl(platform: string, id: string): string {
+    const p = toGatewayPlatform(platform as any);
+    return `${this.base}/v1/media/stream?platform=${encodeURIComponent(p)}&id=${encodeURIComponent(id)}`;
+  }
+
+  /**
+   * media 端点可用性探活（G2 端点可能还没上线）：
+   * 带 key 发一个 0 字节 Range 请求，只读状态码，拿到响应头后立刻丢弃 body。
+   * 2xx/3xx 视为可用；404/401/5xx/超时/网络错误返回 false，调用方回退本地直链。
+   */
+  async mediaAvailable(url: string): Promise<boolean> {
+    if (!this.configured || !url) return false;
+    try {
+      const res = await request(url, {
+        headers: { 'X-API-KEY': this.key, range: 'bytes=0-0' },
+        timeoutMs: 6000,
+      });
+      const ok = res.status >= 200 && res.status < 400;
+      // 不下载整条流，只要响应状态
+      (res.body as any)?.destroy?.();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 作品详情（可选端点 /v1/collect/detail，§4）；未上线时会抛错，调用方负责降级 */
+  async detail(platform: string, contentId: string) {
+    const p = toGatewayPlatform(platform as any);
+    const r = await this.post('/v1/collect/detail', { platform: p, content_id: contentId });
+    return r?.detail ?? r?.item ?? r ?? null;
+  }
+
+  /** 通道矩阵（可选端点 /v1/collect/channels，§4）；未上线/失败返回 null 让调用方走本地兜底 */
+  async channels(): Promise<any[] | null> {
+    if (!this.configured) return null;
+    try {
+      const data = await this.get('/v1/collect/channels', 6000);
+      const list = Array.isArray(data) ? data : data?.channels;
+      return Array.isArray(list) ? list : null;
+    } catch {
+      return null;
     }
   }
 

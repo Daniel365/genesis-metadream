@@ -47,6 +47,38 @@ export class SourcesController {
     return this.svc.extract(id, sid, body?.seconds ?? 300);
   }
 
+  /** 文案分析：钩子 / 结构节奏 / 价值内核 / 评论需求 */
+  @Post(':sid/analysis/copy')
+  analyzeCopy(@Param('id') id: string, @Param('sid') sid: string) {
+    return this.svc.analyzeCopy(id, sid);
+  }
+
+  /** 选题拆解：从这条素材衍生可拍切口 */
+  @Post(':sid/analysis/angles')
+  analyzeAngles(@Param('id') id: string, @Param('sid') sid: string, @Body() body: any) {
+    return this.svc.analyzeAngles(id, sid, body ?? {});
+  }
+
+  /**
+   * 已经跑过的分析结果；没跑过返回 null。
+   * `?mode=viral|hotspot` 可选：选题拆解按模式取最近一份，不带就取最近一份。
+   */
+  @Get(':sid/analysis/:kind')
+  analysis(
+    @Param('id') id: string,
+    @Param('sid') sid: string,
+    @Param('kind') kind: string,
+    @Query('mode') mode?: string,
+  ) {
+    return this.svc.analysis(id, sid, kind, mode ? String(mode) : undefined);
+  }
+
+  /** 批量提取全文：一次排队多条，前端不用逐条点 */
+  @Post('extract/batch')
+  extractBatch(@Param('id') id: string, @Body() body: { source_ids?: string[]; seconds?: number }) {
+    return this.svc.extractBatch(id, Array.isArray(body?.source_ids) ? body.source_ids : [], body?.seconds ?? 1800);
+  }
+
   @Post('topics/quote')
   topicsQuote() { return this.svc.topicsQuote(); }
 

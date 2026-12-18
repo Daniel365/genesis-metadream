@@ -2,7 +2,7 @@
   <div class="page-stack">
     <PageHeader :title="`成稿 · ${modeLabel}`" description="选择或粘贴原稿，说明怎么改，核对结果后定稿并进入一稿多吃。">
       <template #actions>
-        <Button size="sm" variant="outline" @click="skillPickerOpen = true">
+        <Button size="sm" variant="outline" data-skill-quick-open @click="skillPickerOpen = true">
           <Sparkles class="h-3.5 w-3.5" />
           技能
           <span class="font-mono text-[10.5px] opacity-70">{{ mountedSkillCount }}</span>
@@ -13,7 +13,7 @@
       </template>
     </PageHeader>
 
-    <SkillQuickPicker v-model="skillPickerOpen" surface="writing" @manage="skillManagerOpen = true" />
+    <SkillQuickPicker v-model="skillPickerOpen" surface="writing" size="sm" @manage="skillManagerOpen = true" />
     <SkillManagerDrawer v-model="skillManagerOpen" focus-surface="writing" />
 
     <StageNotice v-if="!stageOn" index="02" label="成稿" />
@@ -101,6 +101,7 @@
               <Button variant="primary" :disabled="busy" @click="start(false)">{{ busy ? '生成中…' : '开始改写' }}</Button>
               <Button :disabled="busy" @click="start(true)">生成三版</Button>
             </div>
+            <p v-if="busy" class="text-[11.5px] text-muted">改写多时较慢：任务在后台进行，可离开本页，右上角「进度」可查看进度。</p>
           </div>
         </Panel>
       </div>
@@ -155,6 +156,7 @@
 
           <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3">
             <Button variant="primary" :disabled="!result || !canFinal" @click="saveFinal">保存定稿</Button>
+            <Button :disabled="!result?.content_id" data-inline-publish @click="openPublish"><Send class="h-3.5 w-3.5" />一键发布</Button>
             <Button :disabled="!result" @click="navigateTo('/repurpose')">进入一稿多吃 →</Button>
             <Button
               variant="outline"
@@ -168,20 +170,44 @@
       </div>
     </div>
 
-    <Dialog v-model="historyOpen" title="历史稿件" description="最近保存的稿件，点击载入到右侧结果区。">
+    <SideDrawer v-model="historyOpen" size="md" storage-key="writing-history" title="历史稿件" description="最近保存的稿件，点击载入到右侧结果区。">
       <SkeletonRows v-if="showContentsSkeleton" :count="5" />
-      <ul v-else-if="contents.length" class="grid gap-1.5">
-        <li v-for="c in contents" :key="c.id">
-          <button type="button" class="w-full rounded-[10px] px-2.5 py-2 text-left text-[12.5px] hover:bg-selected" @click="openContent(c)">{{ c.title }} · {{ modeLabelOf(c.mode) }}</button>
-        </li>
-      </ul>
-      <p v-else class="text-[12.5px] text-muted">还没有保存过的稿件。</p>
-    </Dialog>
+      <template v-else-if="contents.length">
+        <div class="mb-2 flex items-center justify-between text-[11.5px] text-muted-foreground">
+          <span>共 {{ contents.length }} 篇 · 按更新时间倒序</span>
+          <span v-if="visibleContents.length < contents.length">已显示 {{ visibleContents.length }}</span>
+        </div>
+        <ul class="grid gap-1.5" data-history-list>
+          <li v-for="c in visibleContents" :key="c.id">
+            <button
+              type="button"
+              class="flex w-full flex-wrap items-baseline gap-x-2 gap-y-0.5 rounded-[10px] border border-transparent px-2.5 py-2 text-left hover:border-border hover:bg-selected"
+              :data-history-id="c.id"
+              @click="openContent(c)"
+            >
+              <strong class="min-w-0 flex-1 truncate text-[12.5px] font-semibold">{{ c.title }}</strong>
+              <span class="text-[11.5px] text-muted-foreground">{{ modeLabelOf(c.mode) }}</span>
+              <span class="font-mono text-[11px] text-muted-foreground">· {{ fmtHistoryTime(c.updated_at) }}</span>
+            </button>
+          </li>
+        </ul>
+        <div v-if="visibleContents.length < contents.length" class="mt-2">
+          <Button size="sm" variant="secondary" data-history-more @click="historyLimit += HISTORY_PAGE">再显示 20 条</Button>
+        </div>
+      </template>
+      <p v-else class="text-[12.5px] text-muted-foreground">还没有保存过的稿件。</p>
+
+      <template #footer>
+        <Button size="sm" variant="secondary" @click="historyOpen = false">关闭</Button>
+      </template>
+    </SideDrawer>
+
+    <PublishDrawer v-model="publishOpen" source-type="content" :source-id="result?.content_id ?? ''" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { Sparkles } from 'lucide-vue-next';
+import { Send, Sparkles } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import type { SkillItem } from '~/composables/useSkills';
 import { readComplianceJob, saveComplianceJob, clearComplianceJob, highlightSegments, type ComplianceHit, type ComplianceReport } from '~/composables/useCompliance';
@@ -272,6 +298,10 @@ watch(writingRules, (r) => {
 }, { immediate: true, deep: true });
 const busy = ref(false);
 const result = ref<any>(null);
+const publishOpen = ref(false);
+const openPublish = () => {
+  if (result.value?.content_id) publishOpen.value = true;
+};
 const resultView = ref('diff');
 const quote = ref<any>(null);
 const variantQuote = ref<any>(null);
@@ -279,6 +309,26 @@ const contents = ref<any[]>([]);
 const contentsLoading = ref(false);
 const showContentsSkeleton = useDeferredLoading(contentsLoading);
 const historyOpen = ref(false);
+/** 历史稿件一次显示 20 条，纯前端分页（接口本身就限 100 条） */
+const HISTORY_PAGE = 20;
+const historyLimit = ref(HISTORY_PAGE);
+const visibleContents = computed(() => contents.value.slice(0, historyLimit.value));
+watch(historyOpen, (v) => {
+  if (v) historyLimit.value = HISTORY_PAGE;
+});
+/** 历史稿件时间：最近显示相对时间，超过 30 天显示日期 */
+const fmtHistoryTime = (iso?: string | null) => {
+  const t = new Date(String(iso ?? '')).getTime();
+  if (!Number.isFinite(t)) return '时间未知';
+  const min = Math.round((Date.now() - t) / 6e4);
+  if (min < 1) return '刚刚';
+  if (min < 60) return `${min} 分钟前`;
+  const hour = Math.round(min / 60);
+  if (hour < 24) return `${hour} 小时前`;
+  const day = Math.round(hour / 24);
+  if (day < 30) return `${day} 天前`;
+  return new Date(t).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+};
 
 const displayTitle = computed(() => {
   const t = String(result.value?.title ?? '').replace(/\s+/g, ' ').trim();
@@ -326,16 +376,21 @@ const loadContents = async () => {
 };
 
 const waitJob = async (id: string, jobId: string) => {
+  // 改写多 / 走桥接模型时十几秒不够：轮询窗口给足（约 10 分钟），期间可在右上角「进度」看到这条任务
   const job = await pollJob<any>(id, jobId, {
-    interval: 350,
-    maxAttempts: 40,
+    interval: 800,
+    maxAttempts: 750,
     onSuccess: (j) => {
       result.value = normalize(j.result);
       notify(`生成完成 · 消耗 ${j.credits} 积分`);
       saveComplianceJob(id, result.value?.content_id ?? '', jobId);
+      clearComplianceJob(id, String(route.query.content ?? ''));
     },
-    onFailure: (j) => notify(j?.error ?? '生成失败，积分已退回'),
-    onTimeout: () => notify('生成超时，可在任务与成果里查看'),
+    onFailure: (j) => {
+      notify(j?.error ?? '生成失败，积分已退回');
+      clearComplianceJob(id, String(route.query.content ?? ''));
+    },
+    onTimeout: () => notify('生成较慢，任务仍在后台进行，可在右上角「进度」查看'),
   });
   return job;
 };
@@ -348,8 +403,8 @@ const resumeRunningJob = async () => {
   busy.value = true;
   try {
     const job = await pollJob<any>(id, stored, {
-      interval: 500,
-      maxAttempts: 60,
+      interval: 800,
+      maxAttempts: 750,
       immediate: true,
       onSuccess: (j) => {
         result.value = normalize(j.result);
@@ -384,10 +439,12 @@ const start = async (variants: boolean) => {
   busy.value = true;
   try {
     const res = await api.post(`/workspaces/${id}/writing`, payload(variants));
+    // 提交即落 jobId：刷新/离开页面后回来还能续上（resumeRunningJob 按同一个 key 读）
+    if (res.job_id) saveComplianceJob(id, String(route.query.content ?? ''), res.job_id);
     if (res.variants) {
       result.value = normalize(res);
       notify(`已生成三版 · 消耗 ${res.credits} 积分`);
-    } else {
+    } else if (res.job_id) {
       await waitJob(id, res.job_id);
     }
     await loadContents();
@@ -451,12 +508,35 @@ const sourceLoading = ref(false);
 const sourceHint = ref('');
 const sourceKind = ref<'content' | 'source' | ''>('');
 
+/**
+ * 选题包 → 原稿文本。
+ *
+ * 选题拆解抽屉给的包现在带齐了切口的可拍字段（PRD §4.7）：
+ * title / angle / method / treatment / on_screen / theme / audience / contents / rules。
+ * 只读 title+hook 时，成稿页拿到的是一句标题，补出来的稿子和切口对不上——
+ * 所以这里按「选题 → 切口 → 具体做法 → 主拍法 → 镜头 → 受众 → 内容 → 规则」
+ * 的顺序拼成补充要求，让模型直接照着这个切口写。
+ * 推荐选题卡片（rising）仍走旧的 hook/storyboard/samples 形状，两条都认。
+ */
 const composeFromPkg = (raw: string): string => {
   try {
     const json = JSON.parse(decodeURIComponent(raw));
+    const list = (v: any) => (Array.isArray(v) ? v.map((x: any) => String(typeof x === 'string' ? x : x?.text ?? '')).filter(Boolean) : []);
     const parts: string[] = [];
     if (json.title) parts.push(`选题：${json.title}`);
-    if (json.hook) parts.push(`开场钩子：${json.hook}`);
+    // 切口四要素（新字段优先，缺了退回旧字段，历史链接照样能用）
+    if (json.angle || json.borrowed) parts.push(`衍生角度：${json.angle || json.borrowed}`);
+    if (json.method || json.how) parts.push(`具体做法：${json.method || json.how}`);
+    if (json.treatment) parts.push(`主拍法：${json.treatment}`);
+    if (json.on_screen) parts.push(`镜头里要给观众看什么：${json.on_screen}`);
+    if (json.theme) parts.push(`主题：${json.theme}`);
+    if (json.audience) parts.push(`受众与场景：${json.audience}`);
+    const contents = list(json.contents);
+    if (contents.length) parts.push(`包含内容：\n${contents.map((x) => `- ${x}`).join('\n')}`);
+    const rules = list(json.rules);
+    if (rules.length) parts.push(`制作规则：\n${rules.map((x) => `- ${x}`).join('\n')}`);
+    if (json.hook && !json.on_screen) parts.push(`开场钩子：${json.hook}`);
+    if (json.evidence) parts.push(`原作依据：${json.evidence}`);
     if (Array.isArray(json.storyboard) && json.storyboard.length) {
       parts.push(`分镜建议：\n${json.storyboard.map((x: any, i: number) => `${i + 1}. ${typeof x === 'string' ? x : x?.text ?? x?.shot ?? ''}`).join('\n')}`);
     }

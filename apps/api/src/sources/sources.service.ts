@@ -1,12 +1,15 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
-import { UpstreamProxyService } from '../video-intel/upstream-proxy.service';
-import { ApifyDouyinAdapter } from '../video-intel/apify-douyin.adapter';
+import { GatewayProxyService } from '../collect/gateway-proxy.service';
+import { toVideoItems } from '../collect/gateway-item';
 import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
 import { request, requestJson } from '../common/net';
+import { SourceAnalysisService, isRealTranscript } from './source-analysis.service';
+import { VideoIntelService } from '../video-intel/video-intel.service';
+import type { VideoItem } from '../video-intel/video-intel.adapter';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -44,34 +47,179 @@ export class SourcesService {
     private readonly db: StorageService,
     private readonly billing: BillingService,
     private readonly jobs: JobsService,
-    private readonly upstream: UpstreamProxyService,
-    private readonly apify: ApifyDouyinAdapter,
+    /* 采集统一走 genesis-gateway（docs/COLLECT_GATEWAY_MIGRATION.md §5.3） */
+    private readonly gateway: GatewayProxyService,
+    private readonly analyses: SourceAnalysisService,
+    /**
+     * 评论样本从视频情报的预览接口拿（评论抓取只在那里实现过一次）。
+     * Optional：没有情报模块时文案分析仍要能跑，只是「评论需求」段如实留空。
+     */
+    @Optional() private readonly videoIntel?: VideoIntelService,
   ) {}
 
+  /** 指标字段 → 中文名。数据分析里的「未取得：…」按这张表出文案 */
+  private static readonly METRIC_LABEL: Record<string, string> = {
+    likes: '点赞', collects: '收藏', comments: '评论', shares: '分享',
+    fans: '粉丝', plays: '播放',
+  };
+
   /**
-   * 列表行装饰：统一给前端三个字段，避免每张卡自己拼 URL。
-   * - cover      本地封面端点（服务端代理远端图 + 防盗链 Referer）
-   * - cover_url  原始封面地址（保留给预览/反查上游视频用）
-   * - video_ready 是否能从本站播放（上游情报行命中或带 aweme_id）
+   * 读真实指标。**NULL 就是 NULL**，不折算、不补 0。
+   *
+   * 这里原来是 `comments: likes * 0.06` / `collects: likes * 0.12` ——
+   * 卡片上「藏 7446 / 评 3719」全是按点赞算出来的假数，看着挺完整，
+   * 实际上来源一个字段都没回传。只要还有这条折算，卡片的
+   * 「数据分析 · 部分指标待补」就永远算不对（缺的数据被假数据填满了）。
+   * 现在缺就是缺，卡片显示「—」，数据分析如实列进「未取得」。
    */
-  private decorate(r: any, workspaceId = '') {
+  private realMetrics(r: any) {
+    const pick = (v: any): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    return {
+      likes: pick(r.likes),
+      collects: pick(r.collects),
+      comments: pick(r.comments),
+      shares: pick(r.shares),
+      plays: pick(r.plays),
+      fans: pick(r.fans),
+    };
+  }
+
+  /** 赞粉比：两个数都在且粉丝 > 0 才算得出来，否则 null（不是 0，也不是 1） */
+  private ratioOf(m: Record<string, number | null>) {
+    if (m.likes === null || m.fans === null || m.fans <= 0) return null;
+    return m.likes / m.fans;
+  }
+
+  /**
+   * 数据分析：卡片上「数据分析 · 部分指标待补」那一块的数据。
+   *
+   * 只报事实：哪些指标取到了、哪些没取到、按现有数能算出什么。
+   * 不做「爆款判断」——那要平台级大盘样本，一条作品的数据算不出来。
+   */
+  private dataAnalysis(r: any, m: Record<string, number | null>, minLikes: number) {
+    const missing = Object.keys(SourcesService.METRIC_LABEL).filter(
+      (k) => (m as any)[k] === null && (k !== 'plays' || r.platform === 'douyin'),
+    );
+    const ratio = this.ratioOf(m);
+    const signals: string[] = [];
+    const limits: string[] = [];
+
+    if (m.likes !== null && m.fans !== null && m.fans > 0) {
+      signals.push(`赞粉比 ${ratio!.toFixed(2)}（点赞 ${fmt(m.likes)} ÷ 粉丝 ${fmt(m.fans)}）。`);
+      if (ratio! >= 1) signals.push('点赞不低于粉丝数，属于典型的低粉高赞样本。');
+    } else if (m.likes !== null) {
+      limits.push('粉丝数未取得，无法计算赞粉比，不能判断是不是低粉爆款。');
+    }
+
+    if (m.likes !== null) {
+      signals.push(m.likes >= minLikes
+        ? `点赞 ${fmt(m.likes)} 已达到本工作台设置的门槛（≥ ${fmt(minLikes)}）。`
+        : `点赞 ${fmt(m.likes)} 未达到本工作台设置的门槛（≥ ${fmt(minLikes)}）。`);
+    }
+
+    if (m.plays !== null && m.plays > 0 && m.likes !== null) {
+      signals.push(`赞播比 ${((m.likes / m.plays) * 100).toFixed(2)}%（点赞 ÷ 播放）。`);
+    } else if (r.platform === 'douyin') {
+      limits.push('播放量未取得，赞播比算不出来；该指标只有平台侧后台或专门接口才有。');
+    }
+
+    if (missing.includes('collects') || missing.includes('comments')) {
+      limits.push('收藏与评论由平台侧返回，采集接口不提供时只能留空，不能按点赞推算。');
+    }
+    if (!signals.length) {
+      signals.push('现有指标不足以计算赞粉比等比例，暂不评价表现强弱。');
+    }
+
+    return {
+      signals,
+      missing_fields: missing,
+      /** met = 已达到工作台门槛；unknown = 点赞没取到，判不了 */
+      threshold_status: m.likes === null ? 'unknown' : m.likes >= minLikes ? 'met' : 'below',
+      min_likes: minLikes,
+      ratio,
+      limits,
+    };
+  }
+
+  /**
+   * 列表行装饰：统一给前端字段，避免每张卡自己拼 URL。
+   * - cover          本地封面端点（服务端代理远端图 + 防盗链 Referer）
+   * - cover_url      原始封面地址（保留给预览/反查上游视频用）
+   * - video_ready    是否能从本站播放（上游情报行命中或带 aweme_id）
+   * - metrics        真实互动指标（缺的就是 null）
+   * - data_analysis  「数据分析 · 部分指标待补」的数据源
+   * - eligibility    为什么这条在榜上 / 为什么不满足门槛
+   */
+  private decorate(r: any, workspaceId = '', rules?: any) {
     const hours = Math.max(1, Math.round((Date.now() - new Date(r.published_at).getTime()) / 36e5));
     const coverSource = String(r.cover_url ?? '').trim();
     const ref = this.coverRef(r);
-    const hasCover = !!(ref.upstreamId || ref.direct);
+    const hasCover = !!ref.url;
+    const metrics = this.realMetrics(r);
+    const minLikes = Number(rules?.low_fans_min_likes ?? 1000);
+    const lowFansMax = Number(rules?.low_fans_max ?? 10000);
+
+    // 低粉爆款：门槛全部来自工作台规则，缺任何一个数据都不判（不猜）
+    const ratio = this.ratioOf(metrics);
+    const isLowFans =
+      metrics.fans !== null && metrics.likes !== null && metrics.fans > 0 &&
+      metrics.fans <= lowFansMax && metrics.likes >= minLikes && ratio !== null && ratio >= 1;
+
+    const reasons: string[] = [];
+    if (metrics.likes === null) reasons.push('点赞未取得，无法判断是否达标');
+    else if (metrics.likes < minLikes) reasons.push(`点赞未达 ${fmt(minLikes)} 门槛`);
+    if (metrics.fans === null) reasons.push('粉丝数未取得');
+    else if (metrics.fans > lowFansMax) reasons.push(`粉丝数超过 ${fmt(lowFansMax)}，不算低粉`);
+
     return {
       ...r,
       saved: !!r.saved,
-      low_fans: this.isLowFans(r),
+      low_fans: isLowFans,
       hours,
-      comments: Math.max(3, Math.round(r.likes * 0.06)),
-      collects: Math.max(2, Math.round(r.likes * 0.12)),
+      // 卡片和筛选都读 metrics；顶层这三个字段保留给旧前端 / 旧筛选逻辑
+      metrics,
+      comments: metrics.comments,
+      collects: metrics.collects,
+      shares: metrics.shares,
+      plays: metrics.plays,
+      data_analysis: this.dataAnalysis(r, metrics, minLikes),
+      selection_eligibility: {
+        low_fans: isLowFans,
+        min_likes_met: metrics.likes !== null && metrics.likes >= minLikes,
+        reasons,
+      },
       cover_url: coverSource,
       cover_source_url: coverSource,
       cover: workspaceId && hasCover ? `/api/workspaces/${workspaceId}/sources/${r.id}/cover` : '',
-      upstream_id: ref.upstreamId ?? '',
-      video_ready: Boolean(ref.upstreamId || r.aweme_id),
+      // gateway 没有旧「稳定上游 id」概念，字段保留给旧前端形状
+      upstream_id: '',
+      video_ready: Boolean(r.aweme_id || r.video_url),
+      /** 视频时长（秒）；素材行不存，按 aweme_id 去视频情报取。缺就是 null，不补 0 */
+      duration: this.durationOf(r),
+      /** 这条到底有没有正文，前端「提取全文 / 查看全文」靠它切文案 */
+      has_fulltext: this.hasRealFulltext(r.fulltext),
     };
+  }
+
+  /** 视频时长（秒）：sources 表没有这一列，按 aweme_id 去视频情报找最长的那条 */
+  private durationOf(r: any): number | null {
+    const aweme = String(r?.aweme_id ?? '').trim();
+    if (!aweme) return null;
+    const row = this.db.get(
+      'SELECT MAX(duration) AS d FROM video_intel WHERE aweme_id=? AND duration>0',
+      aweme,
+    ) as { d?: number } | undefined;
+    const d = Number(row?.d);
+    return Number.isFinite(d) && d > 0 ? d : null;
+  }
+
+  /** 真转写正文（排除元数据兜底）。判定统一走 isRealTranscript，避免各处口径漂移 */
+  private hasRealFulltext(text: unknown) {
+    return isRealTranscript(text);
   }
 
   async list(workspaceId: string, q: { platform?: string; type?: string; days?: number; keyword?: string }) {
@@ -113,49 +261,37 @@ export class SourcesService {
     };
   }
 
+  /**
+   * 低粉爆款判定。口径以 decorate 里算好的为准（带工作台规则门槛）；
+   * 这里的兜底只给没经过 decorate 的裸行用，判定规则与参考站一致：
+   * 0 < 粉丝 ≤ 上限、点赞 > 门槛、赞粉比 ≥ 1，任一项缺数据都不算。
+   */
   isLowFans(r: any) {
-    return r.fans > 0 && r.fans <= 10000 && r.likes >= 1000 && r.likes / r.fans >= 1;
+    if (r?.selection_eligibility) return !!r.selection_eligibility.low_fans;
+    const m = this.realMetrics(r);
+    const ratio = this.ratioOf(m);
+    return m.fans !== null && m.likes !== null && m.fans > 0 && m.fans <= 10000 && m.likes >= 1000 && ratio !== null && ratio >= 1;
   }
 
   /**
-   * 封面统一走本地代理：浏览器不再直连会过期的抖音签名直链，
-   * 服务端优先按 aweme_id 找回上游稳定封面（/video-intel/cover/:id），
-   * 拿不到再回退原始直链，并把结果落盘缓存。
+   * 封面统一走本地代理：浏览器不再直连会过期的抖音签名直链。
+   * 封面来源只有两种（§5.3）：gateway 采回的 cover_url 直链，或有 aweme_id 时
+   * 走 gateway 的 /v1/media/cover 代理；旧 shunchi 形状 /video-intel/cover/<id> 不再依赖。
    */
   private readonly coverDir = path.resolve(__dirname, '../../data/covers');
   private readonly coverCache = new Map<string, { buffer: Buffer; type: string }>();
 
-  private upstreamCoverId(url: unknown): string {
-    return String(url ?? '').match(/\/video-intel\/cover\/(\d+)/)?.[1] ?? '';
-  }
-
-  private upstreamCoverUrl(id: string) {
-    return this.upstream.coverUrl(id);
-  }
-
-  /** 同一个 aweme 在任意工作台/情报库里出现过稳定上游封面，就能复用 */
-  private findUpstreamIdByAweme(awemeId: unknown): string {
-    const key = String(awemeId ?? '');
-    if (!key) return '';
-    const rows = this.db.all(
-      `SELECT cover_url FROM sources WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
-       UNION ALL
-       SELECT cover_url FROM video_intel WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
-       LIMIT 1`,
-      key, key,
-    ) as any[];
-    for (const r of rows) {
-      const id = this.upstreamCoverId(r.cover_url);
-      if (id) return id;
+  private coverRef(row: any): { url?: string } {
+    const raw = String(row?.cover_url ?? '').trim();
+    // gateway 返回的封面直链（douyinpic 等）直接用
+    if (/^https?:\/\//.test(raw) && !/\/video-intel\/cover\//.test(raw)) return { url: raw };
+    // 旧行封面是已失效的 shunchi 代理形状：按 aweme_id 走 gateway 封面代理
+    const aweme = String(row?.aweme_id ?? '').trim();
+    if (aweme && this.gateway.configured) {
+      try {
+        return { url: this.gateway.mediaCoverUrl('douyin', aweme) };
+      } catch { /* 平台不支持等：当没有封面 */ }
     }
-    return '';
-  }
-
-  private coverRef(row: any): { upstreamId?: string; direct?: string } {
-    const upstreamId = this.upstreamCoverId(row?.cover_url) || this.findUpstreamIdByAweme(row?.aweme_id);
-    if (upstreamId) return { upstreamId };
-    const direct = String(row?.cover_url ?? '');
-    if (/^https?:\/\//.test(direct)) return { direct };
     return {};
   }
 
@@ -173,6 +309,8 @@ export class SourcesService {
     const headers: Record<string, string> = {
       'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      // gateway /v1/media/cover 需要 X-API-KEY；非 gateway 地址不会带上 key
+      ...this.gateway.authHeaders(url),
     };
     if (/douyin|douyinpic|douyinvod|zjcdn/i.test(url)) headers.referer = 'https://www.douyin.com/';
     else if (/bilibili|hdslb|b23/i.test(url)) headers.referer = 'https://www.bilibili.com/';
@@ -197,12 +335,8 @@ export class SourcesService {
 
   private async coverForRow(row: any) {
     const ref = this.coverRef(row);
-    const key = ref.upstreamId
-      ? `up-${ref.upstreamId}`
-      : ref.direct
-        ? `direct-${createHash('sha1').update(ref.direct).digest('hex')}`
-        : '';
-    if (!key) throw new NotFoundException('该素材暂无可用封面');
+    if (!ref.url) throw new NotFoundException('该素材暂无可用封面');
+    const key = `cover-${createHash('sha1').update(ref.url).digest('hex')}`;
 
     const cached = this.coverCache.get(key);
     if (cached) return cached;
@@ -220,47 +354,42 @@ export class SourcesService {
       } catch { /* 缓存损坏，重新拉取 */ }
     }
 
-    const candidates: string[] = [];
-    if (ref.upstreamId) candidates.push(this.upstreamCoverUrl(ref.upstreamId));
-    if (ref.direct) candidates.push(ref.direct);
-
-    for (const url of candidates) {
-      try {
-        const res = await request(url, {
-          headers: this.coverHeaders(url),
-          timeoutMs: 15_000,
-        });
-        if (!res.ok) {
-          this.logger.warn(`封面拉取失败 ${res.status}: ${url.slice(0, 100)}`);
-          continue;
-        }
+    const url = ref.url;
+    try {
+      const res = await request(url, {
+        headers: this.coverHeaders(url),
+        timeoutMs: 15_000,
+      });
+      if (!res.ok) {
+        this.logger.warn(`封面拉取失败 ${res.status}: ${url.slice(0, 100)}`);
+      } else {
         const buffer = await res.buffer();
         const type = this.sniffImage(buffer);
         if (!type) {
           this.logger.warn(`封面不是有效图片: ${url.slice(0, 100)}`);
-          continue;
+        } else {
+          try {
+            fs.mkdirSync(this.coverDir, { recursive: true });
+            fs.writeFileSync(file, buffer);
+          } catch (e) {
+            this.logger.warn(`封面缓存写入失败: ${(e as Error).message}`);
+          }
+          if (this.coverCache.size > 300) this.coverCache.clear();
+          const out = { buffer, type };
+          this.coverCache.set(key, out);
+          return out;
         }
-        try {
-          fs.mkdirSync(this.coverDir, { recursive: true });
-          fs.writeFileSync(file, buffer);
-        } catch (e) {
-          this.logger.warn(`封面缓存写入失败: ${(e as Error).message}`);
-        }
-        if (this.coverCache.size > 300) this.coverCache.clear();
-        const out = { buffer, type };
-        this.coverCache.set(key, out);
-        return out;
-      } catch (e) {
-        this.logger.warn(`封面拉取异常: ${url.slice(0, 100)} · ${(e as Error).message}`);
       }
+    } catch (e) {
+      this.logger.warn(`封面拉取异常: ${url.slice(0, 100)} · ${(e as Error).message}`);
     }
     throw new NotFoundException('封面暂不可用');
   }
 
   /**
    * 把视频情报里的真实作品补进选题素材表。
-   * 新工作台只铺了演示文案时，这一步让「热点与采集结果」直接出现真实封面与数据；
-   * 同时把情报行里会过期的签名封面替换成上游稳定封面，预览/播放才有稳定入口。
+   * 新工作台只铺了演示文案时，这一步让「热点与采集结果」直接出现真实封面与数据。
+   * 封面直接用 gateway 采回的 cover_url（不再改写为 shunchi 稳定封面，§5.3）。
    */
   private syncFromVideoIntel(workspaceId: string) {
     const vids = this.db.all(
@@ -273,22 +402,36 @@ export class SourcesService {
 
     let added = 0;
     for (const v of vids) {
-      const upstreamId = this.upstreamCoverId(v.cover_url) || this.findUpstreamIdByAweme(v.aweme_id);
-      const stableCover = upstreamId ? this.upstreamCoverUrl(upstreamId) : '';
-      if (upstreamId && v.cover_url !== stableCover) {
-        this.db.run('UPDATE video_intel SET cover_url=? WHERE id=?', stableCover, v.id);
+      // 0 粉丝是「没取到」，不是「这个账号真的没有粉丝」——低粉爆款判定依赖这个区别
+      const fans = Number(v.author_followers ?? 0) || null;
+      const exists = this.db.get('SELECT id FROM sources WHERE workspace_id=? AND aweme_id=?', workspaceId, v.aweme_id) as any;
+      const metrics = {
+        likes: v.likes ?? null,
+        comments: v.comments ?? null,
+        collects: v.collects ?? null,
+        shares: v.shares ?? null,
+        plays: v.plays ?? null,
+      };
+      if (exists) {
+        // 情报行是持续刷新的，素材行跟上它；null 不覆盖已有真值
+        const keep = (next: any, prev: any) => (next === null || next === undefined ? prev : next);
+        this.db.run(
+          'UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=? WHERE id=?',
+          keep(metrics.likes, exists.likes), keep(fans, exists.fans),
+          keep(metrics.comments, exists.comments), keep(metrics.collects, exists.collects),
+          keep(metrics.shares, exists.shares), keep(metrics.plays, exists.plays),
+          exists.id,
+        );
+        continue;
       }
-
-      const exists = this.db.get('SELECT id FROM sources WHERE workspace_id=? AND aweme_id=?', workspaceId, v.aweme_id);
-      if (exists) continue;
       const url = v.url || `https://www.douyin.com/video/${v.aweme_id}`;
-      const fans = Number(v.author_followers ?? 0);
-      const likes = Number(v.likes ?? 0);
       this.db.run(
-        'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author_nickname || '抖音用户', url,
         'work',
-        fans, likes, v.fetched_at ?? now(), '', 0, now(), stableCover || v.cover_url || '', v.aweme_id,
+        fans, metrics.likes, metrics.comments, metrics.collects, metrics.shares, metrics.plays,
+        v.fetched_at ?? now(), '', 0, now(), v.cover_url || '', v.aweme_id,
       );
       added++;
     }
@@ -370,7 +513,7 @@ export class SourcesService {
 
   /**
    * 导入单条作品链接：先解析真实元数据再入库。
-   * 抖音短链 → 展开 → Apify；B 站 → 公开 view API；其余/失败 → 降级为纯链接。
+   * 抖音短链 → 展开 → gateway /v1/collect/url；B 站 → 公开 view API；其余/失败 → 降级为纯链接。
    */
   async importFromUrl(workspaceId: string, rawUrl: string) {
     const input = String(rawUrl || '').trim();
@@ -380,17 +523,22 @@ export class SourcesService {
     try {
       const url = await this.resolveShortUrl(input);
       if (platform === 'douyin') {
-        const v = await this.apify.fetchByUrl(url);
-        meta = {
-          title: v.title || meta.title,
-          author: v.author?.nickname || meta.author,
-          cover_url: v.cover_url || '',
-          likes: v.stats?.likes ?? 0,
-          fans: v.author?.follower_count ?? 0,
-          published_at: v.fetched_at ?? now(),
-          fulltext: '',
-          aweme_id: v.aweme_id || '',
-        };
+        if (this.gateway.configured) {
+          const r = await this.gateway.url(url);
+          const v = toVideoItems(r.items ?? [], 'url')[0];
+          if (v) {
+            meta = {
+              title: v.title || meta.title,
+              author: v.author?.nickname || meta.author,
+              cover_url: v.cover_url || '',
+              likes: v.stats?.likes ?? 0,
+              fans: v.author?.follower_count ?? 0,
+              published_at: v.fetched_at ?? now(),
+              fulltext: '',
+              aweme_id: v.aweme_id || '',
+            };
+          }
+        }
       } else if (platform === 'bilibili') {
         const bv = url.match(/\/video\/(BV[0-9A-Za-z]+)/)?.[1];
         if (bv) {
@@ -447,15 +595,18 @@ export class SourcesService {
     return quote('transcription', { seconds: body.seconds ?? 300 });
   }
 
-  /** 解析可播放视频直链：抖音按 aweme_id 重抓拿新签名；B站用公开 view+playurl；其它直链原样返回 */
+  /** 解析可播放视频直链：抖音按作品链接走 gateway 重解析；B站用公开 view+playurl；其它直链原样返回 */
   private async playableUrl(src: any): Promise<{ url: string; referer: string } | null> {
     const url = String(src.url || '');
-    if (src.aweme_id && this.apify.configured) {
+    if (src.aweme_id && this.gateway.configured) {
       try {
-        const v = await this.apify.fetchByUrl(String(src.aweme_id));
-        if (v.video_url) return { url: v.video_url, referer: 'https://www.douyin.com/' };
+        const link = /^https?:\/\//.test(url) ? url : `https://www.douyin.com/video/${src.aweme_id}`;
+        const r = await this.gateway.url(link);
+        const c: any = (r.items ?? [])[0];
+        const mediaUrl = String(c?.media?.[0]?.url ?? '');
+        if (/^https?:\/\//.test(mediaUrl)) return { url: mediaUrl, referer: 'https://www.douyin.com/' };
       } catch (e) {
-        this.logger.warn(`抖音重抓失败，尝试原链: ${(e as Error).message}`);
+        this.logger.warn(`gateway 重解析播放地址失败，尝试原链: ${(e as Error).message}`);
       }
     }
     if (/bilibili\.com\/video\/(BV[0-9A-Za-z]+)/.test(url)) {
@@ -564,8 +715,7 @@ export class SourcesService {
         // 但「文案兜底」写进去的占位内容不算真转写——它是靠 `原链接：` 这行标记识别的，
         // 否则用户点第二次会被缓存挡住，永远拿不到完整口播稿。
         const cached = String(src.fulltext ?? '');
-        const isMetadataPlaceholder = cached.includes('原链接：') && cached.length < 2000;
-        if (cached.trim().length > 40 && !isMetadataPlaceholder) {
+        if (isRealTranscript(cached)) {
           return { source_id: id, chars: cached.length, fulltext: cached, cached: true };
         }
         const target = await this.playableUrl(src);
@@ -609,6 +759,150 @@ export class SourcesService {
     return { job_id: job.id, credits: q.credits, breakdown: q.breakdown };
   }
 
+  /**
+   * 卡片上的「文案分析」。
+   *
+   * 结构判定是规则算的（免费、立刻有结果），只有「评论需求」要调模型。
+   * 所以这里分两段：没评论样本就完全不扣分，有样本才走 analysis 计价。
+   * 之前这类按钮只有一条路径「点了就跳去成稿页」，用户根本看不到分析结论。
+   */
+  async analyzeCopy(workspaceId: string, sourceId: string) {
+    const row = this.detail(sourceId, workspaceId);
+    const src = this.decorate(row, workspaceId, this.rules(workspaceId));
+
+    const comments = await this.commentsOf(workspaceId, src);
+    const copy = this.analyses.analyzeCopy(src, comments.map((c) => c.content));
+
+    // 先确认有评论样本再扣分：没有样本就没什么可归纳的，
+    // 结构拆解是本地规则算的，本来也不该收费。用户点了按钮却什么都没生成还被扣分，是最差体验。
+    // 扣分放在模型返回之后：模型超时/失败没归纳出结果时，本次不收费。
+    let needs: any = null;
+    let credits = 0;
+    if (comments.length) {
+      const q = quote('analysis', {});
+      needs = await this.analyses.commentNeeds(src, comments.map((c) => c.content), workspaceId);
+      if (needs?.groups?.length) {
+        credits = q.credits;
+        this.billing.charge('analysis', `评论需求分析 ${String(src.title).slice(0, 12)}`, credits, sourceId, workspaceId);
+      }
+    } else {
+      needs = await this.analyses.commentNeeds(src, [], workspaceId);
+    }
+
+    const payload = { ...copy, comments: needs, credits };
+    this.analyses.save(workspaceId, sourceId, 'copy', payload, '', credits);
+    return payload;
+  }
+
+  /**
+   * 「选题拆解」：这条素材能衍生成哪几个可拍的切口。
+   *
+   * 保存进 source_analyses.payload 的这份必须是**自解释**的（PRD §4.5）：
+   * 带上 mode / industry / created_at / credits，抽屉打开时只读记录就能把状态条
+   * 「生成于 … · 消耗 N 积分」和「第 N 次生成」渲染出来，不用再拼别的接口。
+   */
+  async analyzeAngles(workspaceId: string, sourceId: string, body: { mode?: string; industry?: string }) {
+    const row = this.detail(sourceId, workspaceId);
+    const rules = this.rules(workspaceId);
+    const src = this.decorate(row, workspaceId, rules);
+    const profile: any = this.db.get('SELECT * FROM profiles WHERE workspace_id = ?', workspaceId);
+    const mode = body?.mode === 'hotspot' ? 'hotspot' : 'viral';
+
+    // 先拆解、后计费：模型超时/没返回内容时不给用户白扣分（参考站也是「平台失败退回」）
+    const q = quote('analysis', {});
+    const result = await this.analyses.angles(src, {
+      mode,
+      industry: body?.industry,
+      workspaceId,
+      track: profile?.track,
+      // 时效口径跟采集回看窗口一致（collect_rules.days，默认 7 天）
+      windowDays: rules.days,
+    });
+    const got = Array.isArray(result?.topics) && result.topics.length > 0;
+    const credits = got ? q.credits : 0;
+    if (credits > 0) {
+      this.billing.charge('analysis', `选题拆解 ${String(src.title).slice(0, 12)}`, credits, sourceId, workspaceId);
+    }
+    const createdAt = now();
+    const payload = {
+      ...result,
+      mode,
+      industry: result.industry ?? '',
+      credits,
+      created_at: createdAt,
+      source_title: src.title,
+      source_url: src.url,
+    };
+    const id = this.analyses.save(workspaceId, sourceId, 'angles', payload, '', credits);
+    const total = (this.db.get(
+      'SELECT COUNT(*) AS n FROM source_analyses WHERE workspace_id=? AND source_id=? AND kind=?',
+      workspaceId, sourceId, 'angles',
+    ) as any)?.n ?? 1;
+    // 与 GET 返回同形状：抽屉「重新生成」后直接拿这份渲染，不必再 GET 一次
+    return { id, payload, created_at: createdAt, model: '', seq: total, total };
+  }
+
+  /**
+   * 已经跑过的分析结果。
+   * mode 可选：选题拆解有 viral / hotspot 两种，抽屉切模式要读该模式最近的一份，
+   * 不带 mode 就取最近一份（旧调用方行为不变）。
+   */
+  analysis(workspaceId: string, sourceId: string, kind: string, mode?: string) {
+    if (kind !== 'copy' && kind !== 'angles') throw new NotFoundException('不支持的分析类型');
+    return this.analyses.latest(workspaceId, sourceId, kind, mode);
+  }
+
+  /**
+   * 批量提取全文：一次把批选的多条排进队列。
+   *
+   * 参考站的做法也是这个——点「提取全文」后立刻返回，任务在后台跑，
+   * 用户可以继续翻卡片、切页面。这里逐条复用单条的 extract，
+   * 积分按条结算，任何一条失败不影响其它条。
+   */
+  async extractBatch(workspaceId: string, ids: string[], seconds = 1800) {
+    const results: any[] = [];
+    for (const id of ids) {
+      try {
+        const row = this.detail(id, workspaceId);
+        // 已经有真正文的直接跳过，不重复扣分
+        if (this.hasRealFulltext(row.fulltext)) {
+          results.push({ source_id: id, title: row.title, skipped: true, reason: '已有全文' });
+          continue;
+        }
+        const r = this.extract(workspaceId, id, seconds);
+        results.push({ source_id: id, title: row.title, job_id: r.job_id, credits: r.credits });
+      } catch (e: any) {
+        results.push({ source_id: id, error: e?.message ?? '排队失败' });
+      }
+    }
+    return {
+      total: results.length,
+      queued: results.filter((r) => r.job_id).length,
+      skipped: results.filter((r) => r.skipped).length,
+      failed: results.filter((r) => r.error).length,
+      credits: results.reduce((n, r) => n + Number(r.credits ?? 0), 0),
+      results,
+    };
+  }
+
+  /**
+   * 取这条素材的评论样本。
+   *
+   * 走视频情报的预览接口——评论抓取（上游详情 → Apify 兜底）只在那里实现过一次，
+   * 这里再写一遍就是第二套逻辑。取不到就返回空数组，由上层如实说「暂无评论样本」。
+   */
+  private async commentsOf(workspaceId: string, src: any): Promise<Array<{ content: string }>> {
+    if (!this.videoIntel) return [];
+    try {
+      const detail: any = await this.videoIntel.preview(workspaceId, src.id, src);
+      const list = Array.isArray(detail?.comments) ? detail.comments : [];
+      return list.map((c: any) => ({ content: String(c?.content ?? '') })).filter((c) => c.content.trim());
+    } catch (e) {
+      this.logger.warn(`评论样本获取失败(${src.id}): ${(e as Error).message}`);
+      return [];
+    }
+  }
+
   topicsQuote() {
     return quote('topic_daily', {});
   }
@@ -631,7 +925,7 @@ export class SourcesService {
     return {
       date: new Date().toISOString().slice(0, 10),
       track,
-      adapter: this.apify.configured ? 'apify_douyin' : this.upstream.configured ? 'upstream_proxy' : 'seed_fixture',
+      adapter: this.gateway.configured ? 'genesis_gateway' : 'seed_fixture',
       topics: rows.map((r: any, i: number) => ({
         id: r.id,
         title: `${track}：${r.title}`,
@@ -716,7 +1010,7 @@ export class SourcesService {
     });
     return {
       date: new Date().toISOString().slice(0, 10),
-      adapter: this.apify.configured ? 'apify_douyin' : this.upstream.configured ? 'upstream_proxy' : 'seed_fixture',
+      adapter: this.gateway.configured ? 'genesis_gateway' : 'seed_fixture',
       window: '近7天 vs 前7天（等长窗口）',
       topics,
     };
@@ -783,37 +1077,74 @@ export class SourcesService {
           Array.isArray(r.platforms) && r.platforms.length ? r.platforms : platformsFor('sources').map((p) => p.key),
         );
         const allowDouyin = allowed.has('douyin');
-        if (this.upstream.configured && allowDouyin) {
+        if (this.gateway.configured && allowDouyin) {
           try {
-            await this.upstream.collect('hot-board', { max_items: Math.min(10, r.per_platform) });
-            const live = await this.upsertRealSources(workspaceId);
-            if (live > 0) return { added: live, total: this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0, adapter: 'upstream_proxy' };
+            // 采集统一走 gateway 的「热榜出词 → 逐词搜 → 去重」组合场景（§5.3）
+            const r2 = await this.gateway.hotContent('douyin', Math.min(10, r.per_platform));
+            const items = toVideoItems(r2.items ?? [], 'hot_board');
+            const live = this.upsertRealSources(workspaceId, items);
+            if (live > 0) {
+              return {
+                added: live,
+                total: this.db.get('SELECT COUNT(*) n FROM sources WHERE workspace_id=?', workspaceId)?.n ?? 0,
+                adapter: 'genesis_gateway',
+              };
+            }
           } catch (e) {
-            this.logger.warn(`选题雷达上游采集失败，回退种子: ${(e as Error).message}`);
+            this.logger.warn(`选题雷达 gateway 采集失败，回退种子: ${(e as Error).message}`);
           }
         }
         const added = this.ensureSeed(workspaceId, true, allowed).filter((row: any) => allowed.has(row.platform));
         const total = this.ensureSeed(workspaceId, false, allowed).filter((row: any) => allowed.has(row.platform)).length;
-        return { added: added.length, total, rules: r, words };
+        return { added: added.length, total, rules: r, words, adapter: this.gateway.configured ? 'genesis_gateway' : 'seed_fixture' };
       },
     });
     return { job_id: job.id, credits: q.credits, breakdown: q.breakdown, rules: r, words };
   }
 
-  /** 把上游真实抖音视频同步到选题雷达素材表；按 url 去重，seed 素材不会被覆盖 */
-  private async upsertRealSources(workspaceId: string) {
-    const items = await this.upstream.toSourceItems();
+  /**
+   * 把 gateway 采集到的真实抖音作品同步到选题雷达素材表。
+   * items 是 gateway ContentItem 经 collect/gateway-item.ts 的 toVideoItems 映射后的 VideoItem。
+   *
+   * 命中已有行时**刷新指标**而不是整行跳过：点赞会涨、粉丝会变，
+   * 一直跳过就会拿第一次采集的数字当永久结论，赞粉比和低粉判定全都停在旧值。
+   * 只刷新确实回传了的字段（null 不覆盖已有的真值；0 粉丝按「没取到」处理）。
+   */
+  private upsertRealSources(workspaceId: string, items: VideoItem[]) {
     let added = 0;
     for (const v of items) {
       const url = v.url || (v.aweme_id ? `https://www.douyin.com/video/${v.aweme_id}` : '');
       if (!url) continue;
-      const exists = this.db.get('SELECT id FROM sources WHERE workspace_id=? AND url=?', workspaceId, url);
-      if (exists) continue;
+      const likes = v.stats?.likes ?? null;
+      const comments = v.stats?.comments ?? null;
+      const collects = v.stats?.collects ?? null;
+      const shares = v.stats?.shares ?? null;
+      const plays = v.stats?.plays ?? null;
+      // 0 粉丝是「没取到」，不是「这个账号真的没有粉丝」——低粉爆款判定依赖这个区别
+      const fans = Number(v.author?.follower_count ?? 0) || null;
+      const cover = v.cover_url ?? '';
+      const aweme = v.aweme_id ?? '';
+      const exists = this.db.get('SELECT * FROM sources WHERE workspace_id=? AND url=?', workspaceId, url) as any;
+      if (exists) {
+        const keep = (next: any, prev: any) => (next === null || next === undefined ? prev : next);
+        this.db.run(
+          'UPDATE sources SET likes=?, fans=?, comments=?, collects=?, shares=?, plays=?, cover_url=CASE WHEN ?<>\'\' THEN ? ELSE cover_url END, aweme_id=CASE WHEN ?<>\'\' THEN ? ELSE aweme_id END WHERE id=?',
+          keep(likes, exists.likes), keep(fans, exists.fans),
+          keep(comments, exists.comments), keep(collects, exists.collects),
+          keep(shares, exists.shares), keep(plays, exists.plays),
+          cover, cover, aweme, aweme,
+          exists.id,
+        );
+        continue;
+      }
+      const ratio = likes !== null && fans !== null && fans > 0 ? likes / fans : null;
       this.db.run(
-        'INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,published_at,fulltext,saved,created_at,cover_url,aweme_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author, url,
-        v.likes / Math.max(v.fans, 1) >= 1 && v.fans <= 10000 ? 'hot' : 'work',
-        v.fans, v.likes, v.fetched_at ?? now(), '', 0, now(), v.cover_url, v.aweme_id,
+        `INSERT INTO sources (id,workspace_id,platform,title,author,url,kind,fans,likes,comments,collects,shares,plays,published_at,fulltext,saved,created_at,cover_url,aweme_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        uid(), workspaceId, 'douyin', v.title || '抖音视频', v.author?.nickname || '抖音用户', url,
+        ratio !== null && ratio >= 1 && fans! <= 10000 ? 'hot' : 'work',
+        fans, likes, comments, collects, shares, plays,
+        v.fetched_at ?? now(), '', 0, now(), cover, aweme,
       );
       added++;
     }
@@ -821,18 +1152,17 @@ export class SourcesService {
   }
 
   private async realRows(workspaceId: string) {
-    if (this.upstream.configured) {
-      try {
-        await this.upsertRealSources(workspaceId);
-      } catch { /* 上游不可用时回退已有本地数据 */ }
-    }
+    // 不再每次翻页都触发网关采集（§5.3）：真实采集只在 collect 任务里调 gateway，
+    // 这里只做本地同步（种子 + 视频情报补素材）。
     this.ensureSeed(workspaceId);
     try {
       this.syncFromVideoIntel(workspaceId);
     } catch (e) {
       this.logger.warn(`视频情报补素材失败(${workspaceId}): ${(e as Error).message}`);
     }
-    return this.ensureSeed(workspaceId).map((r) => this.decorate(r, workspaceId));
+    // 门槛来自工作台规则：卡片上的「未达 1000 门槛」和数据分析的判定必须同一套数
+    const rules = this.rules(workspaceId);
+    return this.ensureSeed(workspaceId).map((r) => this.decorate(r, workspaceId, rules));
   }
 
   private ensureSeed(workspaceId: string, force = false, allowed?: Set<string>) {
