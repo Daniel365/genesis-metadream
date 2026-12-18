@@ -40,7 +40,8 @@ export class RepurposeService {
   }
 
   list(workspaceId: string, format?: string) {
-    const canonical = canonicalFormat(format);
+    // 没传 format 时不筛选（normalizePlatform('') 会回落 'other'，会把全部产物滤空）
+    const canonical = String(format ?? '').trim() ? canonicalFormat(format) : '';
     const all = this.db.all('SELECT * FROM repurpose_outputs WHERE workspace_id=? ORDER BY created_at DESC LIMIT 200', workspaceId) as any[];
     const rows = canonical ? all.filter((r) => canonicalFormat(r.format) === canonical).slice(0, 50) : all.slice(0, 50);
     return rows.map((r) => ({

@@ -12,22 +12,54 @@
  * 2. **降级要说清楚**。模型被停用/被跳过时 degraded=true，要写明实际用了谁。
  * 3. **润色禁桥接**。polish 要求亚秒响应，本地 CLI 冷启动 ~8s，后端硬拦，前端置灰。
  */
-import { useModels, MODE_LABEL, KIND_LABEL, surfaceLabelOf } from '~/composables/useModels';
+import { useModels, MODE_LABEL, KIND_LABEL, surfaceLabelOf, type ModelView } from '~/composables/useModels';
 import { cn } from '~/lib/utils';
 
 const props = withDefaults(defineProps<{ workspaceId?: string }>(), { workspaceId: '' });
 
-const { models, grouped, loading, saving, error, load, modelsOfKind, setRoute, batchApply } = useModels();
-
-const bridgeModels = computed(() => models.value.filter((m) => m.mode === 'bridge' && m.enabled));
+const { models, groups, grouped, loading, saving, error, load, modelsOfKind, setRoute, batchApply } = useModels();
 
 /**
  * 某格子的下拉选项：同类别，且排除会把这个环节配死的项。
- * - 已停用的当前值仍要列出（见 useModels.modelsOfKind 注释）
+ * - 已停用的当前值仍要列出（见 modelsOfKind 注释）
  * - polish 不允许 bridge，直接不列，避免用户选了才被后端 400 打回来
  */
 const optionsFor = (cell: any) =>
   modelsOfKind(cell.kind, cell.model_key).filter((m) => !(cell.bridgeBlocked && m.mode === 'bridge'));
+
+/** 引擎分组展示名：group_key → label（下拉按组用 optgroup 分区） */
+const groupLabels = computed(() => new Map(groups.value.map((g) => [g.key, g.label])));
+
+/** 某格子的选项按组分区：本地引擎一组一段，未分组的按「预置 / 手动添加」 */
+const optionSections = (cell: any): Array<{ label: string; models: ModelView[] }> => {
+  const byLabel = new Map<string, ModelView[]>();
+  for (const m of optionsFor(cell)) {
+    const label = m.group_key
+      ? (groupLabels.value.get(m.group_key) ?? m.group_key)
+      : m.builtin
+        ? '预置'
+        : '手动添加';
+    const list = byLabel.get(label);
+    if (list) list.push(m);
+    else byLabel.set(label, [m]);
+  }
+  return [...byLabel.entries()].map(([label, list]) => ({ label, models: list }));
+};
+
+/** 「一键全用某引擎」：每个有启用模型的引擎分组取第一个可用模型 */
+const fillGroups = computed(() =>
+  groups.value
+    .map((g) => ({ key: g.key, label: g.label, model: models.value.find((m) => m.group_key === g.key && m.enabled) }))
+    .filter((g): g is { key: string; label: string; model: ModelView } => !!g.model),
+);
+const fillGroupKey = ref('');
+watch(
+  fillGroups,
+  (list) => {
+    if (!list.some((g) => g.key === fillGroupKey.value)) fillGroupKey.value = list[0]?.key ?? '';
+  },
+  { immediate: true },
+);
 
 /**
  * 模板里的 @change 不能直接抛，异常会变成未捕获。
@@ -41,10 +73,12 @@ const onRouteChange = async (cell: any, e: Event) => {
   }
 };
 
-const fillAll = async (modelKey: string) => {
-  if (!modelKey) return;
+/** 一键铺满：把这个引擎分组的第一个可用模型铺到所有允许它的环节（polish 会跳过 bridge） */
+const fillAllGroup = async () => {
+  const g = fillGroups.value.find((x) => x.key === fillGroupKey.value);
+  if (!g) return;
   try {
-    await batchApply(props.workspaceId, modelKey);
+    await batchApply(props.workspaceId, g.model.key);
   } catch {
     await load(props.workspaceId);
   }
@@ -58,15 +92,24 @@ watch(() => props.workspaceId, (id) => load(id));
   <div class="grid gap-4">
     <Panel title="环节 × 模型" description="每个创作环节用哪个模型。没单独配的会继承全局，显示为浅色「继承」。">
       <template #actions>
-        <Button
-          v-if="bridgeModels.length"
-          size="sm"
-          variant="outline"
-          :disabled="saving === 'batch'"
-          @click="fillAll(bridgeModels[0]?.key ?? '')"
-        >
-          一键全用桥接
-        </Button>
+        <div v-if="fillGroups.length" class="flex items-center gap-2">
+          <select
+            v-model="fillGroupKey"
+            aria-label="选择要一键铺满的引擎"
+            class="h-8 rounded-[8px] border border-border bg-background px-2 text-[12px]"
+          >
+            <option v-for="g in fillGroups" :key="g.key" :value="g.key">{{ g.label }}</option>
+          </select>
+          <Button
+            size="sm"
+            variant="outline"
+            :disabled="saving === 'batch'"
+            title="把这个引擎的第一个可用模型铺到所有允许它的环节"
+            @click="fillAllGroup"
+          >
+            一键全用
+          </Button>
+        </div>
       </template>
 
       <div v-if="loading" class="py-8 text-center text-[12px] text-muted-foreground">加载中…</div>
@@ -115,9 +158,12 @@ watch(() => props.workspaceId, (id) => load(id));
                       : '（未配置，走兜底）'
                   }}
                 </option>
-                <option v-for="m in optionsFor(cell)" :key="m.key" :value="m.key">
-                  {{ m.label }} · {{ MODE_LABEL[m.mode] }}{{ m.enabled ? '' : '（已停用）' }}
-                </option>
+                <!-- 选项按引擎分组分区：本地引擎的模型各自一组，未分组的按 预置 / 手动添加 -->
+                <optgroup v-for="grp in optionSections(cell)" :key="grp.label" :label="grp.label">
+                  <option v-for="m in grp.models" :key="m.key" :value="m.key">
+                    {{ m.label }} · {{ MODE_LABEL[m.mode] }}{{ m.enabled ? '' : '（已停用）' }}
+                  </option>
+                </optgroup>
               </select>
 
               <!-- 角标固定宽度区，避免每行右边缘参差不齐 -->

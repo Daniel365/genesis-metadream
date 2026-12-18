@@ -2,11 +2,16 @@
  * 模型中心：三种来源（内置 / 自备 Key / 本地桥接）× 十个环节的路由。
  *
  * 与后端 apps/api/src/models 一一对应：
- *   GET  /models                    模型清单（含 mode/kind/endpoint/secret_hint）
+ *   GET  /models                    模型清单（含 mode/kinds/group_key/endpoint/secret_hint）
  *   GET  /models/scene-routes       矩阵：每个 (环节, 类别) 实际命中什么、是否继承
  *   PUT  /models/scene-routes       设置单个格子
- *   POST /models/scene-routes/batch 一键铺满（如「全用本机桥接」）
- *   POST /models/discover           拉桥接/BYOK 的模型目录（不落库）
+ *   POST /models/scene-routes/batch 一键铺满（如「全用某个引擎」）
+ *   POST /models/discover           拉 BYOK 的模型目录（不落库）
+ *   GET  /models/groups             本地引擎模型分组
+ *   POST /models/groups             接入本地引擎（一次把该引擎全部模型建成一个分组）
+ *   POST /models/groups/:key/sync   重新拉目录，增量同步分组
+ *   DELETE /models/groups/:key      移除分组（组内模型一起删）
+ *   GET  /plugins/:id/engines       插件中心的本地引擎清单（模型管理只消费，不自己检测）
  *
  * 设计要点：矩阵的行是**路由键**，列是该键需要的**模型类别**。
  * `inherited=true` 表示这个环节没单独配、在用全局继承来的模型——UI 必须显示成浅色，
@@ -21,7 +26,8 @@ export interface ModelView {
   key: string;
   label: string;
   mode: ModelMode;
-  kind: ModelKind;
+  /** 可多选：同一模型可同时用于文本 / 生图 / 生视频环节 */
+  kinds: ModelKind[];
   provider: string;
   endpoint: string;
   model_id: string;
@@ -32,6 +38,8 @@ export interface ModelView {
   sort_order: number;
   source: string;
   builtin: boolean;
+  /** 所属分组 key（来自本地引擎的模型）；'' = 未分组 */
+  group_key: string;
   /** 仅 bridge 模式有意义：本机失败后是否回落云端内置通道 */
   fallback: 'none' | 'builtin';
   secret_hint?: string;
@@ -52,6 +60,57 @@ export interface SceneRoute {
   inherited: boolean;
   bridgeBlocked: boolean;
 }
+
+/** 本地引擎（插件中心 → 本地桥接 的引擎清单） */
+export interface EngineView {
+  id: string;
+  label: string;
+  vendor: string;
+  bin: string;
+  /** 安装命令（插件中心展示用；模型管理不展示） */
+  install: string;
+  docs: string;
+  /** 是否已接入非交互调用（false = 只做了检测/安装引导） */
+  chat?: boolean;
+  installed: boolean;
+  path?: string;
+  version?: string;
+}
+
+/** 模型分组：一个本地引擎接入后形成的组（Codex CLI / OpenCode / Pi …） */
+export interface ModelGroupView {
+  key: string;
+  label: string;
+  source: string;
+  provider: string;
+  plugin_id: string;
+  workspace_id: string;
+  sort_order: number;
+  installed: boolean;
+  version?: string;
+  chat: boolean;
+  model_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 接入 / 同步分组接口的返回 */
+export interface AttachResult {
+  group: ModelGroupView | null;
+  added: number;
+  removed: number;
+  models: ModelView[];
+}
+
+/** 移除分组接口的返回：affected_routes = 被删模型当前被多少条路由引用 */
+export interface RemoveGroupResult {
+  deleted: string;
+  removed_models: number;
+  affected_routes: number;
+}
+
+/** 「本地 agent 模式」所在插件：引擎清单与启停联动都在这 */
+export const LOCAL_ENGINE_PLUGIN_ID = 'local-agent-bridge';
 
 export const MODE_LABEL: Record<ModelMode, string> = {
   builtin: '内置',
@@ -86,24 +145,29 @@ export const useModels = () => {
 
   const models = ref<ModelView[]>([]);
   const routes = ref<SceneRoute[]>([]);
+  /** 本地引擎模型分组（Codex CLI / OpenCode …）；models[].group_key 指向它的 key */
+  const groups = ref<ModelGroupView[]>([]);
   const loading = ref(false);
   const saving = ref<string>('');
   const error = ref('');
 
   /** 记住当前工作台，写操作后回刷才不会掉回全局视角 */
   const currentWs = ref('');
+  /** 读模型清单 + 矩阵 + 分组（纯读，无副作用） */
   const load = async (workspaceId = currentWs.value) => {
     currentWs.value = workspaceId;
     loading.value = true;
     error.value = '';
     try {
       const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '';
-      const [m, r] = await Promise.all([
+      const [m, r, g] = await Promise.all([
         api.get<{ models: ModelView[] }>(`/models${qs}`),
         api.get<{ routes: SceneRoute[] }>(`/models/scene-routes${qs}`),
+        api.get<{ groups: ModelGroupView[] }>(`/models/groups${qs}`),
       ]);
       models.value = m.models ?? [];
       routes.value = r.routes ?? [];
+      groups.value = g.groups ?? [];
     } catch (e: any) {
       error.value = e?.message ?? '加载失败';
     } finally {
@@ -119,7 +183,7 @@ export const useModels = () => {
    * 但库里其实配着，只是停用了，这正是最该被看见的状态。
    */
   const modelsOfKind = (kind: ModelKind, keepKey = '') =>
-    models.value.filter((m) => m.kind === kind && (m.enabled || m.key === keepKey));
+    models.value.filter((m) => (m.kinds ?? []).includes(kind) && (m.enabled || m.key === keepKey));
 
   /** 矩阵按环节分组：一行一个环节，一行内可能有多个 kind 的格子 */
   const grouped = computed(() => {
@@ -202,9 +266,41 @@ export const useModels = () => {
   const probe = (id: string) =>
     api.post<{ probe: { ok: boolean; latencyMs: number; detail: string; models?: any[] } }>(`/models/${id}/probe`);
 
+  /** 插件中心的本地引擎清单（模型管理只消费这个，不自己扫 PATH） */
+  const engines = (pluginId = LOCAL_ENGINE_PLUGIN_ID) =>
+    api.get<{ engines: EngineView[]; observedAt?: string }>(`/plugins/${pluginId}/engines`);
+
+  /**
+   * 开放本地引擎：建分组并写入该引擎的模型。
+   * enabledModels 传了 = 只开放勾选的 modelId（其余进组但停用）；不传 = 全部开放。
+   */
+  const attachEngine = async (engine: string, enabledModels?: string[]) => {
+    const res = await api.post<AttachResult>('/models/groups', {
+      engine,
+      ...(enabledModels ? { models: enabledModels } : {}),
+    });
+    await load(currentWs.value);
+    return res;
+  };
+
+  /** 重新拉目录，增量同步一个已有分组 */
+  const syncGroup = async (key: string) => {
+    const res = await api.post<AttachResult>(`/models/groups/${encodeURIComponent(key)}/sync`);
+    await load(currentWs.value);
+    return res;
+  };
+
+  /** 移除分组：分组行 + 组内模型一起删（引用的路由会降级；key 稳定，重新接入即恢复） */
+  const removeGroup = async (key: string) => {
+    const res = await api.del<RemoveGroupResult>(`/models/groups/${encodeURIComponent(key)}`);
+    await load(currentWs.value);
+    return res;
+  };
+
   return {
     models,
     routes,
+    groups,
     grouped,
     loading,
     saving,
@@ -218,5 +314,9 @@ export const useModels = () => {
     remove,
     discover,
     probe,
+    engines,
+    attachEngine,
+    syncGroup,
+    removeGroup,
   };
 };

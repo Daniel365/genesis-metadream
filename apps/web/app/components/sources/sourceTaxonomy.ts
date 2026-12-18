@@ -69,8 +69,12 @@ export function taxonomyLabel(groupKey: string, itemKey: string) {
   return group?.items.find((i) => i.key === itemKey)?.label ?? itemKey;
 }
 
+/**
+ * 低粉爆款。门槛以后端判定为准（后端读工作台规则的 low_fans_max / low_fans_min_likes）；
+ * 这里的本地判定只给没经过后端的裸行兜底，规则与后端保持一致：0 < 粉丝 ≤ 1 万、点赞 ≥ 1000、赞粉比 ≥ 1。
+ */
 export function isLowFans(item: any) {
-  if (item?.low_fans) return true;
+  if (item?.low_fans || item?.selection_eligibility) return Boolean(item?.low_fans ?? item?.selection_eligibility?.low_fans);
   const fans = Number(item?.fans ?? 0);
   const likes = Number(item?.likes ?? 0);
   return fans > 0 && fans <= 10000 && likes >= 1000 && likes >= fans;

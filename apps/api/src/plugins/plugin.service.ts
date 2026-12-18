@@ -1,8 +1,8 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { StorageService } from '../storage/storage.service';
+import { detectBridgeAgents, type BridgeAgentStatus } from './local-engines';
 
 export interface PluginSlot {
   section: 'flow' | 'studio' | 'resources';
@@ -36,6 +36,12 @@ export interface PluginSetting {
   default?: string | number | boolean;
   /** 兼容 string[] 与 {label,value}[] 两种写法 */
   options?: Array<string | PluginSettingOption>;
+  /**
+   * 动态选项来源（select 用）：'installed-engines' = 本机已安装且已接入调用的本地引擎
+   * （plugins/local-engines.ts 的探测结果，和插件中心「桥接与探测」同一份）。
+   * 有它时 manifest 不写死 options，decorate() 会把解析后的 options 拼进下发的 schema。
+   */
+  optionsFrom?: string;
   help?: string;
   placeholder?: string;
   required?: boolean;
@@ -135,6 +141,11 @@ export class PluginService implements OnModuleInit {
     this.logger.log(`plugin runtime ready: ${this.dir} (${this.manifests.size} plugins)`);
   }
 
+  /**
+   * 扫目录。只在 onModuleInit 调一次——删掉 plugins/<id> 后进程不会自己察觉，
+   * 得重启 API 才生效。tsc 增量模式对「只改 mtime」的文件可能直接跳过，
+   * 所以靠 touch 触发不了重启，要真改内容。
+   */
   scan() {
     this.manifests.clear();
     if (!fs.existsSync(this.dir)) {
@@ -196,21 +207,59 @@ export class PluginService implements OnModuleInit {
     }
   }
 
-  private decorate(m: PluginManifest) {
+  /** select 的候选选项：静态 manifest.options，或按 optionsFrom 动态生成 */
+  private async resolveOptions(s: PluginSetting): Promise<PluginSettingOption[]> {
+    if (s.optionsFrom === 'installed-engines') {
+      // 和「桥接与探测」的已安装引擎同一份检测：只列装了的、且已接入非交互调用（chat）的引擎
+      const engines = await detectBridgeAgents();
+      return engines
+        .filter((e) => e.installed && e.chat)
+        .map((e) => ({ value: e.id, label: `${e.label}（${e.id}）` }));
+    }
+    return normalizeOptions(s.options);
+  }
+
+  /**
+   * 拼给前端的 settings schema：optionsFrom 的动态选项在这里解析成真实 options。
+   * 当前已保存（或默认）的值不在候选里（引擎被卸载）时补一项「（未安装）」，避免下拉显示空白。
+   */
+  private async resolveSettings(
+    settings: PluginSetting[],
+    config: Record<string, any>,
+  ): Promise<PluginSetting[]> {
+    const out: PluginSetting[] = [];
+    for (const s of settings) {
+      if (!s.optionsFrom) {
+        out.push(s);
+        continue;
+      }
+      const options = await this.resolveOptions(s);
+      const cur = String(config?.[s.key] ?? s.default ?? '').trim();
+      if (cur && !options.some((o) => o.value === cur)) {
+        options.push({ value: cur, label: `${cur}（未安装）` });
+      }
+      out.push({ ...s, options });
+    }
+    return out;
+  }
+
+  private async decorate(m: PluginManifest) {
     const r = this.row(m.id);
+    const config = this.parse(r?.config);
     return {
       ...m,
+      settings: m.settings ? await this.resolveSettings(m.settings, config) : m.settings,
       enabled: r ? !!r.enabled : true,
-      config: this.parse(r?.config),
+      config,
       installed_at: r?.installed_at ?? null,
     };
   }
 
-  list() {
-    return Array.from(this.manifests.values()).map((m) => this.decorate(m));
+  async list() {
+    return Promise.all(Array.from(this.manifests.values()).map((m) => this.decorate(m)));
   }
 
-  detail(id: string) {
+  async detail(id: string) {
     const m = this.manifests.get(id);
     if (!m) return null;
     return this.decorate(m);
@@ -232,14 +281,14 @@ export class PluginService implements OnModuleInit {
     return out.sort((a, b) => a.order - b.order);
   }
 
-  toggle(id: string, enabled: boolean) {
+  async toggle(id: string, enabled: boolean) {
     if (!this.manifests.has(id)) return null;
     this.db.run('UPDATE plugins SET enabled = ?, updated_at = ? WHERE id = ?', enabled ? 1 : 0, now(), id);
     this.record({ kind: 'toggle', pluginId: id, ok: true, detail: enabled ? '已启用' : '已停用' });
     return this.decorate(this.manifests.get(id)!);
   }
 
-  saveConfig(id: string, config: Record<string, any>) {
+  async saveConfig(id: string, config: Record<string, any>) {
     if (!this.manifests.has(id)) return null;
     this.db.run(
       'UPDATE plugins SET config = ?, updated_at = ? WHERE id = ?',
@@ -258,7 +307,7 @@ export class PluginService implements OnModuleInit {
    * - required 且缺失 → 记 error 并保留旧值。
    * 未声明 settings 的插件等价于 saveConfig 空对象。
    */
-  saveSettings(id: string, values: Record<string, any>) {
+  async saveSettings(id: string, values: Record<string, any>) {
     const m = this.manifests.get(id);
     if (!m) return { plugin: null, errors: [{ key: '*', message: '插件不存在' }] };
     const schema = m.settings ?? [];
@@ -300,9 +349,11 @@ export class PluginService implements OnModuleInit {
         }
         next[s.key] = n;
       } else if (kind === 'select') {
-        const allowed = normalizeOptions(s.options).map((o) => o.value);
+        const allowed = (await this.resolveOptions(s)).map((o) => o.value);
         const val = String(raw);
-        if (allowed.length && !allowed.includes(val)) {
+        // 动态候选（optionsFrom）里，当前已保存的旧值也算合法：引擎暂时没装时别把整张表单卡死
+        const keep = s.optionsFrom ? String(prev?.[s.key] ?? '') : '';
+        if (allowed.length && !allowed.includes(val) && val !== keep) {
           errors.push({ key: s.key, message: '请选择有效选项' });
           continue;
         }
@@ -333,10 +384,10 @@ export class PluginService implements OnModuleInit {
         ok: false,
         detail: `校验失败: ${errors.map((e) => e.message).join('；')}`,
       });
-      return { plugin: this.decorate(m), errors };
+      return { plugin: await this.decorate(m), errors };
     }
 
-    const plugin = this.saveConfig(id, next);
+    const plugin = await this.saveConfig(id, next);
     return { plugin, errors: [] as Array<{ key: string; message: string }> };
   }
 
@@ -346,23 +397,16 @@ export class PluginService implements OnModuleInit {
     return caps;
   }
 
-  /** 3s 超时的 which/where；返回绝对路径或 null（失败不抛）。 */
-  private whichBin(name: string): Promise<string | null> {
-    return new Promise((resolve) => {
-      const cmd = process.platform === 'win32' ? 'where' : 'which';
-      try {
-        execFile(cmd, [name], { timeout: 3000, windowsHide: true }, (err, stdout) => {
-          if (err) return resolve(null);
-          const hit = String(stdout ?? '')
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter(Boolean)[0];
-          resolve(hit ?? null);
-        });
-      } catch {
-        resolve(null);
-      }
-    });
+  /**
+   * 本地引擎清单（插件中心 → 本地桥接 的引擎配置/检测入口）。
+   * 只有声明本地桥接能力（local.agent / offline）的插件才有引擎；其它插件返回 []。
+   * 检测与 `models/bridge-agents` 是同一份实现（plugins/local-engines.ts，PATH 扫描 + 15s 缓存）。
+   */
+  async engines(id: string, force = false): Promise<BridgeAgentStatus[] | null> {
+    const m = this.manifests.get(id);
+    if (!m) return null;
+    if (!needBridge(m)) return [];
+    return detectBridgeAgents(force);
   }
 
   /** 探测某插件的桥接可用性：HTTP 端点 + 本机可执行文件，二者其一即 ok。 */
@@ -403,10 +447,10 @@ export class PluginService implements OnModuleInit {
       }
     }
 
-    const wanted = ['codex', 'opencode'];
-    const found = (await Promise.all(wanted.map(async (n) => ({ name: n, path: await this.whichBin(n) })))).filter(
-      (a): a is { name: string; path: string } => !!a.path,
-    );
+    // 引擎检测复用 plugins/local-engines.ts 的唯一实现（与 GET /plugins/:id/engines 同一份）
+    const found = (await detectBridgeAgents())
+      .filter((a) => a.installed)
+      .map((a) => ({ name: a.id, path: a.path ?? '' }));
 
     if (httpUrl) {
       return finish({ ok: true, online: true, url: httpUrl, detail: httpDetail, agents: found });
@@ -423,7 +467,7 @@ export class PluginService implements OnModuleInit {
       ok: false,
       online: false,
       url: urls[0],
-      detail: `未发现 codex / opencode 可执行，且 ${host}:${port} 不可达（${httpDetail || '无响应'}）`,
+      detail: `未发现可用的本地引擎，且 ${host}:${port} 不可达（${httpDetail || '无响应'}）`,
       agents: [],
     });
   }

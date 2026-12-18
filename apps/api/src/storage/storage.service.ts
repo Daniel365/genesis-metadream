@@ -301,6 +301,8 @@ CREATE TABLE IF NOT EXISTS workspace_settings (
   model_config TEXT DEFAULT '{}',
   platform_config TEXT DEFAULT '{}',
   generation_models TEXT DEFAULT '{}',
+  tts_voice TEXT DEFAULT '',
+  digital_human TEXT DEFAULT '',
   updated_at TEXT
 );
 
@@ -524,11 +526,30 @@ CREATE TABLE IF NOT EXISTS llm_models (
   workspace_id TEXT NOT NULL DEFAULT '',
   sort_order INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'manual',
+  -- 所属模型分组（llm_model_groups.key）；'' = 未分组（预置 / 手建 / BYOK）
+  group_key TEXT NOT NULL DEFAULT '',
   created_at TEXT,
   updated_at TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_models_key ON llm_models(workspace_id, key);
 CREATE INDEX IF NOT EXISTS idx_llm_models_kind ON llm_models(kind, enabled);
+
+-- 模型分组：一个本地引擎（Codex CLI / OpenCode / Pi …）接入后形成的组。
+-- 组是生命周期单元：建组 / 同步 / 移除 / 本地 agent 模式关闭删组都是整组一个动作。
+-- 详见 docs/LOCAL_AGENT_MODEL_GROUP_PLAN.md
+CREATE TABLE IF NOT EXISTS llm_model_groups (
+  id           TEXT PRIMARY KEY,
+  key          TEXT NOT NULL,
+  label        TEXT NOT NULL,
+  source       TEXT NOT NULL DEFAULT 'local-engine',
+  provider     TEXT NOT NULL DEFAULT '',
+  plugin_id    TEXT NOT NULL DEFAULT '',
+  workspace_id TEXT NOT NULL DEFAULT '',
+  sort_order   INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT,
+  updated_at   TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_model_groups_key ON llm_model_groups(workspace_id, key);
 
 -- 音色中心：目前只有 macos say 一个引擎，一条记录 = 一个 say -v 可用的音色名。
 -- key 存的是**完整音色名**：带语言限定的要写全（'Eddy (中文（中国大陆）)'），
@@ -563,6 +584,34 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
+
+-- 数字人档案：形象图 + 绑定音色 + 驱动 + 授权确认。
+-- consent 是硬门槛：没勾授权（0）的形象不允许出片，接口层直接 400。
+-- image_name 只是落盘文件名，真实路径 data/digital-human/<workspace_id>/<image_name>，
+-- 库里不存绝对路径，换机器/换目录不用改数据。
+CREATE TABLE IF NOT EXISTS digital_humans (
+  id              TEXT PRIMARY KEY,
+  workspace_id    TEXT NOT NULL DEFAULT '',
+  name            TEXT NOT NULL,
+  gender          TEXT NOT NULL DEFAULT '',
+  description     TEXT NOT NULL DEFAULT '',
+  image_name      TEXT NOT NULL DEFAULT '',
+  image_w         INTEGER NOT NULL DEFAULT 0,
+  image_h         INTEGER NOT NULL DEFAULT 0,
+  voice_key       TEXT NOT NULL DEFAULT '',
+  driver          TEXT NOT NULL DEFAULT 'local',
+  consent         INTEGER NOT NULL DEFAULT 0,
+  consent_note    TEXT NOT NULL DEFAULT '',
+  consent_at      TEXT NOT NULL DEFAULT '',
+  enabled         INTEGER NOT NULL DEFAULT 1,
+  is_default      INTEGER NOT NULL DEFAULT 0,
+  sort_order      INTEGER NOT NULL DEFAULT 0,
+  source          TEXT NOT NULL DEFAULT 'manual',
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL,
+  UNIQUE(workspace_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_digital_humans_ws ON digital_humans(workspace_id, sort_order);
 
 -- 密钥：AES-256-GCM 加密落库，明文只在解密后的调用瞬间存在
 CREATE TABLE IF NOT EXISTS llm_secrets (
@@ -645,6 +694,11 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         this.db.exec("ALTER TABLE workspace_settings ADD COLUMN tts_voice TEXT DEFAULT ''");
         this.logger.log('migrate: workspace_settings.tts_voice added');
       }
+      // 数字人：工作台私有的默认形象 id。'' = 没配，回落到全局默认 → 无。
+      if (settingCols.length && !settingCols.includes('digital_human')) {
+        this.db.exec("ALTER TABLE workspace_settings ADD COLUMN digital_human TEXT DEFAULT ''");
+        this.logger.log('migrate: workspace_settings.digital_human added');
+      }
     } catch (e) {
       this.logger.warn(`migrate workspace_settings failed: ${(e as Error).message}`);
     }
@@ -655,6 +709,14 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         // 默认 'none'：桥接失败不静默切云端，避免数据在用户不知情时出境
         this.db.exec("ALTER TABLE llm_models ADD COLUMN fallback TEXT NOT NULL DEFAULT 'none'");
         this.logger.log('migrate: llm_models.fallback added');
+      }
+      if (modelCols.length && !modelCols.includes('group_key')) {
+        // 本地引擎模型分组（llm_model_groups.key）；老库补列后建索引
+        this.db.exec("ALTER TABLE llm_models ADD COLUMN group_key TEXT NOT NULL DEFAULT ''");
+        this.logger.log('migrate: llm_models.group_key added');
+      }
+      if (modelCols.length) {
+        this.db.exec('CREATE INDEX IF NOT EXISTS idx_llm_models_group ON llm_models(group_key)');
       }
     } catch (e) {
       this.logger.warn(`migrate llm_models failed: ${(e as Error).message}`);
@@ -684,6 +746,20 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       this.logger.warn(`migrate display_rules failed: ${(e as Error).message}`);
     }
+    // 选题素材真实互动指标：老库补 collects / comments / shares / plays。
+    // 不加 DEFAULT 0 —— 老行补成 0 会被当成「平台回传了 0」，卡片上就会把
+    // 一批本来没有数据的素材说成「低互动」。留 NULL 才是诚实的。
+    try {
+      const srcCols = cols('sources').map((c) => c.name);
+      for (const col of ['collects', 'comments', 'shares', 'plays']) {
+        if (srcCols.length && !srcCols.includes(col)) {
+          this.db.exec(`ALTER TABLE sources ADD COLUMN ${col} INTEGER`);
+          this.logger.log(`migrate: sources.${col} added`);
+        }
+      }
+    } catch (e) {
+      this.logger.warn(`migrate sources metrics failed: ${(e as Error).message}`);
+    }
     // 成片任务三件套：老库补 resolution / model 列
     try {
       const prodCols = cols('production_jobs').map((c) => c.name);
@@ -694,6 +770,20 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       if (prodCols.length && !prodCols.includes('model')) {
         this.db.exec("ALTER TABLE production_jobs ADD COLUMN model TEXT DEFAULT 'seedance-2-5'");
         this.logger.log('migrate: production_jobs.model added');
+      }
+      // 数字人：avatar_id 指向 digital_humans.id；avatar_name / driver 冗余存一份，
+      // 形象被删或改名后历史任务卡上仍要显示当时用的是谁、哪个驱动（同 voice 存 key 的理由）。
+      if (prodCols.length && !prodCols.includes('avatar_id')) {
+        this.db.exec("ALTER TABLE production_jobs ADD COLUMN avatar_id TEXT DEFAULT ''");
+        this.logger.log('migrate: production_jobs.avatar_id added');
+      }
+      if (prodCols.length && !prodCols.includes('avatar_name')) {
+        this.db.exec("ALTER TABLE production_jobs ADD COLUMN avatar_name TEXT DEFAULT ''");
+        this.logger.log('migrate: production_jobs.avatar_name added');
+      }
+      if (prodCols.length && !prodCols.includes('driver')) {
+        this.db.exec("ALTER TABLE production_jobs ADD COLUMN driver TEXT DEFAULT ''");
+        this.logger.log('migrate: production_jobs.driver added');
       }
     } catch (e) {
       this.logger.warn(`migrate production_jobs failed: ${(e as Error).message}`);

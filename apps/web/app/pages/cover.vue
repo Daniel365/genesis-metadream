@@ -95,11 +95,8 @@
             </Label>
             <Label label="出图模型">
               <Select :model-value="model" @update:model-value="pickModel($event as ModelKey)">
-                <optgroup label="内置">
-                  <option v-for="m in modelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
-                </optgroup>
-                <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义">
-                  <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                <optgroup v-for="g in modelGroups" :key="g.label" :label="g.label">
+                  <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
                 </optgroup>
               </Select>
             </Label>
@@ -109,7 +106,7 @@
 
         <div class="flex flex-wrap items-center gap-3 rounded-[12px] border border-border bg-card px-4 py-3">
           <Button type="submit" variant="primary" size="lg" :disabled="busy">{{ busy ? '生成中…' : `生成封面 · ${quote?.credits ?? 4} 积分` }}</Button>
-          <p class="text-[11.5px] text-muted">生成会先设计构图，再打开出图确认。</p>
+          <p class="text-[11.5px] text-muted">生成后按所选比例渲染封面图（深色 / 浅色交替），可预览与下载。</p>
         </div>
       </div>
 
@@ -122,15 +119,19 @@
         <template v-else>
           <div v-if="covers.length" class="grid gap-3">
             <article v-for="c in covers" :key="c.id" class="grid gap-2 rounded-[12px] border border-border p-3">
-              <div class="mx-auto grid w-full max-w-[240px] place-items-center rounded-[10px] bg-gradient-to-br from-accent/15 to-selected" :class="aspectClass(normalizeRatio(String(c.ratio ?? '')))">
-                <div class="grid gap-1 px-4 text-center">
-                  <strong class="font-serif text-[15px] font-bold leading-snug">{{ c.title }}</strong>
-                  <small class="text-[11px] text-muted">{{ c.focus || '封面构图已生成' }}</small>
+              <div class="mx-auto w-full max-w-[240px] overflow-hidden rounded-[10px] border border-border bg-gradient-to-br from-accent/15 to-selected" :class="aspectClass(normalizeRatio(String(c.ratio ?? '')))">
+                <img v-if="coverSrc(c)" :src="coverSrc(c)" :alt="c.title || '封面'" class="block h-full w-full object-cover" data-cover-image />
+                <div v-else class="grid h-full place-items-center">
+                  <div class="grid gap-1 px-4 text-center">
+                    <strong class="font-serif text-[15px] font-bold leading-snug">{{ c.title }}</strong>
+                    <small class="text-[11px] text-muted">{{ c.focus || '早期占位记录，重新生成可得图片' }}</small>
+                  </div>
                 </div>
               </div>
-              <div class="flex flex-wrap gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <Badge tone="muted">{{ c.ratio }} · {{ ratioPixels(c.ratio) }}<template v-if="c.resolution"> · {{ c.resolution }}</template><template v-if="c.model"> · {{ c.model }}</template></Badge>
-                <Button size="sm" @click="notify('演示环境封面为本地渲染，下载功能待接入生图服务')">下载</Button>
+                <Badge v-if="c.caption" tone="muted">{{ c.caption }}</Badge>
+                <Button size="sm" :data-cover-download="c.id" @click="downloadCover(c)">{{ coverSrc(c) ? '下载' : '下载（无图片）' }}</Button>
               </div>
             </article>
           </div>
@@ -152,7 +153,7 @@ import {
   aspectClass,
   normalizeRatio,
   ratioLabel,
-  modelLabel,
+  modelOptionGroups,
   resolutionLabel,
   resolveModelDef,
   type CustomModelDef,
@@ -192,12 +193,8 @@ const resolutionOptions = computed(() => {
   const keys = coverEff.value.resolutions[media] ?? [];
   return keys.map((r) => ({ key: r, label: resolutionLabel(r, media) }));
 });
-const modelOptions = computed(() =>
-  coverEff.value.models.map((m) => {
-    const def = resolveModelDef(m, customModels.value);
-    return { key: m, label: def ? def.label : modelLabel(m), custom: def ? (def as any).builtin === false : false };
-  }),
-);
+/** 出图模型下拉分组：内置 / 各本地引擎分组 / 自定义 */
+const modelGroups = computed(() => modelOptionGroups(coverEff.value.models, customModels.value));
 const model = ref<ModelKey>(coverEff.value.defaults.model as ModelKey);
 const pickModel = (m: ModelKey) => {
   modelTouched.value = true;
@@ -341,6 +338,25 @@ const waitJob = async (id: string, jobId: string) => {
   }
   notify('生成超时，可在任务与成果里查看');
   return false;
+};
+
+/** 同源相对路径优先（经 web 代理，跨端口开发环境也不会指到错误源） */
+const coverSrc = (c: any) => String(c?.path || c?.url || '');
+
+const downloadCover = (c: any) => {
+  const src = coverSrc(c);
+  if (!src) {
+    notify('这条封面是早期占位记录，重新生成后可下载');
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = src;
+  const safeTitle = String(c.title || coverTitle.value || 'cover').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40);
+  a.download = `封面-${safeTitle}-${String(c.ratio || ratio.value).replace(':', 'x')}.png`;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 };
 
 const onPortrait = (e: Event) => {

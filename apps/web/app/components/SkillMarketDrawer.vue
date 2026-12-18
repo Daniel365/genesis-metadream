@@ -1,5 +1,5 @@
 <template>
-  <Sheet v-model="open" wide title="技能市场" description="搜索 GitHub 上的 Skill 仓库，或直接填写 owner/repo 安装。装完默认停用，由你决定挂到哪个环节。">
+  <SideDrawer v-model="open" size="lg" storage-key="skill-market" title="技能市场" description="搜索 GitHub 上的 Skill 仓库，或直接填写 owner/repo 安装。装完默认停用，由你决定挂到哪个环节。">
     <!-- 搜索 -->
     <div class="flex flex-col gap-2.5">
       <div class="relative">
@@ -127,11 +127,13 @@
       <p v-if="manualMessage" class="mt-1.5 text-[11.5px]" :class="manualOk ? 'text-success' : 'text-destructive'">{{ manualMessage }}</p>
     </div>
 
+    <template #footer-left>
+      <span class="text-[11.5px] text-muted-foreground">安装后默认停用，挂载到环节后才会在该环节出现。</span>
+    </template>
     <template #footer>
-      <span class="mr-auto text-[11.5px] text-muted-foreground">安装后默认停用，挂载到环节后才会在该环节出现。</span>
       <Button size="sm" variant="secondary" @click="open = false">关闭</Button>
     </template>
-  </Sheet>
+  </SideDrawer>
 </template>
 
 <script setup lang="ts">

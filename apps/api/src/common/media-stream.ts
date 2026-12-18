@@ -39,6 +39,8 @@ export async function pipeMedia(
   target: string,
   req: Request,
   res: Response,
+  /** 额外请求头（如 gateway media 端点的 X-API-KEY）。浏览器带不了 key，由服务端补 */
+  extraHeaders: Record<string, string> = {},
 ): Promise<boolean> {
   const range = normalizeRange(req.headers.range);
 
@@ -46,6 +48,7 @@ export async function pipeMedia(
     const headers: Record<string, string> = {
       'user-agent':
         'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ...extraHeaders,
     };
     if (range) headers.range = range;
 

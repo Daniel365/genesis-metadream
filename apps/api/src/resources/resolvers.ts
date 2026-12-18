@@ -238,6 +238,125 @@ export const parseRouterData = (html: string): any | null => {
   return null;
 };
 
+/**
+ * 把小红书分享页里内联的 window.__INITIAL_STATE__ 抠出来。
+ *
+ * 和抖音的 _ROUTER_DATA 是两套东西：抖音是 SSR 的 loaderData，小红书是状态快照。
+ * 结构也深一层——`noteData.data.noteData` 才是笔记本体，`noteData.noteDetailMap`
+ * 那条路在移动端 UA 下是空的（试过，永远是 {}）。所以别照抄桌面版的选择器。
+ */
+export const parseInitialState = (html: string): any | null => {
+  const at = html.indexOf('window.__INITIAL_STATE__');
+  if (at < 0) return null;
+  const start = html.indexOf('{', at);
+  if (start < 0) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < html.length; i++) {
+    const c = html[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === '\\') esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (depth === 0) {
+        // 小红书会往 JSON 里塞裸 undefined（不是字符串），JSON.parse 直接炸
+        try { return JSON.parse(html.slice(start, i + 1).replace(/\bundefined\b/g, 'null')); } catch { return null; }
+      }
+    }
+  }
+  return null;
+};
+
+/** 小红书互动数是带千分位的字符串（"2,499"），不是数字 */
+const xhsCount = (v: any): number => num(String(v ?? '').replace(/,/g, ''));
+
+/**
+ * 小红书：分享页 SSR。
+ *
+ * 为什么必须走分享页而不是作品页：桌面 UA 请求 www.xiaohongshu.com/explore|discovery/item
+ * 一律 302 到 /login，页面里没有笔记数据（实测 2026-12）。而**手机 UA 跟随 xhslink 短链**
+ * 能拿到完整 __INITIAL_STATE__，含标题/正文/作者/点赞收藏/图集/视频各码率直链。
+ *
+ * 图文笔记没有 video 字段——这不是失败，是另一种作品类型，封面取 imageList 首图。
+ */
+async function resolveXiaohongshu(url: string, noteId: string): Promise<ResolvedMedia> {
+  const res = await request(url, {
+    headers: { 'user-agent': UA_MOBILE, 'accept-language': 'zh-CN,zh;q=0.9' },
+    timeoutMs: 20_000,
+  });
+  const html = await res.text();
+  const state = parseInitialState(html);
+  const note = state?.noteData?.data?.noteData;
+  if (!note?.noteId) {
+    throw new Error(`小红书分享页没有返回笔记数据（HTTP ${res.status}），链接可能已删除或需要登录`);
+  }
+
+  const images: any[] = Array.isArray(note.imageList) ? note.imageList : [];
+  const cover = strip(images[0]?.urlDefault ?? images[0]?.url);
+
+  const formats: ResolvedFormat[] = [];
+  const stream = note.video?.media?.stream ?? {};
+  for (const codec of ['h264', 'h265', 'av1']) {
+    for (const s of Array.isArray(stream[codec]) ? stream[codec] : []) {
+      const u = strip(s?.masterUrl ?? s?.backupUrls?.[0]);
+      if (!u) continue;
+      formats.push({
+        label: `${num(s.height) || '?'}p ${strip(s.format) || 'mp4'}${codec === 'h264' ? '' : ` · ${codec}`}`,
+        url: u,
+        ext: strip(s.format) || 'mp4',
+        bytes: null,
+        width: num(s.width) || null,
+        height: num(s.height) || null,
+        has_audio: true,
+        via: 'page',
+        playable: true,
+      });
+    }
+  }
+  // 码率从高到低，同一个高度只留一条（h265 通常和 h264 同分辨率）
+  const seen = new Set<number>();
+  const dedup = formats
+    .sort((a, b) => (b.height ?? 0) - (a.height ?? 0))
+    .filter((f) => {
+      const h = f.height ?? 0;
+      if (seen.has(h)) return false;
+      seen.add(h);
+      return true;
+    });
+
+  const tags: string[] = Array.isArray(note.tagList)
+    ? note.tagList.map((t: any) => strip(t?.name)).filter(Boolean)
+    : [];
+
+  return {
+    url,
+    platform: 'xiaohongshu',
+    aweme_id: strip(note.noteId) || noteId,
+    title: strip(note.title) || strip(note.desc).split('\n')[0].slice(0, 60) || '未命名笔记',
+    author: strip(note.user?.nickName ?? note.user?.nickname),
+    author_id: strip(note.user?.userId),
+    cover_url: cover,
+    duration: num(note.video?.capa?.duration) || null,
+    likes: xhsCount(note.interactInfo?.likedCount),
+    comments: xhsCount(note.interactInfo?.commentCount),
+    collects: xhsCount(note.interactInfo?.collectedCount),
+    shares: xhsCount(note.interactInfo?.shareCount),
+    hashtags: tags,
+    video_url: dedup[0]?.url ?? '',
+    watermark_url: '',
+    formats: dedup,
+    // 图文笔记没有视频，resolver 标出来让前端知道「这条不是视频」
+    resolver: dedup.length ? 'xhs_ssr' : 'xhs_ssr_image',
+  };
+}
+
 const firstUrl = (v: any): string => {
   const list = Array.isArray(v?.url_list) ? v.url_list : [];
   return strip(list.find((u: any) => /^https?:\/\//.test(String(u))) ?? list[0] ?? '');
@@ -450,6 +569,15 @@ export async function resolveMedia(input: string): Promise<ResolvedMedia> {
   const awemeId = douyinAwemeId(url);
 
   const errors: string[] = [];
+  // 小红书排最前：yt-dlp 对小红书永远「No video formats found」，页面兜底又会被跳登录，
+  // 两条老路都必然失败，先试它们只会让用户多等 40 秒
+  if (platform === 'xiaohongshu') {
+    try {
+      return await resolveXiaohongshu(url, url.match(/xiaohongshu\.com\/(?:explore|discovery\/item)\/([0-9a-f]{24})/i)?.[1] ?? '');
+    } catch (e) {
+      errors.push(`小红书分享页：${(e as Error).message}`);
+    }
+  }
   if (platform === 'douyin' && awemeId) {
     try {
       return await resolveDouyin(url, awemeId);

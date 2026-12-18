@@ -12,6 +12,11 @@
       "runtimeExecutable": "sh",
       "runtimeArgs": ["-c", "PORT=3202 pnpm --filter @metadream/api dev"],
       "port": 3202
+    },
+    {
+      "name": "metadream-web-attach",
+      "url": "http://localhost:3201",
+      "port": 3201
     }
   ]
 }

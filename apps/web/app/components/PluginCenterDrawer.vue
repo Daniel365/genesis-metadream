@@ -1,11 +1,21 @@
 <template>
-  <Sheet
+  <SideDrawer
     :model-value="open"
     title="插件中心"
-    description="插件入口、已安装插件、插件市场与本地桥接，集中管理。新增插件只在这里分组收纳，不再撑爆侧栏。"
-    wide
+    size="lg"
+    storage-key="plugin-center"
     @update:model-value="handleOpenChange"
   >
+    <!-- 说明文字很长，放头部会把标题挤成两行；挂到 header-extra 里做悬浮说明 -->
+    <template #header-extra>
+      <span class="group/info relative mt-0.5 shrink-0">
+        <Info class="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+        <span
+          role="tooltip"
+          class="pointer-events-none absolute right-0 top-full z-10 mt-1.5 w-[260px] rounded-lg border border-border bg-popover px-3 py-2 text-left text-[11.5px] leading-relaxed text-muted-foreground opacity-0 shadow-xl transition-opacity group-hover/info:opacity-100"
+        >插件入口、已安装插件、插件市场与本地桥接，集中管理。新增插件只在这里分组收纳，不再撑爆侧栏。</span>
+      </span>
+    </template>
     <div class="grid gap-3">
       <Tabs v-model="tabProxy" :tabs="tabs" />
 
@@ -136,11 +146,11 @@
         </section>
       </template>
     </div>
-  </Sheet>
+  </SideDrawer>
 </template>
 
 <script setup lang="ts">
-import { PlugZap, RefreshCw } from 'lucide-vue-next';
+import { Info, PlugZap, RefreshCw } from 'lucide-vue-next';
 import type { PluginCenterTab } from '~/types/plugin';
 
 const center = usePluginCenter();

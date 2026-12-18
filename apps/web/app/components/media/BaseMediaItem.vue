@@ -110,6 +110,11 @@
         class="pointer-events-none absolute inset-x-0 bottom-0 bg-black/45 px-2 py-1 text-center text-[10px] text-white/85 backdrop-blur-sm"
       >{{ stillLabel }}</span>
 
+      <!-- 封面右下角：时长等轻量标签（不影响左上角标、右上勾选） -->
+      <div v-if="$slots.coverMeta" class="pointer-events-none absolute bottom-1.5 right-1.5 flex items-center gap-1">
+        <slot name="coverMeta" />
+      </div>
+
       <!-- 封面底部：作者 / 来源等轻量信息 -->
       <div v-if="$slots.metrics" class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-2 pt-6 text-[11px] text-white">
         <slot name="metrics" />

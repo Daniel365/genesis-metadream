@@ -7,7 +7,7 @@
  */
 import { normalizePlatformConfig, platformLabel } from '../common/catalog/catalog';
 
-export type StageKey = 'sources' | 'writing' | 'production' | 'cover' | 'repurpose' | 'review';
+export type StageKey = 'sources' | 'writing' | 'production' | 'cover' | 'repurpose' | 'distribute' | 'review';
 
 export interface CollectRules {
   platforms: string[];
@@ -80,7 +80,7 @@ const AI_MEDIA: WorkspaceTemplate = {
   label: 'AI 自媒体口播',
   summary: '口播稿为主，选题看低粉爆款，成稿后做封面与一稿多吃。',
   hint: '适合做 AI 工具、效率、个人成长类口播账号。',
-  stages: { sources: true, writing: true, production: false, cover: true, repurpose: true, review: true },
+  stages: { sources: true, writing: true, production: false, cover: true, repurpose: true, distribute: true, review: true },
   collect: {
     platforms: ['douyin', 'xiaohongshu', 'wechat'],
     keywords: ['AI 写作', '自媒体', '口播'],
@@ -109,7 +109,7 @@ const XHS_GRAPHIC: WorkspaceTemplate = {
   label: `${platformLabel('xiaohongshu')}图文`,
   summary: `${platformLabel('xiaohongshu')}图文笔记为主，选题偏收藏率，成稿直接出 1～12 张图卡。`,
   hint: '适合做生活方式、干货清单、好物种草类账号。',
-  stages: { sources: true, writing: true, production: false, cover: false, repurpose: true, review: true },
+  stages: { sources: true, writing: true, production: false, cover: false, repurpose: true, distribute: true, review: true },
   collect: {
     platforms: ['xiaohongshu'],
     keywords: ['小红书运营', '图文笔记', '干货清单'],
@@ -138,7 +138,7 @@ const WECHAT_LONG: WorkspaceTemplate = {
   label: `${platformLabel('wechat')}长文`,
   summary: `${platformLabel('wechat')}长文为主，重逻辑与结构，封面只做头图。`,
   hint: '适合做行业分析、深度观点、品牌内容。',
-  stages: { sources: true, writing: true, production: false, cover: true, repurpose: true, review: true },
+  stages: { sources: true, writing: true, production: false, cover: true, repurpose: true, distribute: true, review: true },
   collect: {
     platforms: ['wechat', 'x'],
     keywords: ['行业观察', '深度长文'],
@@ -167,7 +167,7 @@ const VIDEO_PROD: WorkspaceTemplate = {
   label: '短视频成片',
   summary: '从口播稿一路做到成片，重剪辑与封面，复盘看播放与完播。',
   hint: '适合有剪辑流程、要出成片的团队。',
-  stages: { sources: true, writing: true, production: true, cover: true, repurpose: true, review: true },
+  stages: { sources: true, writing: true, production: true, cover: true, repurpose: true, distribute: true, review: true },
   collect: {
     platforms: ['douyin', 'youtube'],
     keywords: ['短视频', '口播'],
@@ -196,7 +196,7 @@ const GENERAL: WorkspaceTemplate = {
   label: '空白工作台',
   summary: '所有阶段都打开，规则全用中性默认值，进来自己配。',
   hint: '不确定选哪个就选这个，之后在工作台规则里逐项调整。',
-  stages: { sources: true, writing: true, production: true, cover: true, repurpose: true, review: true },
+  stages: { sources: true, writing: true, production: true, cover: true, repurpose: true, distribute: true, review: true },
   collect: {
     platforms: ['douyin', 'xiaohongshu', 'wechat', 'x', 'youtube'],
     keywords: [],
@@ -234,7 +234,8 @@ export const STAGE_META: Array<{ key: StageKey; index: string; label: string; pa
   { key: 'production', index: '03', label: '成片', path: '/production', rule: 'writing_rules' },
   { key: 'cover', index: '04', label: '视频封面', path: '/cover', rule: 'cover_rules' },
   { key: 'repurpose', index: '05', label: '一稿多吃', path: '/repurpose', rule: 'repurpose_rules' },
-  { key: 'review', index: '06', label: '复盘', path: '/publish', rule: 'review_rules' },
+  { key: 'distribute', index: '06', label: '发布', path: '/distribute', rule: '' },
+  { key: 'review', index: '07', label: '复盘', path: '/publish', rule: 'review_rules' },
 ];
 
 /** 由模板生成一份完整规则快照（写入 workspace_settings 的各列 JSON） */

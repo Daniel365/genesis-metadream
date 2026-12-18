@@ -10,6 +10,8 @@ export const PRICES = {
   transcription: 5,
   image: 4,
   video_cover: 4,
+  /** 数字人口播成片（占位价）。云端驱动按秒计费上线后改为「预估秒数 × 单价」预扣 */
+  digital_human: 20,
   deep_article: 4,
   ai_review: 8,
 } as const;
@@ -111,6 +113,12 @@ export function quote(
         kind,
         credits: PRICES.video_cover,
         breakdown: [{ label: '封面生图 × 1', credits: PRICES.video_cover }],
+      };
+    case 'digital_human':
+      return {
+        kind,
+        credits: PRICES.digital_human,
+        breakdown: [{ label: '数字人口播成片 × 1', credits: PRICES.digital_human }],
       };
     case 'ai_review':
       return {

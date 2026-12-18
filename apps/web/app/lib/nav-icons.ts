@@ -20,10 +20,12 @@ import {
   Package,
   PenTool,
   Repeat2,
+  Send,
   Settings,
   SlidersHorizontal,
   Sparkles,
   Ticket,
+  UserRound,
 } from 'lucide-vue-next';
 
 /** 键名与 NAV_TREE 里的 icon 字段一一对应（kebab-case） */
@@ -39,13 +41,15 @@ const NAV_ICONS: Record<string, Component> = {
   'book-open': BookOpen,
   cpu: Cpu,
   'audio-lines': AudioLines,
+  'user-round': UserRound,
   library: Library,
-  // 创作流程 01-06
+  // 创作流程 01-07
   compass: Compass,
   'pen-tool': PenTool,
   clapperboard: Clapperboard,
   images: Images,
   'repeat-2': Repeat2,
+  send: Send,
   'chart-no-axes-combined': ChartNoAxesCombined,
 };
 

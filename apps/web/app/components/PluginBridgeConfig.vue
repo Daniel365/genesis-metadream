@@ -35,6 +35,67 @@
           探测时间：{{ new Date(probe.observedAt).toLocaleString() }}
         </p>
 
+        <!-- 本地引擎清单：检测/安装引导归插件中心（模型管理只消费这份清单，不再自己扫 PATH） -->
+        <div class="grid gap-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[12px] font-medium text-muted-foreground">本地引擎</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 text-[11px] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              :disabled="enginesLoading"
+              @click="loadEngines(true)"
+            >
+              <RefreshCw :class="cn('size-3', enginesLoading && 'animate-spin')" />重新检测
+            </button>
+          </div>
+          <div v-if="enginesError" class="rounded-[8px] bg-destructive/8 px-2.5 py-1.5 text-[11.5px] text-destructive">{{ enginesError }}</div>
+          <div v-else class="grid gap-1.5 sm:grid-cols-2">
+            <div
+              v-for="e in engines"
+              :key="e.id"
+              class="rounded-[10px] border border-border px-2.5 py-2 text-[12px]"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="flex min-w-0 items-center gap-1.5">
+                  <Terminal class="size-3.5 shrink-0 text-muted-foreground" />
+                  <span class="truncate font-medium">{{ e.label }}</span>
+                </span>
+                <span
+                  v-if="e.installed"
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] text-primary"
+                ><Check class="size-2.5" />已安装</span>
+                <span v-else class="shrink-0 rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">未安装</span>
+              </div>
+              <p v-if="e.installed" class="mt-1 truncate text-[10.5px] text-muted-foreground">
+                {{ e.vendor }}{{ e.version ? ` · ${e.version}` : '' }}{{ e.chat === false ? ' · 暂未接入调用' : '' }}
+              </p>
+              <div v-else class="mt-1 grid gap-1">
+                <code
+                  class="block truncate rounded bg-primary/10 px-1.5 py-1 font-mono text-[10.5px] text-primary"
+                  :title="e.install"
+                >{{ e.install }}</code>
+                <div class="flex items-center gap-2">
+                  <button
+                    type="button"
+                    class="w-fit text-[10.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                    @click="copyInstall(e)"
+                  >{{ copied === e.id ? '已复制' : '复制安装命令' }}</button>
+                  <a
+                    :href="e.docs"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-[10.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  >官网</a>
+                </div>
+              </div>
+            </div>
+          </div>
+          <p
+            v-if="!enginesLoading && !engines.length && !enginesError"
+            class="text-[11px] text-muted-foreground"
+          >没读到本地引擎清单。</p>
+        </div>
+
         <!-- 端点字段与插件 settings 共用同一个表单组件，不再手写第二份表单 -->
         <PluginSettingsForm
           v-model="draft"
@@ -80,8 +141,10 @@
 </template>
 
 <script setup lang="ts">
+import { Check, RefreshCw, Terminal } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import type { PluginBridgeProbe, PluginEvent, PluginItem, PluginSetting } from '~/types/plugin';
+import type { EngineView } from '~/composables/useModels';
 
 const props = defineProps<{
   plugin: PluginItem;
@@ -142,6 +205,55 @@ const sync = () => {
 watch(() => [props.plugin.id, props.plugin.config] as const, sync, { immediate: true, deep: true });
 
 const online = computed(() => props.probe?.ok ?? props.probe?.online ?? false);
+
+/* ---------------------- 本地引擎清单（插件中心 → 本地桥接） ---------------------- */
+
+const api = useApi();
+const engines = ref<EngineView[]>([]);
+const enginesLoading = ref(false);
+const enginesError = ref('');
+const copied = ref('');
+
+/**
+ * 读引擎清单：GET /plugins/:id/engines（唯一一份检测实现，见 plugins/local-engines.ts）。
+ * 点「重新检测」走 force=true → `?refresh=1`，让后端跳过 15s 探测缓存重新扫 PATH/版本，
+ * 否则刚装完引擎点重新检测可能还是「未安装」。
+ */
+const loadEngines = async (force = false) => {
+  enginesLoading.value = true;
+  enginesError.value = '';
+  try {
+    const before = engines.value.map((e) => `${e.id}:${e.installed}`).join(',');
+    const res = await api.get<{ engines: EngineView[] }>(
+      `/plugins/${props.plugin.id}/engines${force ? '?refresh=1' : ''}`,
+    );
+    engines.value = res.engines ?? [];
+    // 装没装变了 → 插件设置里「首选本地引擎」的动态选项（optionsFrom: installed-engines）也跟着变，
+    // 拉一次最新插件详情让 schema 的 options 同步刷新（没变就不拉，避免冲掉正在编辑的表单）
+    const after = engines.value.map((e) => `${e.id}:${e.installed}`).join(',');
+    if (force && after !== before) {
+      await usePluginCenter().fetchDetail(props.plugin.id).catch(() => null);
+    }
+  } catch (e: any) {
+    enginesError.value = e?.message ?? '读取引擎清单失败';
+  } finally {
+    enginesLoading.value = false;
+  }
+};
+
+/** 复制安装命令：没装的引擎的引导动作 */
+const copyInstall = async (e: EngineView) => {
+  try {
+    await navigator.clipboard.writeText(e.install);
+    copied.value = e.id;
+    setTimeout(() => { if (copied.value === e.id) copied.value = ''; }, 1800);
+  } catch {
+    /* 剪贴板不可用（非安全上下文）时忽略，命令在页面上可见可手抄 */
+  }
+};
+
+onMounted(loadEngines);
+watch(() => props.plugin.id, () => void loadEngines());
 
 const logSummary = computed(() => {
   const lines: string[] = [];

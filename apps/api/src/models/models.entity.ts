@@ -11,7 +11,8 @@ export interface LlmModelRow {
   key: string;
   label: string;
   mode: ModelMode;
-  kind: ModelKind;
+  /** 逗号分隔的多选类别，如 'text' / 'text,image'（见 common/catalog/model-kinds.ts）；老数据单值兼容 */
+  kind: string;
   provider: string;
   /** byok: base_url；bridge: CLI 名或本地 HTTP 端点；builtin: 留空（读 env） */
   endpoint: string;
@@ -33,6 +34,43 @@ export interface LlmModelRow {
   workspace_id: string;
   sort_order: number;
   source: string;
+  /** 所属模型分组（llm_model_groups.key）；'' = 未分组（预置 / 手建 / BYOK） */
+  group_key: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** llm_model_groups 行：一个本地引擎接入后形成的分组（Codex CLI / OpenCode …） */
+export interface LlmModelGroupRow {
+  id: string;
+  /** 稳定标识：'engine:codex' */
+  key: string;
+  label: string;
+  /** 分组来源；目前只有 'local-engine' */
+  source: string;
+  /** 引擎 id（bridge adapter 的 provider）：codex / opencode / pi … */
+  provider: string;
+  /** 由哪个插件产生（本地 agent 模式关闭时按它删组）：'local-agent-bridge' */
+  plugin_id: string;
+  workspace_id: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 分组视图：组行 + 引擎实时状态（来自插件中心的引擎清单）+ 组内模型数 */
+export interface LlmModelGroupView {
+  key: string;
+  label: string;
+  source: string;
+  provider: string;
+  plugin_id: string;
+  workspace_id: string;
+  sort_order: number;
+  installed: boolean;
+  version?: string;
+  chat: boolean;
+  model_count: number;
   created_at: string;
   updated_at: string;
 }
@@ -53,7 +91,8 @@ export interface LlmModelView {
   key: string;
   label: string;
   mode: ModelMode;
-  kind: ModelKind;
+  /** 可多选：同一模型可同时用于文本 / 生图 / 生视频环节 */
+  kinds: ModelKind[];
   provider: string;
   endpoint: string;
   model_id: string;
@@ -65,6 +104,8 @@ export interface LlmModelView {
   sort_order: number;
   source: string;
   builtin: boolean;
+  /** 所属分组 key（来自本地引擎的模型）；'' = 未分组 */
+  group_key: string;
   /** byok 才有：密钥末四位 */
   secret_hint?: string;
   created_at: string;

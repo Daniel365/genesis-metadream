@@ -1,13 +1,13 @@
 <template>
   <div class="page-stack">
-    <PageHeader eyebrow="STAGE 06 · 复盘" title="复盘" description="导入账号作品数据，按播放、涨粉、互动看相对位置，再决定下周做什么。">
+    <PageHeader eyebrow="STAGE 07 · 复盘" title="复盘" description="导入账号作品数据，按播放、涨粉、互动看相对位置，再决定下周做什么。">
       <template #actions>
         <Button size="sm" @click="navigateTo('/repurpose')">去一稿多吃 →</Button>
         <Button size="sm" :disabled="busy" @click="load">刷新</Button>
       </template>
     </PageHeader>
 
-    <StageNotice v-if="!stageOn" index="06" label="复盘" />
+    <StageNotice v-if="!stageOn" index="07" label="复盘" />
 
     <Panel title="复盘账号" description="添加账号后可导入作品快照并生成 AI 复盘报告。">
       <template #actions>

@@ -5,11 +5,10 @@ import * as path from 'node:path';
 import type { Request, Response } from 'express';
 import { request } from '../common/net';
 import { StorageService } from '../storage/storage.service';
-import { ResolvedFormat, ResolvedMedia, extractUrl, platformOf, resolveMedia, resolveProfile } from './resolvers';
+import { ResolvedFormat, ResolvedMedia, extractUrl, douyinSecUid, platformOf, resolveMedia, resolveProfile } from './resolvers';
 import { CollectHub } from '../collect/collect-hub.service';
-import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
-import { RedFoxAdapter } from '../collect/redfox.adapter';
-import { CollectChannel, Platform, Scene } from '../collect/channel.contract';
+import { GatewayProxyService } from '../collect/gateway-proxy.service';
+import { ChannelHealth, CollectChannel, Platform, Scene } from '../collect/channel.contract';
 
 const now = () => new Date().toISOString();
 const uid = () => createHash('md5').update(`${Date.now()}-${Math.random()}`).digest('hex');
@@ -60,8 +59,8 @@ export class ResourcesService {
   constructor(
     private readonly db: StorageService,
     private readonly hub: CollectHub,
-    private readonly direct: DirectDouyinAdapter,
-    private readonly redfox: RedFoxAdapter,
+    /* 解析/主页采集统一走 genesis-gateway（docs/COLLECT_GATEWAY_MIGRATION.md §5.4） */
+    private readonly gateway: GatewayProxyService,
   ) {
     const base = process.env.DATABASE_PATH
       ? path.dirname(path.resolve(process.env.DATABASE_PATH))
@@ -75,17 +74,147 @@ export class ResourcesService {
     return Object.entries(FORMAT_LABEL).map(([key, label]) => ({ key, label }));
   }
 
-  /** 可用通道：直连 + 供应商，CollectHub 按场景排优先级 */
+  /**
+   * 可用通道：只保留 genesis_gateway。
+   * 本地 resolvers（分享页 SSR / yt-dlp）在 collect() 里作为 resolvers_fallback 兜底，
+   * gateway 不可用或端点暂不可用时自动降级到它。
+   */
   private channels(): CollectChannel[] {
-    return [this.direct, this.redfox];
+    return [this.gatewayChannel()];
+  }
+
+  /** 一次 gateway 调用：成功不改状态，失败标记通道不可用，CollectHub 才会降级到 resolvers_fallback */
+  private gatewayChannel(): CollectChannel {
+    const g = this.gateway;
+    const health: ChannelHealth = {
+      available: g.configured,
+      reason: g.configured ? undefined : '未配置 GATEWAY_KEY',
+      fatal: !g.configured,
+    };
+    const guard = async <T>(fn: () => Promise<T>): Promise<T> => {
+      try {
+        const out = await fn();
+        health.available = true;
+        health.fatal = false;
+        health.reason = undefined;
+        health.last_ok_at = new Date().toISOString();
+        return out;
+      } catch (e) {
+        health.available = false;
+        health.reason = `自建网关调用失败：${(e as Error).message}`;
+        throw e;
+      }
+    };
+    return {
+      name: 'genesis_gateway',
+      costPerCall: 0,
+      // gateway /v1/collect/{url,profile} 目前覆盖的平台（§2.3）
+      supports: [
+        { platform: 'douyin', scenes: ['url', 'profile', 'download'] as Scene[] },
+        { platform: 'xiaohongshu', scenes: ['url', 'profile', 'download'] as Scene[] },
+        { platform: 'youtube', scenes: ['url', 'download'] as Scene[] },
+      ],
+      health: () => health,
+      run: {
+        url: (link: string) => guard(async () => [await this.mediaViaGateway(link)]),
+        download: (link: string) => guard(() => this.mediaViaGateway(link)),
+        profile: (platform: Platform, link: string) => guard(() => this.profileViaGateway(platform, link)),
+      },
+    };
+  }
+
+  /** gateway ContentItem → metadream ResolvedMedia（资源解析页/下载任务共用的形状） */
+  private contentToMedia(c: any, fallbackUrl: string, fallbackPlatform: ResolvedMedia['platform']): ResolvedMedia {
+    const m = Array.isArray(c?.media) ? c.media[0] : null;
+    const stats = c?.stats ?? {};
+    const mediaUrl = String(m?.url ?? '');
+    const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    const formats: ResolvedFormat[] = mediaUrl
+      ? [{
+        label: '原画',
+        url: mediaUrl,
+        ext: 'mp4',
+        bytes: typeof m?.size_bytes === 'number' ? m.size_bytes : null,
+        width: typeof m?.width === 'number' ? m.width : null,
+        height: typeof m?.height === 'number' ? m.height : null,
+        has_audio: true,
+        via: 'genesis_gateway',
+        playable: true,
+      }]
+      : [];
+    return {
+      url: String(c?.url ?? fallbackUrl),
+      platform: fallbackPlatform,
+      aweme_id: String(c?.id ?? ''),
+      title: String(c?.title ?? '未命名作品'),
+      author: String(c?.author?.nickname ?? ''),
+      author_id: String(c?.author?.id ?? ''),
+      cover_url: String(m?.cover_url ?? ''),
+      duration: typeof m?.duration_s === 'number' ? m.duration_s : null,
+      likes: num(stats.like),
+      comments: num(stats.comment),
+      collects: num(stats.collect),
+      shares: num(stats.share),
+      hashtags: Array.isArray(c?.topics) ? c.topics.map((t: any) => String(t?.name ?? '')).filter(Boolean) : [],
+      video_url: mediaUrl,
+      watermark_url: '',
+      formats,
+      resolver: 'genesis_gateway',
+    };
+  }
+
+  private resolvePlatformName(platform: Platform): ResolvedMedia['platform'] {
+    const map: Partial<Record<Platform, ResolvedMedia['platform']>> = {
+      douyin: 'douyin', xiaohongshu: 'xiaohongshu', bilibili: 'bilibili', kuaishou: 'kuaishou',
+      weibo: 'weibo', youtube: 'youtube', twitter: 'x', tiktok: 'tiktok', instagram: 'instagram',
+    };
+    return map[platform] ?? 'other';
+  }
+
+  /** 单条链接解析：gateway POST /v1/collect/url */
+  private async mediaViaGateway(link: string): Promise<ResolvedMedia> {
+    const r = await this.gateway.url(link);
+    const item: any = (r.items ?? [])[0];
+    if (!item) throw new Error('gateway 未返回作品数据');
+    const p = platformOf(link);
+    const resolvedPlatform = p === 'x' ? 'x' : p;
+    return this.contentToMedia(item, link, resolvedPlatform);
+  }
+
+  /** 主页资料：gateway POST /v1/collect/profile */
+  private async profileViaGateway(platform: Platform, link: string): Promise<any> {
+    // gateway profile 需要账号 id：抖音取链接里的 sec_uid；其它平台退化为链接本身
+    const id = platform === 'douyin'
+      ? (douyinSecUid(link) || link)
+      : (link.match(/\/(?:user|profile)\/([A-Za-z0-9_-]{6,})/)?.[1] ?? link);
+    const p = await this.gateway.profile(platform, id);
+    if (!p) throw new Error('gateway 未返回账号资料');
+    const num = (v: any) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+    return {
+      url: String(p.profile_url ?? link),
+      platform: this.resolvePlatformName(platform),
+      sec_uid: String(p.id ?? ''),
+      unique_id: String(p.id ?? ''),
+      nickname: String(p.nickname ?? ''),
+      signature: String(p.bio ?? ''),
+      avatar_url: String(p.avatar_url ?? ''),
+      follower_count: num(p.follower_count),
+      following_count: num(p.following_count),
+      aweme_count: num(p.work_count),
+      total_favorited: num(p.total_like),
+      works_available: false,
+      works_note: '主页作品请在选题雷达/对标账号里按账号采集。',
+      works: [],
+      resolver: 'genesis_gateway',
+    };
   }
 
   /**
    * 走统一采集层执行。
    *
-   * direct 是内置兜底：adapter 里没实现该场景（比如直连不支持小红书），
-   * 但 resolveMedia 本身能处理多平台，所以用它补最后一档。
-   * 这样 CollectHub 的能力面声明不必为了「resolvers 其实能兜底」而撒谎。
+   * resolvers_fallback 是内置兜底：gateway 不可用、未配置或端点暂不可用时，
+   * 用本地分享页 SSR / yt-dlp 补最后一档。这样 CollectHub 的能力面声明不必
+   * 为了「resolvers 其实能兜底」而撒谎。
    */
   private async collect<T>(
     url: string,

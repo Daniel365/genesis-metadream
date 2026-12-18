@@ -9,8 +9,15 @@
   - 同时产出 .srt 字幕文件供二次复用
 
 用法: python3 production_render.py /path/to/job.json
-job.json: { job_id, workspace_id, script, title, ratio, voice, output, srt, workdir }
+job.json: { job_id, workspace_id, script, title, ratio, voice, output, srt, workdir,
+            avatar?: { id, name, driver, image } }
 stdout 逐行输出 PROGRESS:<0-100> 供上层刷新进度；最终写 result.json 到 workdir。
+
+画面来源有两个分支：
+  - 无 avatar        → 渐变背景 + 标题 + 烧录字幕 + zoompan 推近（原行为）
+  - 有 avatar.image  → 调 digital_human_drivers.py 驱动形象图出该段 mp4
+                       驱动失败时**降级回文稿画面**并追加 warning，不整条任务失败
+                       （形象图坏了不该让用户的稿子白等一轮）
 """
 import json
 import math
@@ -246,6 +253,38 @@ def concat_list(path, files):
             f.write("file '%s'\n" % str(p).replace("'", "'\\''"))
 
 
+def call_driver(driver_key, spec, workdir, index):
+    """调数字人驱动，返回 {ok, degraded, detail, error}。
+
+    驱动是独立脚本（digital_human_drivers.py），用同一个解释器跑：
+    渲染链路和驱动层必须共享 Pillow/numpy/ffmpeg 那套依赖，
+    换成别的解释器会在驱动里 FATAL，而这里看不出原因。
+    """
+    drivers_script = Path(__file__).resolve().parent / "digital_human_drivers.py"
+    if not drivers_script.is_file():
+        return {"ok": False, "error": "驱动脚本缺失：%s" % drivers_script}
+    spec_path = workdir / ("driver_%d.json" % index)
+    try:
+        with open(spec_path, "w", encoding="utf-8") as f:
+            json.dump(spec, f, ensure_ascii=False)
+    except Exception as exc:
+        return {"ok": False, "error": "写驱动 spec 失败：%s" % exc
+                }
+    try:
+        r = run([sys.executable, str(drivers_script), driver_key, str(spec_path)], timeout=600)
+    except Exception as exc:
+        return {"ok": False, "error": "调用驱动失败：%s" % exc}
+    out = r.stdout.decode("utf-8", "ignore")
+    for line in reversed(out.strip().splitlines()):
+        if line.startswith("RESULT:"):
+            try:
+                return json.loads(line[len("RESULT:"):])
+            except Exception:
+                break
+    err = r.stderr.decode("utf-8", "ignore")[-400:]
+    return {"ok": False, "error": "驱动无有效返回（退出码 %s）：%s" % (r.returncode, err)}
+
+
 def main():
     if len(sys.argv) < 2:
         print("FATAL: 缺少 job.json 参数", flush=True)
@@ -265,12 +304,30 @@ def main():
     ratio = job.get("ratio") if job.get("ratio") in ("9:16", "16:9") else "9:16"
     voice = job.get("voice") or "Tingting"
     title = job.get("title") or "未命名成片"
-    segs = [{"text": s} for s in split_script(job.get("script") or "")]
+    raw_segments = job.get("segments")
+    if isinstance(raw_segments, list) and raw_segments:
+        # 成片选的文本模型（本地引擎 / BYOK）断好的字幕短句；缺失/为空则回落本地 split_script
+        segs = [{"text": str(s)} for s in raw_segments if str(s).strip()]
+    else:
+        segs = []
+    if not segs:
+        segs = [{"text": s} for s in split_script(job.get("script") or "")]
     warnings = []
 
     progress(6)
     frames, audios, videos = [], [], []
     total = len(segs)
+
+    # 数字人：avatar.image 存在才走驱动分支；驱动失败逐段降级回文稿画面
+    avatar = job.get("avatar") or {}
+    avatar_image = str(avatar.get("image") or "")
+    avatar_driver = str(avatar.get("driver") or "local")
+    use_avatar = bool(avatar_image and os.path.isfile(avatar_image))
+    if avatar_image and not use_avatar:
+        warnings.append("数字人形象图不存在，已整条降级为文稿画面")
+    if use_avatar:
+        out_w, out_h = (1920, 1080) if ratio == "16:9" else (1080, 1920)
+
     for i, seg in enumerate(segs):
         seg_text = seg["text"]
         wav = workdir / ("audio_%d.wav" % i)
@@ -280,11 +337,38 @@ def main():
         dur = probe_duration(wav, ffmpeg) or 3.0
         dur = max(1.0, min(dur, 120.0))
 
+        seg_mp4 = workdir / ("segment_%d.mp4" % i)
+
+        # ---- 分支 A：数字人驱动 ----
+        drv = None
+        if use_avatar:
+            drv = call_driver(avatar_driver, {
+                "image": avatar_image,
+                "audio": str(wav),
+                "output": str(seg_mp4),
+                "width": out_w, "height": out_h,
+                "duration": round(dur, 3),
+                "text": seg_text,
+                "workdir": str(workdir),
+                "index": i,
+            }, workdir, i)
+            if drv.get("ok") and seg_mp4.exists():
+                if drv.get("degraded"):
+                    warnings.append("第 %d 段：%s" % (i + 1, drv.get("detail") or "驱动降级"))
+                videos.append(seg_mp4)
+                audios.append(wav)
+                segs[i]["duration"] = dur
+                progress(6 + int(66 * (i + 1) / total))
+                continue
+            # 驱动失败：这一段落回文稿画面，不整条任务失败
+            warnings.append("第 %d 段数字人驱动失败，已降级为文稿画面：%s"
+                            % (i + 1, str(drv.get("error") or "")[:200]))
+
+        # ---- 分支 B：文稿画面（原行为；也是数字人驱动失败时的兜底）----
         png = workdir / ("frame_%d.png" % i)
         fw, fh = make_frame(i, total, title, seg_text, ratio, png, font)
         frames.append(png)
 
-        seg_mp4 = workdir / ("segment_%d.mp4" % i)
         vf = (
             "zoompan=z='min(zoom+0.0007,1.08)':x='iw/2-(iw/zoom/2)':"
             "y='ih/2-(ih/zoom/2)':d=1:s=%dx%d:fps=25,format=yuv420p" % (fw, fh)
@@ -351,6 +435,11 @@ def main():
         "srt": str(srt_path),
         "ratio": ratio,
         "voice": voice,
+        "avatar": {
+            "id": avatar.get("id") or "",
+            "name": avatar.get("name") or "",
+            "driver": avatar_driver if use_avatar else "",
+        } if avatar_image else None,
         "segments": total,
         "duration": round(total_duration, 2),
         "size": output.stat().st_size,

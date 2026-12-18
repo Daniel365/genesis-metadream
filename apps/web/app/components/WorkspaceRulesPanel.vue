@@ -202,11 +202,8 @@
           </Label>
           <Label label="默认模型">
             <Select :model-value="videoEff.defaults.model" @update:model-value="setSceneDefault('video', 'model', $event as string)">
-              <optgroup label="内置">
-                <option v-for="o in videoModelOptions.filter((x) => !x.custom && videoEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
-              </optgroup>
-              <optgroup v-if="videoModelOptions.some((x) => x.custom && videoEff.models.includes(x.key))" label="自定义">
-                <option v-for="o in videoModelOptions.filter((x) => x.custom && videoEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <optgroup v-for="g in videoModelGroups" :key="g.label" :label="g.label">
+                <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}</option>
               </optgroup>
             </Select>
           </Label>
@@ -268,11 +265,8 @@
           </Label>
           <Label label="默认模型">
             <Select :model-value="coverEff.defaults.model" @update:model-value="setCoverDefault('model', $event as string)">
-              <optgroup label="内置">
-                <option v-for="o in coverModelOptions.filter((x) => !x.custom && coverEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
-              </optgroup>
-              <optgroup v-if="coverModelOptions.some((x) => x.custom && coverEff.models.includes(x.key))" label="自定义">
-                <option v-for="o in coverModelOptions.filter((x) => x.custom && coverEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
+              <optgroup v-for="g in coverModelGroups" :key="g.label" :label="g.label">
+                <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}</option>
               </optgroup>
             </Select>
           </Label>
@@ -386,11 +380,8 @@
         </div>
         <Label label="图卡模型">
           <Select :model-value="imageEff.defaults.model" @update:model-value="setImageDefault('model', $event as string)">
-            <optgroup label="内置">
-              <option v-for="o in imageModelOptions.filter((x) => !x.custom && imageEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
-            </optgroup>
-            <optgroup v-if="imageModelOptions.some((x) => x.custom && imageEff.models.includes(x.key))" label="自定义">
-              <option v-for="o in imageModelOptions.filter((x) => x.custom && imageEff.models.includes(x.key))" :key="o.key" :value="o.key">{{ o.label }}</option>
+            <optgroup v-for="g in imageModelGroups" :key="g.label" :label="g.label">
+              <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}</option>
             </optgroup>
           </Select>
         </Label>
@@ -455,6 +446,7 @@ import {
   normalizePlatform,
   normalizePlatformConfig,
   modelLabel,
+  modelOptionGroups,
   resolutionLabel,
   resolveModelDef,
   ARTICLE_TYPES,
@@ -482,7 +474,8 @@ const stageList = [
   { key: 'production', index: '03', label: '成片' },
   { key: 'cover', index: '04', label: '视频封面' },
   { key: 'repurpose', index: '05', label: '一稿多吃' },
-  { key: 'review', index: '06', label: '复盘' },
+  { key: 'distribute', index: '06', label: '发布' },
+  { key: 'review', index: '07', label: '复盘' },
 ];
 /** 平台与选项一律从统一目录派生；01 采集 与 05 产出共用 enabledPlatforms 一份清单 */
 const platformOptions = PLATFORMS.filter((p) => p.kind !== 'virtual' && p.key !== 'other').map((p) => ({ key: p.key, label: p.label }));
@@ -500,7 +493,7 @@ const videoResolutionOptions = (SCENE_CONFIG.video.resolutions.video ?? []).map(
 const customModels = ref<CustomModelDef[]>([]);
 const videoModelOptions = computed(() => [
   ...SCENE_CONFIG.video.models.map((m) => ({ key: m, label: modelLabel(m), custom: false })),
-  ...customModels.value.filter((m) => m.usage === 'video').map((m) => ({ key: m.key, label: m.label, custom: true })),
+  ...customModels.value.filter((m) => m.usage === 'video' || m.usage === 'text').map((m) => ({ key: m.key, label: m.label, custom: true })),
 ]);
 const coverResolutionOptions = (media: 'video' | 'image') =>
   (SCENE_CONFIG.cover.resolutions[media] ?? []).map((r) => ({ key: r, label: resolutionLabel(r, media) }));
@@ -512,7 +505,7 @@ const imageRatioOptions = SCENE_CONFIG.image.ratios;
 const imageResolutionOptions = (SCENE_CONFIG.image.resolutions.image ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'image') }));
 const imageModelOptions = computed(() => [
   ...SCENE_CONFIG.image.models.map((m) => ({ key: m, label: modelLabel(m), custom: false })),
-  ...customModels.value.filter((m) => m.usage === 'image').map((m) => ({ key: m.key, label: m.label, custom: true })),
+  ...customModels.value.filter((m) => m.usage === 'image' || m.usage === 'text').map((m) => ({ key: m.key, label: m.label, custom: true })),
 ]);
 const modelMedia = (m: string): 'video' | 'image' =>
   (resolveModelDef(m, customModels.value)?.usage ?? MODELS.find((x) => x.key === m)?.usage ?? 'image') as 'video' | 'image';
@@ -522,6 +515,10 @@ const pcForScene = computed(() => ({ enabledPlatforms: platformConfig.value.enab
 const videoEff = computed(() => effectiveScene('video', pcForScene.value, customModels.value));
 const coverEff = computed(() => effectiveScene('cover', pcForScene.value, customModels.value));
 const imageEff = computed(() => effectiveScene('image', pcForScene.value, customModels.value));
+/** 默认模型下拉分组：内置 / 各本地引擎分组 / 自定义 */
+const videoModelGroups = computed(() => modelOptionGroups(videoEff.value.models, customModels.value));
+const coverModelGroups = computed(() => modelOptionGroups(coverEff.value.models, customModels.value));
+const imageModelGroups = computed(() => modelOptionGroups(imageEff.value.models, customModels.value));
 const coverMedia = computed<'video' | 'image'>(() => modelMedia(coverEff.value.defaults.model));
 
 /** 原生 option 的方向前缀：竖 ▯ / 横 ▭ / 方 □ */

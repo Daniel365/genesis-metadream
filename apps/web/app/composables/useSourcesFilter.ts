@@ -194,7 +194,10 @@ export function useSourcesFilter(items: Ref<any[]>) {
     if (f.contents.length) list = list.filter((i) => f.contents.some((k) => matchTaxonomy(i, 'source', k)));
     if (f.kinds.length) list = list.filter((i) => f.kinds.some((k) => matchTaxonomy(i, 'kind', k)));
 
-    if (f.angle === '低粉爆款') list = list.filter((i) => i.low_fans || (i.fans < 10000 && i.likes >= 1000 && i.likes >= i.fans));
+    // 低粉爆款以后端判定为准（门槛来自工作台规则，缺数据不判）。
+    // 原来这里自己算了一遍 `fans < 10000 && likes >= fans`，漏了 fans > 0 与点赞门槛，
+    // 结果没粉丝数据的素材会被当成低粉爆款，和后端卡片角标对不上。
+    if (f.angle === '低粉爆款') list = list.filter((i) => i.low_fans || i.selection_eligibility?.low_fans);
     else if (f.angle === '上升热点') list = list.filter((i) => i.kind === 'hot' || Number(i.growth) > 0);
     else if (f.angle === '今日热搜') list = list.filter((i) => i.kind === 'hot' || i.today_hot || Boolean(i.is_today));
 
@@ -216,8 +219,19 @@ export function useSourcesFilter(items: Ref<any[]>) {
       });
     }
 
-    if (f.sort === 'heat') list.sort((a, b) => (b.likes ?? 0) + (b.comments ?? 0) - ((a.likes ?? 0) + (a.comments ?? 0)));
-    else if (f.sort === 'ratio') list.sort((a, b) => (b.likes ?? 0) / Math.max(1, b.fans ?? 0) - (a.likes ?? 0) / Math.max(1, a.fans ?? 0));
+    // 排序口径跟着真实数据走：
+    //  - heat  只按点赞（原来把折算出来的评论数也加了进去，数字本身就不真）
+    //  - ratio 用后端算好的赞粉比；缺粉丝数的一律排在最后，
+    //          不再用 Math.max(1, fans) 把「没有粉丝数据」当成粉丝数 1 顶到榜首
+    if (f.sort === 'heat') list.sort((a, b) => (b.metrics?.likes ?? b.likes ?? 0) - (a.metrics?.likes ?? a.likes ?? 0));
+    else if (f.sort === 'ratio') list.sort((a, b) => {
+      const ra = a.data_analysis?.ratio ?? (a.likes != null && a.fans ? a.likes / a.fans : null);
+      const rb = b.data_analysis?.ratio ?? (b.likes != null && b.fans ? b.likes / b.fans : null);
+      if (ra === null && rb === null) return 0;
+      if (ra === null) return 1;
+      if (rb === null) return -1;
+      return rb - ra;
+    });
     else list.sort((a, b) => (a.hours ?? 9999) - (b.hours ?? 9999));
 
     return list;

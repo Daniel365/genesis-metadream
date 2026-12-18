@@ -2,14 +2,12 @@ import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { ConfigService } from './config.service';
 import { CatalogService } from './catalog.service';
 import { ScheduleService } from './schedule.service';
-import { VideoIntelService } from '../video-intel/video-intel.service';
+import { GATEWAY_SUPPORTS, VideoIntelService } from '../video-intel/video-intel.service';
+import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { AiService } from '../common/ai.service';
 import { StorageService } from '../storage/storage.service';
 import { CollectHub } from '../collect/collect-hub.service';
 import { CollectLedgerService } from '../collect/collect-ledger.service';
-import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
-import { RedFoxAdapter } from '../collect/redfox.adapter';
-import { TikHubAdapter } from '../video-intel/tikhub.adapter';
 
 /**
  * 系统管理 · 系统配置。
@@ -29,33 +27,41 @@ export class SystemController {
     private readonly db: StorageService,
     private readonly hub: CollectHub,
     private readonly ledger: CollectLedgerService,
-    private readonly direct: DirectDouyinAdapter,
-    private readonly redfox: RedFoxAdapter,
-    private readonly tikhub: TikHubAdapter,
+    private readonly gateway: GatewayProxyService,
   ) {}
 
   /**
    * 采集层全貌：每条通道能干什么、今天花了多少钱、各场景按什么顺序选通道。
    *
-   * 之前这些信息只存在于代码里的一个 channels() 数组，用户看不到
-   * 「为什么这条通道被跳过了」「今天到底花了多少」，只能靠日志猜。
+   * 通道矩阵改读 gateway /v1/collect/channels（§5.7）；端点未上线/不可达时
+   * 用本地兜底 [genesis_gateway, seed_fixture]，不再注入 direct/redfox/tikhub。
    */
   @Get('collect')
-  collect() {
-    // TikHub 还是旧式 adapter（fetchHotBoard 等），没有 supports/run；
-    // 这里补一个只读视图，让设置页能展示它的状态而不必改造它。
-    const tikhubView = {
-      name: 'tikhub',
-      supports: [
-        { platform: 'douyin', scenes: ['hot', 'search', 'accounts', 'url', 'comments', 'profile'] },
-      ],
-      costPerCall: 0.02,
-      ...this.tikhub.health(),
-    };
-    const channels = [this.direct, this.redfox, tikhubView];
+  async collect() {
+    const local = [
+      {
+        name: 'genesis_gateway',
+        costPerCall: 0,
+        supports: GATEWAY_SUPPORTS,
+        health: () => ({
+          available: this.gateway.configured,
+          reason: this.gateway.configured ? undefined : '未配置 GATEWAY_KEY',
+          fatal: !this.gateway.configured,
+        }),
+      },
+      {
+        name: 'seed_fixture',
+        costPerCall: 0,
+        supports: [{ platform: 'douyin', scenes: ['hot', 'search', 'accounts', 'url'] }],
+        health: () => ({ available: true }),
+      },
+    ];
+    const remote = await this.gateway.channels();
+    const channels = remote?.length ? remote : local;
     return {
       channels: this.hub.describe(channels),
       matrix: this.hub.matrix(channels),
+      source: remote?.length ? 'gateway' : 'local',
       spend: this.ledger.status(),
       breakdown: this.ledger.breakdown(),
     };

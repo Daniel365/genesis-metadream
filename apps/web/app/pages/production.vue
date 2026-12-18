@@ -30,6 +30,26 @@
             <Label label="口播稿">
               <Textarea v-model="form.script" rows="9" maxlength="16000" placeholder="粘贴定稿口播稿，空行分段。例如：&#10;&#10;大家好，今天聊聊……&#10;&#10;第一点，……" smart target-id="production.body" field-hint="定稿口播稿" ai-mode="polish" />
             </Label>
+            <!-- 画面来源：数字人 = 形象驱动；文稿画面 = 原来的渐变+字幕 -->
+            <Label label="画面来源">
+              <Segmented :model-value="form.visual" :options="visualOptions" @update:model-value="pickVisual($event as string)" />
+            </Label>
+
+            <template v-if="form.visual === 'avatar'">
+              <Label v-if="avatarOptions.length" label="数字人">
+                <Select v-model="form.avatar_id">
+                  <option v-for="a in avatarOptions" :key="a.id" :value="a.id">{{ a.name }}{{ a.driver_available ? '' : '（驱动不可用）' }}</option>
+                </Select>
+                <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                  形象与授权在「资源 › 数字人」里维护。没手选音色时用形象绑定的音色。
+                </p>
+              </Label>
+              <div v-else class="rounded-[10px] border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[12px] leading-relaxed">
+                还没有可用的数字人（需要已启用 + 已确认授权 + 驱动可用）。
+                <NuxtLink to="/digital-humans" class="font-medium text-primary underline-offset-2 hover:underline">去新建 →</NuxtLink>
+              </div>
+            </template>
+
             <Label label="画幅">
               <Segmented :model-value="form.ratio" :options="ratioOptions" @update:model-value="pickRatio($event as string)" />
             </Label>
@@ -37,16 +57,14 @@
               <Segmented :model-value="form.resolution" :options="resolutionOptions" @update:model-value="pickResolution($event as string)" />
             </Label>
             <Label label="模型">
+              <!-- 分组：内置 → 各本地引擎分组（Codex CLI / OpenCode / CodeBuddy Code …）→ 自定义 -->
               <Select :model-value="form.model" @update:model-value="pickModel($event as ModelKey)">
-                <optgroup label="内置">
-                  <option v-for="m in modelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
-                </optgroup>
-                <optgroup v-if="modelOptions.some((x) => x.custom)" label="自定义与桥接">
-                  <option v-for="m in modelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}{{ m.hint ? `（${m.hint}）` : '' }}</option>
+                <optgroup v-for="g in modelGroups" :key="g.label" :label="g.label">
+                  <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
                 </optgroup>
               </Select>
               <p class="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                桥接与自带 Key 的模型在「资源 › 模型管理」里增删；这里只列当前可用的。
+                桥接与自带 Key 的模型在「资源 › 模型管理」里增删；这里只列当前可用的。选本地引擎的文本模型时，会用它把口播稿拆成字幕短句（失败自动回落本地断句）。
               </p>
             </Label>
             <Label label="音色">
@@ -55,7 +73,13 @@
               </Select>
             </Label>
             <p class="text-[11px] leading-relaxed text-muted">本机 macOS say 合成语音；声音不可用时自动降级为静音并在结果里标注。</p>
-            <Button variant="primary" size="lg" class="w-fit" :disabled="busy || !form.script.trim()" @click="submit">
+            <Button
+              variant="primary"
+              size="lg"
+              class="w-fit"
+              :disabled="busy || !form.script.trim() || (form.visual === 'avatar' && !form.avatar_id)"
+              @click="submit"
+            >
               {{ busy ? '提交中…' : '生成成片' }}
             </Button>
           </div>
@@ -81,7 +105,10 @@
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="grid min-w-0 gap-0.5">
                   <strong class="truncate text-[13.5px] font-semibold">{{ job.title }}</strong>
-                  <small class="text-[11px] text-muted">{{ job.ratio }}<template v-if="job.resolution"> · {{ job.resolution }}</template><template v-if="job.model"> · {{ job.model }}</template> · {{ voiceLabel(job.voice) }} · {{ fmtTime(job.created_at) }}</small>
+                  <small class="text-[11px] text-muted">
+                    <template v-if="job.avatar_name">数字人 · {{ job.avatar_name }}<template v-if="job.driver">（{{ dh.driverLabel(job.driver) }}）</template> · </template>
+                    {{ job.ratio }}<template v-if="job.resolution"> · {{ job.resolution }}</template><template v-if="job.model"> · {{ modelLabelOf(job.model) }}</template> · {{ voiceLabel(job.voice) }} · {{ fmtTime(job.created_at) }}
+                  </small>
                 </div>
                 <div class="flex items-center gap-1.5">
                   <Badge :tone="statusTone(job.status)">{{ statusLabel(job.status) }}</Badge>
@@ -105,9 +132,13 @@
                 <video :src="job.output_url" controls preload="metadata" class="w-full max-w-[280px] rounded-[8px] bg-black" />
                 <div class="grid flex-1 content-start gap-2">
                   <small class="text-[11px] text-muted">{{ job.result?.duration }} 秒 · {{ job.result?.segments }} 段 · {{ fmtSize(job.result?.size) }}</small>
+                  <small v-if="job.result?.model_use" class="text-[11px] text-muted">
+                    字幕断句由「{{ job.result.model_use.label }}」生成（{{ job.result.model_use.segments }} 段 · {{ job.result.model_use.latencyMs }}ms）
+                  </small>
                   <div class="flex flex-wrap gap-1.5">
                     <Button size="sm" as="a" :href="job.output_url" download><Download class="h-3.5 w-3.5" />下载 MP4</Button>
                     <Button v-if="job.srt_url" size="sm" as="a" :href="job.srt_url" download><Download class="h-3.5 w-3.5" />下载字幕</Button>
+                    <Button size="sm" variant="primary" data-inline-publish @click="openPublish(job)"><Send class="h-3.5 w-3.5" />一键发布</Button>
                   </div>
                 </div>
               </div>
@@ -117,11 +148,13 @@
         </template>
       </Panel>
     </div>
+
+    <PublishDrawer v-model="publishOpen" source-type="production" :source-id="publishJobId" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { Download, Sparkles, Trash2 } from 'lucide-vue-next';
+import { Download, Send, Sparkles, Trash2 } from 'lucide-vue-next';
 import {
   SCENE_CONFIG,
   configForScene,
@@ -129,6 +162,7 @@ import {
   normalizeRatio,
   resolutionLabel,
   modelLabel,
+  modelOptionGroups,
   resolveModelDef,
   type CustomModelDef,
   type ModelKey,
@@ -140,6 +174,14 @@ useHead({ title: `成片 · ${useAppConfig().brand.name}` });
 
 const api = useApi();
 const workspace = useWorkspace();
+/* 内联一键发布：成片成功后直接在卡片里打开发布弹窗 */
+const publishOpen = ref(false);
+const publishJobId = ref('');
+const openPublish = (job: any) => {
+  if (job?.status !== 'success' || !job?.output_url) return;
+  publishJobId.value = String(job.id ?? '');
+  publishOpen.value = true;
+};
 const route = useRoute();
 const settingsCache = useWorkspaceSettings();
 const customModels = ref<CustomModelDef[]>([]);
@@ -154,19 +196,12 @@ const ratioOptions = computed(() => videoEff.value.ratios.map((r) => ({ key: r, 
 const resolutionOptions = computed(() =>
   (videoEff.value.resolutions.video ?? []).map((r) => ({ key: r, label: resolutionLabel(r, 'video') })),
 );
-/**
- * hint 用来在「自定义与桥接」分组里标明来源：桥接模型带上 provider（codex / opencode），
- * 让用户一眼看出这条走的是本机 agent、不是站内内置通道。自建模型给「自建」。
- */
-const modelOptions = computed(() =>
-  videoEff.value.models.map((m) => {
-    const def = resolveModelDef(m, customModels.value);
-    const custom = def ? (def as any).builtin === false : false;
-    const provider = String((def as any)?.provider ?? '');
-    const hint = !custom ? '' : provider && !['jimeng', ''].includes(provider) ? provider : '自建';
-    return { key: m, label: def ? def.label : modelLabel(m), custom, hint };
-  }),
-);
+/** 模型下拉分组：内置 / 各本地引擎分组（Codex CLI、OpenCode、CodeBuddy Code …）/ 自定义 */
+const modelGroups = computed(() => modelOptionGroups(videoEff.value.models, customModels.value));
+
+/** 任务卡上的模型显示名：内置/引擎模型统一解析成 label，不把 key（bridge:xxx）裸给用户看 */
+const modelLabelOf = (k?: string) =>
+  k ? (resolveModelDef(k as ModelKey, customModels.value)?.label ?? modelLabel(k)) : '';
 
 /** 来源 query：job=任务回看 / content=成稿 / topic=选题 / source=入口 / sentence=一句话成片 */
 const sourceQuery = computed(() => ({
@@ -214,13 +249,20 @@ interface Job {
   resolution?: string;
   model?: string;
   voice: string;
+  avatar_id?: string;
+  avatar_name?: string;
+  driver?: string;
   source_id?: string;
   output_name?: string;
   srt_name?: string;
   output_url?: string;
   srt_url?: string;
   error?: string;
-  result?: { duration?: number; segments?: number; size?: number; warnings?: string[]; error?: string } | null;
+  result?: {
+    duration?: number; segments?: number; size?: number; warnings?: string[]; error?: string;
+    /** 文本模型（本地引擎等）做字幕断句时的使用记录 */
+    model_use?: { key?: string; label?: string; latencyMs?: number; segments?: number };
+  } | null;
   created_at: string;
   updated_at: string;
 }
@@ -239,6 +281,9 @@ const initialRatioRaw = normalizeRatio(String(route.query.ratio ?? videoEff.valu
 const form = reactive({
   title: '',
   script: '',
+  /** 画面来源：'script' 文稿画面（默认，原行为）/ 'avatar' 数字人 */
+  visual: 'script' as 'script' | 'avatar',
+  avatar_id: '',
   ratio: (videoRatioKeys.value as readonly string[]).includes(initialRatioRaw) ? initialRatioRaw : (videoEff.value.defaults.ratio as RatioKey),
   resolution: videoEff.value.defaults.resolution as ResolutionKey,
   model: videoEff.value.defaults.model as ModelKey,
@@ -269,6 +314,30 @@ const pickRatio = (v: string) => {
 const pickResolution = (v: string) => {
   resolutionTouched.value = true;
   form.resolution = v as ResolutionKey;
+};
+
+/**
+ * 数字人：选项来自资源模块，只给「启用 + 已授权」的——
+ * 没授权的形象后端也会 400，不如直接不给选，用户少撞一次墙。
+ */
+const dh = useDigitalHumans();
+const avatarOptions = computed(() => dh.selectable.value);
+const visualOptions = [
+  { key: 'script', label: '文稿画面' },
+  { key: 'avatar', label: '数字人' },
+] as const;
+
+/**
+ * 切到数字人时：自动选中当前默认形象（→ 全局 → 第一个可用）。
+ * 用户切回来时不清 avatar_id，方便来回对比两种画面。
+ */
+const pickVisual = (v: string) => {
+  form.visual = v === 'avatar' ? 'avatar' : 'script';
+  if (form.visual !== 'avatar') return;
+  if (form.avatar_id && avatarOptions.value.some((a) => a.id === form.avatar_id)) return;
+  const def = dh.defaultAvatar.value;
+  const byDefault = def.id ? avatarOptions.value.find((a) => a.id === def.id) : undefined;
+  form.avatar_id = byDefault?.id ?? avatarOptions.value[0]?.id ?? '';
 };
 /** 规则或模型列表变化时，未手改的字段回填为有效场景默认值 */
 watch(videoEff, (eff) => {
@@ -328,6 +397,7 @@ async function submit() {
       resolution: form.resolution,
       model: form.model,
       voice: form.voice,
+      avatar_id: form.visual === 'avatar' ? form.avatar_id : undefined,
       source_id: sourceQuery.value.job || sourceQuery.value.content || sourceQuery.value.topic || undefined,
       source_type: sourceType.value || undefined,
       content_id: sourceQuery.value.content || undefined,
@@ -388,6 +458,7 @@ let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => {
   void loadSceneConfig();
   void loadVoices();
+  void dh.load(workspace.value?.id ?? '');
   void prefillFromRoute();
   void reload();
   timer = setInterval(() => {

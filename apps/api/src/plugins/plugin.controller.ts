@@ -1,14 +1,19 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, NotFoundException, Param, Post, Query } from '@nestjs/common';
 import { PluginService } from './plugin.service';
+import { ModelsService } from '../models/models.service';
 
 /** 插件运行时 HTTP 入口。全局路由，不绑 workspace id（工作台规则由前端 slot 自己判断）。 */
 @Controller('plugins')
 export class PluginController {
-  constructor(private readonly svc: PluginService) {}
+  constructor(
+    private readonly svc: PluginService,
+    /** @Global 的 ModelsModule 导出：插件启停联动引擎分组（停用本地 agent 模式 → 删组） */
+    private readonly models: ModelsService,
+  ) {}
 
   @Get()
-  list() {
-    return { plugins: this.svc.list() };
+  async list() {
+    return { plugins: await this.svc.list() };
   }
 
   /** 侧栏聚合：?section=flow|studio|resources，缺省返回全部 */
@@ -24,15 +29,26 @@ export class PluginController {
 
   /** 重新扫描本地插件目录（放新插件后无需重启）。放在 :id 路由之前，避免被当成 id。 */
   @Post('rescan')
-  rescan() {
+  async rescan() {
     this.svc.scan();
-    return { plugins: this.svc.list() };
+    return { plugins: await this.svc.list() };
   }
 
   /** 单插件详情（含 manifest、enabled、config、installed_at）；不存在返回 plugin: null */
   @Get(':id')
-  detail(@Param('id') id: string) {
-    return { plugin: this.svc.detail(id) };
+  async detail(@Param('id') id: string) {
+    return { plugin: await this.svc.detail(id) };
+  }
+
+  /**
+   * 本地引擎清单（插件中心 → 本地桥接）：本机装了哪些 agent、路径、版本。
+   * 模型管理的「接入本地引擎」只消费这份清单，不自己检测。插件不存在 → 404。
+   */
+  @Get(':id/engines')
+  async engines(@Param('id') id: string, @Query('refresh') refresh?: string) {
+    const engines = await this.svc.engines(id, refresh === '1' || refresh === 'true');
+    if (engines === null) throw new NotFoundException(`插件不存在：${id}`);
+    return { engines, observedAt: new Date().toISOString() };
   }
 
   /**
@@ -58,14 +74,22 @@ export class PluginController {
   }
 
   @Post(':id/toggle')
-  toggle(@Param('id') id: string, @Body() body: { enabled: boolean }) {
-    return { plugin: this.svc.toggle(id, !!body?.enabled) };
+  async toggle(@Param('id') id: string, @Body() body: { enabled: boolean }) {
+    const enabled = !!body?.enabled;
+    const plugin = await this.svc.toggle(id, enabled);
+    // 「本地 agent 模式」= local-agent-bridge 启停；关闭 → 该插件建的引擎分组（含组内模型）一起去掉。
+    // 见 docs/LOCAL_AGENT_MODEL_GROUP_PLAN.md §8。
+    const cleaned = enabled ? null : this.models.removeGroupsByPlugin(id);
+    return {
+      plugin,
+      ...(cleaned ? { removed_groups: cleaned.removed_groups, removed_models: cleaned.removed_models } : {}),
+    };
   }
 
   /** 原样保存 config（不校验），保留给桥接 host/port 这类非 schema 字段 */
   @Post(':id/config')
-  saveConfig(@Param('id') id: string, @Body() body: { config: Record<string, any> }) {
-    return { plugin: this.svc.saveConfig(id, body?.config ?? {}) };
+  async saveConfig(@Param('id') id: string, @Body() body: { config: Record<string, any> }) {
+    return { plugin: await this.svc.saveConfig(id, body?.config ?? {}) };
   }
 
   /**
@@ -73,7 +97,7 @@ export class PluginController {
    * 返回 { plugin, errors }；errors 非空时 plugin.config 保持旧值。
    */
   @Post(':id/settings')
-  saveSettings(@Param('id') id: string, @Body() body: Record<string, any>) {
+  async saveSettings(@Param('id') id: string, @Body() body: Record<string, any>) {
     const values = (body?.settings ?? body ?? {}) as Record<string, any>;
     delete (values as any).settings;
     return this.svc.saveSettings(id, values);

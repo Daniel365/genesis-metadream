@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException, Injectable, Logger } from '@nestjs/common';
 import { StorageService } from '../storage/storage.service';
 import { AiService } from '../common/ai.service';
 import { BillingService } from '../billing/billing.service';
@@ -10,13 +10,31 @@ import {
   type ModelKey, type RatioKey, type ResolutionKey,
 } from '../common/catalog/catalog';
 import { WorkspacesService } from '../workspaces/workspaces.service';
+import { PublishService } from '../publish/publish.service';
+import { coverHash, coverSubtitle, renderCoverPng, type CoverVariant } from '../publish/cover.renderer';
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
 
+/** 粗剥 markdown，让封面副标题读起来是纯文本 */
+function plainText(md: string): string {
+  return String(md ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, ' ')
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 @Injectable()
 export class CoverService {
+  private readonly logger = new Logger(CoverService.name);
+
   constructor(
     private readonly db: StorageService,
     private readonly ai: AiService,
@@ -24,15 +42,35 @@ export class CoverService {
     private readonly jobs: JobsService,
     private readonly workspaces: WorkspacesService,
     private readonly registry: ModelRegistry,
+    private readonly publishSvc: PublishService,
   ) {}
 
-  list(workspaceId: string) {
+  /** 封面产物落盘目录与发布模块共用：data/publish/<ws>/，走同一签名媒体路由 */
+  private coverDir(workspaceId: string) {
+    return path.resolve(__dirname, '../../data/publish', workspaceId);
+  }
+
+  private storedOk(workspaceId: string, file: string): boolean {
+    const safe = path.basename(String(file ?? ''));
+    if (!safe || safe !== file || !/^[A-Za-z0-9_.-]+$/.test(safe)) return false;
+    try {
+      const f = path.join(this.coverDir(workspaceId), safe);
+      return fs.existsSync(f) && fs.statSync(f).isFile() && fs.statSync(f).size > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  list(workspaceId: string, origin?: string) {
     const rows = this.db.all('SELECT * FROM cover_projects WHERE workspace_id=? ORDER BY created_at DESC LIMIT 30', workspaceId);
     const out: any[] = [];
     for (const r of rows) {
       const payload = JSON.parse(r.payload || '{}');
       const images = JSON.parse(r.images ?? '[]');
       for (const img of images) {
+        const hasFile = typeof img.file === 'string' && this.storedOk(workspaceId, img.file);
+        const url = hasFile ? this.publishSvc.mediaUrl(workspaceId, img.file, origin) : (img.url ?? '');
+        const rel = hasFile ? this.publishSvc.mediaPath(workspaceId, img.file) : '';
         out.push({
           id: `${r.id}-${img.index}`,
           project_id: r.id,
@@ -41,6 +79,11 @@ export class CoverService {
           caption: img.caption ?? '',
           focus: payload.focus ?? '',
           portrait: payload.portrait ?? '',
+          resolution: img.resolution ?? '',
+          model: img.model ?? '',
+          url,
+          path: rel,
+          placeholder: !url,
           created_at: r.created_at,
         });
       }
@@ -60,7 +103,7 @@ export class CoverService {
     return scaleQuote(base, m.multiplier, m.mode === 'bridge' ? '本机 Agent' : m.mode === 'byok' ? '自带 Key' : '');
   }
 
-  start(workspaceId: string, body: any) {
+  start(workspaceId: string, body: any, origin?: string) {
     // 有效场景 = 目录全集 ∩ 工作台 platform_config.scene 收窄；缺省取工作台默认值
     const coverScene = this.workspaces.effectiveScene(workspaceId, 'cover');
     const defaultRatio = coverScene.defaults.ratio;
@@ -121,16 +164,50 @@ export class CoverService {
       credits: q.credits,
       payload: { title: body.title, resolution, model: modelKey, ratios },
       run: () => {
-        const images = ratios.map((r, i) => ({
-          index: i + 1,
-          ratio: r,
-          resolution,
-          model: modelKey,
-          url: '',
-          title: body.title ?? '封面标题',
-          caption: ['深色背景 + 大字压边', '浅色纸张 + 手写标注'][i % 2],
-          placeholder: true,
-        }));
+        // 本地渲染：每个比例一张 PNG（深色「大字压边」/ 浅色「纸张」交替），与发布封面同一套字体与排版
+        const title = String(body.title ?? '').trim() || '封面标题';
+        const subtitle = coverSubtitle(plainText(body.script ?? ''), 40, title);
+        const dir = this.coverDir(workspaceId);
+        fs.mkdirSync(dir, { recursive: true });
+        const images = ratios.map((r, i) => {
+          const variant: CoverVariant = i % 2 === 0 ? 'dark' : 'paper';
+          const input = { title, subtitle, ratio: r, variant };
+          const stored = `cover_${coverHash(input)}.png`;
+          const target = path.join(dir, stored);
+          let size = 0;
+          let width = 0;
+          let height = 0;
+          try {
+            let rendered: { width: number; height: number; png: Buffer } | null = null;
+            if (!fs.existsSync(target) || fs.statSync(target).size <= 0) {
+              rendered = renderCoverPng(input);
+              fs.writeFileSync(target, rendered.png);
+            }
+            size = fs.statSync(target).size;
+            if (rendered) {
+              width = rendered.width;
+              height = rendered.height;
+            }
+          } catch (e: any) {
+            this.logger.error(`cover render failed: ${e?.message ?? e}`);
+            throw new InternalServerErrorException(`封面渲染失败：${e?.message ?? '未知错误'}`);
+          }
+          return {
+            index: i + 1,
+            ratio: r,
+            resolution,
+            model: modelKey,
+            url: '',
+            file: stored,
+            width,
+            height,
+            size,
+            title,
+            caption: variant === 'dark' ? '深色背景 + 大字压边' : '浅色纸张 + 大字标题',
+            placeholder: false,
+          };
+        });
+        // 落库只存文件名，出参再签匿名直链（签名有有效期，展示时由 list() 重新签）
         this.db.run(
           'INSERT INTO cover_projects (id,workspace_id,payload,images,created_at) VALUES (?,?,?,?,?)',
           id,
@@ -139,7 +216,10 @@ export class CoverService {
           JSON.stringify(images),
           now(),
         );
-        return { project_id: id, images };
+        return {
+          project_id: id,
+          images: images.map((img) => ({ ...img, url: this.publishSvc.mediaUrl(workspaceId, img.file, origin) })),
+        };
       },
     });
     return { job_id: job.id, project_id: id, credits: q.credits, breakdown: q.breakdown };

@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 const SUITES = [
   ['api-contract.mjs', 'node'],
   ['model-hub-spec.mjs', 'node'],
+  ['local-engine-group-spec.mjs', 'node'],
   ['resources-shared-item-spec.mjs', 'ego'],
   ['resolve-mgmt-spec.mjs', 'ego'],
   ['bugfix-three-spec.mjs', 'ego'],

@@ -1148,7 +1148,8 @@ export function resolutionLabel(key: string, media?: 'video' | 'image'): string 
 
 /* ---------------------------------- 模型 ---------------------------------- */
 
-export type ModelUsage = 'video' | 'image';
+// 'text' = 本地引擎等文本模型：不是视频/生图模型，但可被任意生成场景选用（成片/封面/图卡）
+export type ModelUsage = 'video' | 'image' | 'text';
 export type ModelTier = 'flash' | 'standard' | 'pro' | 'lite' | 'mini' | 'fast-vip' | 'preview' | 'legacy';
 export type VideoModelKey =
   | 'seedance-2-5-flash'
@@ -1177,6 +1178,8 @@ export interface CustomModelDef {
   label: string;
   usage: ModelUsage;
   provider: string;
+  /** 本地引擎分组展示名（Codex CLI / OpenCode / CodeBuddy Code …）；工作台自建模型不带 */
+  group?: string;
   capabilities: CustomModelCapabilities;
   builtin: false;
   created_at: string;
@@ -1256,7 +1259,7 @@ export const MODELS: readonly ModelDef[] = [
 export const MODELS_BY_USAGE = (u: ModelUsage): ModelDef[] =>
   MODELS.filter((m) => m.usage === u).sort((a, b) => a.sortOrder - b.sortOrder);
 
-export const DEFAULT_MODEL: Record<ModelUsage, ModelKey> = { video: 'seedance-2-5', image: 'seedream-5-5' };
+export const DEFAULT_MODEL: Record<'video' | 'image', ModelKey> = { video: 'seedance-2-5', image: 'seedream-5-5' };
 export const DEFAULT_RESOLUTION: Record<'video' | 'image', ResolutionKey> = { video: 'auto', image: 'auto' };
 
 export function resolutionsFor(media: 'video' | 'image', usage?: ResolutionUsage): ResolutionDef[] {
@@ -1297,11 +1300,11 @@ export function allModelsForUsage(u: ModelUsage, custom: readonly CustomModelDef
 
 /** 某 scene 允许的模型 key 全集：SCENE_CONFIG[scene].models ∪ 匹配 usage 的自定义模型 */
 export function allowedModelsForScene(scene: SceneKey, custom: readonly CustomModelDef[] = []): string[] {
-  // video 场景只收视频模型；cover 同时接受图片与视频模型；image 只收图片模型
+  // video 场景收视频模型；image 收图片模型；cover 全收；'text'（本地引擎等文本模型）三个场景都可用
   const customs = scene === 'video'
-    ? custom.filter((m) => m.usage === 'video')
+    ? custom.filter((m) => m.usage === 'video' || m.usage === 'text')
     : scene === 'image'
-      ? custom.filter((m) => m.usage === 'image')
+      ? custom.filter((m) => m.usage === 'image' || m.usage === 'text')
       : custom;
   return Array.from(new Set([...SCENE_CONFIG[scene].models, ...customs.map((m) => m.key)]));
 }
@@ -1309,6 +1312,58 @@ export function allowedModelsForScene(scene: SceneKey, custom: readonly CustomMo
 /** 取模型定义：内置优先，其次 workspace 自定义 */
 export function resolveModelDef(key: string, custom: readonly CustomModelDef[] = []): AnyModelDef | undefined {
   return MODELS.find((m) => m.key === key) ?? custom.find((m) => m.key === key);
+}
+
+/** 模型下拉的分组项 */
+export interface ModelOptionItem {
+  key: string;
+  label: string;
+  /** 仅「自定义」组用：来源提示（provider / 自建） */
+  hint?: string;
+}
+export interface ModelOptionGroup {
+  label: string;
+  options: ModelOptionItem[];
+}
+
+/**
+ * 模型下拉按组分区：内置 → 本地引擎分组（CustomModelDef.group：Codex CLI / OpenCode / CodeBuddy Code …）→ 自定义。
+ * 引擎模型按它所属的引擎分组，不混在「自定义」里；工作台自建 / BYOK 模型才进「自定义」。
+ */
+export function modelOptionGroups(
+  keys: readonly string[],
+  custom: readonly CustomModelDef[] = [],
+): ModelOptionGroup[] {
+  const groups: ModelOptionGroup[] = [];
+  const bucket = (label: string): ModelOptionGroup => {
+    let g = groups.find((x) => x.label === label);
+    if (!g) {
+      g = { label, options: [] };
+      groups.push(g);
+    }
+    return g;
+  };
+  for (const key of keys) {
+    const def = resolveModelDef(key, custom);
+    const isCustom = def ? (def as any).builtin === false : false;
+    const label = def ? def.label : modelLabel(key);
+    if (!isCustom) {
+      bucket('内置').options.push({ key, label });
+      continue;
+    }
+    const group = String((def as any).group ?? '').trim();
+    if (group) {
+      bucket(group).options.push({ key, label });
+      continue;
+    }
+    const provider = String((def as any).provider ?? '');
+    bucket('自定义').options.push({
+      key,
+      label,
+      hint: provider && !['jimeng', ''].includes(provider) ? provider : '自建',
+    });
+  }
+  return groups;
 }
 
 /** ratio 校验：内置沿用 modelAllowsRatio；自定义用 capabilities，空=继承场景全集 */
@@ -1332,6 +1387,9 @@ export function modelAllowsResolutionFor(def: AnyModelDef, res: ResolutionKey, s
       if (scene === 'cover') {
         return [...(SCENE_CONFIG.cover.resolutions.video ?? []), ...(SCENE_CONFIG.cover.resolutions.image ?? [])].includes(res);
       }
+      // 有 scene 就按场景全集（'text' 用法=本地引擎等文本模型，不能靠 usage 推断视频/图片）
+      if (scene === 'video') return (SCENE_CONFIG.video.resolutions.video ?? []).includes(res);
+      if (scene === 'image') return (SCENE_CONFIG.image.resolutions.image ?? []).includes(res);
       return (def.usage === 'video' ? SCENE_CONFIG.video.resolutions.video : SCENE_CONFIG.image.resolutions.image ?? []).includes(res);
     }
     return caps.includes(res);
@@ -1341,7 +1399,7 @@ export function modelAllowsResolutionFor(def: AnyModelDef, res: ResolutionKey, s
 
 /* ---------------------------------- 场景 ---------------------------------- */
 
-export type SceneKey = 'video' | 'cover' | 'image';
+export type SceneKey = 'video' | 'cover' | 'image' | 'avatar';
 
 export interface SceneConfig {
   key: SceneKey;
@@ -1372,6 +1430,20 @@ export const SCENE_CONFIG: Record<SceneKey, SceneConfig> = {
     },
     models: [...MODELS_BY_USAGE('image').map((m) => m.key), ...MODELS_BY_USAGE('video').map((m) => m.key)],
     defaults: { ratio: '3:4', resolution: 'auto', model: 'seedream-5-5' },
+  },
+  /**
+   * 数字人口播：走数字人驱动层（local / 即梦云 / MuseTalk），不是文生视频模型。
+   * 所以这里不挂 video/image 模型——`models` 空表示「本场景不选生成模型」，
+   * 驱动由 digital_humans.driver 决定。比例/清晰度仍沿用视频全集，
+   * 因为最终产物是一段 mp4，画幅要跟成片对齐。
+   */
+  avatar: {
+    key: 'avatar',
+    label: '数字人口播',
+    ratios: ratiosFor('video').map((r) => r.key),
+    resolutions: { video: resolutionsFor('video', 'video').map((r) => r.key) },
+    models: [],
+    defaults: { ratio: '9:16', resolution: 'auto', model: 'seedance-2-5' },
   },
   image: {
     key: 'image',

@@ -32,6 +32,8 @@ export interface MediaItem {
   publishedAt?: string;
   createdAt?: string;
   hours?: string | number | null;
+  /** 视频时长（秒）；null = 没取到，不补 0 */
+  duration?: number | null;
   likes?: number | string | null;
   collects?: number | string | null;
   comments?: number | string | null;
@@ -55,9 +57,17 @@ export interface MediaItem {
   raw?: any;
 }
 
+/**
+ * 数字展示。**null / undefined / 非数字 = 「—」，真实的 0 显示 0。**
+ *
+ * 以前 `if (!n) return '—'` 把 0 和「没有数据」混成一个符号：
+ * 平台没回传的指标显示「—」看着像 0，真实的 0 赞又被当成缺数据。
+ * 选题卡靠这个区别决定「数据分析 · 部分指标待补」要不要提示，不能混。
+ */
 export const fmtNum = (v: any) => {
-  const n = Number(v ?? 0);
-  if (!n) return '—';
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '—';
   return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : String(n);
 };
 
@@ -81,6 +91,7 @@ export const fromSource = (item: any): MediaItem => ({
   publishedAt: item.published_at,
   createdAt: item.created_at,
   hours: item.hours,
+  duration: item.duration ?? null,
   likes: item.likes,
   collects: item.collects,
   comments: item.comments,

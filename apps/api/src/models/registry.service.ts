@@ -198,6 +198,7 @@ export class ModelRegistry {
       workspace_id: '',
       sort_order: 0,
       source: 'env',
+      group_key: '',
       created_at: ts,
       updated_at: ts,
     };

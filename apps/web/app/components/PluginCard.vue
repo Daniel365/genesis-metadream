@@ -79,7 +79,7 @@
 </template>
 
 <script setup lang="ts">
-import { Boxes, CheckCircle2, Cpu, PlugZap, Puzzle, Radio, Wrench } from 'lucide-vue-next';
+import { CheckCircle2, Cpu, PlugZap, Puzzle, Radio, Send, Wrench } from 'lucide-vue-next';
 import type { PluginItem, PluginSetting } from '~/types/plugin';
 
 const props = withDefaults(defineProps<{ plugin: PluginItem; busy?: boolean; mode?: 'installed' | 'market' }>(), {
@@ -96,7 +96,7 @@ const emit = defineEmits<{
 
 const iconMap: Record<string, any> = {
   'local-agent-bridge': Radio,
-  'video-importer': Boxes,
+  'multipost-publisher': Send,
   'check-circle': CheckCircle2,
   cpu: Cpu,
   plug: PlugZap,

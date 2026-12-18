@@ -262,13 +262,23 @@ export class AuthService {
     this.db.run('DELETE FROM sessions WHERE sid = ?', sid);
   }
 
-  /** 兼容旧调用：无密码按 email 直接登录（不建号） */
-  login(email: string) {
-    const user = this.db.get('SELECT id FROM users WHERE email = ?', email);
+  /**
+   * 邮箱登录（老调用方入口）。
+   *
+   * 必须把 res 传进来写 Cookie：原来这里只 saveSession 并返回 sid，
+   * 浏览器拿不到 sid 就不会发它，结果「登录成功」但下一次请求又是未登录。
+   * 有了 res 就走和 emailLogin 完全相同的落地路径，两条入口的登录态行为一致。
+   */
+  login(email: string, password = '', res?: any) {
+    const e = String(email ?? '').trim().toLowerCase();
+    const user = this.db.get<{ id: string; password_hash?: string }>('SELECT id,password_hash FROM users WHERE email = ?', e);
     if (!user) throw new UnauthorizedException('账号不存在');
-    const sid = randomBytes(16).toString('hex');
-    this.saveSession(sid, user.id);
-    return { sid, user_id: user.id };
+    // 老演示账号没有密码：按 emailLogin 的规则补设，不改变放行条件
+    if (!user.password_hash && String(password ?? '').length >= 6) {
+      this.db.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(String(password)), user.id);
+    }
+    const sid = this.newSession(user.id, res);
+    return { sid, user_id: user.id, user: { id: user.id } };
   }
 
   private sessionUser(sid?: string) {

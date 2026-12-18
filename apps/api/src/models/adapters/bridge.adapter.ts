@@ -6,6 +6,21 @@ import { join } from 'node:path';
 import type { ChatRequest, ChatResult, ModelAdapter } from './adapter.interface';
 import { openAiChat } from './adapter.interface';
 import type { DiscoveredModel, LlmModelRow, ProbeResult } from '../models.entity';
+import { BRIDGE_AGENTS } from '../../plugins/local-engines';
+
+/**
+ * 桥接 CLI 的子进程环境：剥掉服务端自己的模型通道配置（apps/api/.env 的 OPENAI_* / AI_LOCAL_AGENT）。
+ *
+ * 这些是给内置通道用的。漏给 codex / opencode / pi 会被它们当成「用户配了 OpenAI」：
+ * 实测 pi 看到 OPENAI_API_KEY 后 `--list-models` 从 2 个变成 43 个（多出一整张内置 openai 目录），
+ * 调用也会改走我们的本地网关，而不是用户自己的登录态与额度。
+ */
+const BRIDGE_ENV_STRIP = ['OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL', 'AI_LOCAL_AGENT'];
+function bridgeChildEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of BRIDGE_ENV_STRIP) delete env[k];
+  return env;
+}
 
 /**
  * 本地桥接通道：spawn 本机 agent CLI，用用户自己的登录态与额度，**数据不出本机**。
@@ -36,18 +51,54 @@ export class BridgeAdapter implements ModelAdapter {
     return { name: name || 'codex', path };
   }
 
-  async listModels(m: LlmModelRow, signal?: AbortSignal): Promise<DiscoveredModel[]> {
+  async listModels(m: LlmModelRow, signal?: AbortSignal, force = false): Promise<DiscoveredModel[]> {
     const key = `${m.endpoint}|${m.provider}`;
     const hit = this.cache.get(key);
-    if (hit && Date.now() - hit.at < this.catalogTtlMs) return hit.models;
+    if (!force && hit && Date.now() - hit.at < this.catalogTtlMs) return hit.models;
 
     const { name } = this.bin(m);
     let models: DiscoveredModel[] = [];
     if (name === 'opencode') models = await this.opencodeModels(m, signal);
     else if (name === 'codex') models = this.codexModels();
+    else if (name === 'pi') models = await this.piModels(m, signal);
+    else if (name === 'codebuddy') models = await this.codebuddyModels(m, signal);
 
     this.cache.set(key, { at: Date.now(), models });
     return models;
+  }
+
+  /**
+   * codebuddy 没有 models 子命令；`codebuddy --help` 的 `--model` 选项说明里列了当前支持的模型：
+   *   ... Currently supported: (hy4std, hy4flash-free, hy4flash, ...)
+   * 从 help 文本里解析这个括号列表（结果走外层 cache，1h）。
+   */
+  private async codebuddyModels(m: LlmModelRow, signal?: AbortSignal): Promise<DiscoveredModel[]> {
+    const { path } = this.bin(m);
+    const out = await this.exec(path || 'codebuddy', ['--help'], 20_000, signal);
+    const hit = out.match(/Currently supported:\s*\(([^)]+)\)/);
+    if (!hit) return [];
+    return hit[1]
+      .split(',')
+      .map((s) => s.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .map((id) => ({ modelId: id, label: id }));
+  }
+
+  /**
+   * pi：`pi --list-models` 输出一张表（表头 provider/model/context/max-out/thinking/images）。
+   * 只取前两列拼 `provider/model`，其余列是展示信息，忽略。
+   */
+  private async piModels(m: LlmModelRow, signal?: AbortSignal): Promise<DiscoveredModel[]> {
+    const { path } = this.bin(m);
+    const out = await this.exec(path || 'pi', ['--list-models'], 20_000, signal);
+    if (!out) return [];
+    const rows = out.split('\n').map((l) => l.trim()).filter(Boolean);
+    if (!rows.length) return [];
+    const body = rows[0].startsWith('provider') ? rows.slice(1) : rows;
+    return body
+      .map((l) => l.split(/\s+/))
+      .filter((c) => c.length >= 2)
+      .map(([provider, model]) => ({ modelId: `${provider}/${model}`, label: `${provider}/${model}` }));
   }
 
   /** 主路径：`opencode models` 一行一个 `provider/model-id` */
@@ -112,11 +163,18 @@ export class BridgeAdapter implements ModelAdapter {
 
     if (name === 'codex') {
       // 复用现有 codex 通道的调用形状：-o 落文件读回，stdin 必须 ignore（否则 codex 挂住等输入）
-      const out = await this.codexExec(path || 'codex', full, timeoutMs);
+      const out = await this.codexExec(path || 'codex', full, timeoutMs, modelId);
       return { text: out, modelId: modelId || 'codex:default' };
     }
 
-    // opencode：`opencode run <prompt>`，--prompt 由 CLI 自己处理
+    // 其余 agent 统一查 BRIDGE_AGENTS 的 chat 配方（claude / gemini / grok / pi / mcode / opencode）
+    const spec = BRIDGE_AGENTS.find((a) => a.id === name);
+    if (spec?.chat) {
+      const text = await this.exec(path || spec.bin, spec.chat(modelId, full), timeoutMs);
+      return { text, modelId: modelId || `${spec.id}:default` };
+    }
+
+    // 没登记过的 CLI 名：沿用 opencode 的形状兜底（老行为，别断）
     const args = ['run'];
     if (modelId) args.push('--model', modelId);
     args.push(full);
@@ -124,13 +182,15 @@ export class BridgeAdapter implements ModelAdapter {
     return { text, modelId: modelId || 'opencode:default' };
   }
 
-  private async codexExec(bin: string, prompt: string, timeoutMs: number): Promise<string> {
+  private async codexExec(bin: string, prompt: string, timeoutMs: number, modelId = ''): Promise<string> {
     const { mkdtemp, readFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const dir = await mkdtemp(join(tmpdir(), 'metadream-bridge-'));
     const out = join(dir, 'answer.txt');
     try {
-      await this.exec(bin, ['exec', '--skip-git-repo-check', '-o', out, prompt], timeoutMs, undefined, dir);
+      // 自动同步出来的每个 codex 模型行都有自己的 model_id，调用时用 -m 指定；空则用 codex 默认
+      const args = ['exec', '--skip-git-repo-check', ...(modelId ? ['-m', modelId] : []), '-o', out, prompt];
+      await this.exec(bin, args, timeoutMs, undefined, dir);
       return (await readFile(out, 'utf8')).trim() || '';
     } catch {
       return '';
@@ -159,7 +219,7 @@ export class BridgeAdapter implements ModelAdapter {
       try {
         child = spawn(bin, args, {
           stdio: ['ignore', 'pipe', 'pipe'], // stdin 必须 ignore：codex 检测到可读 stdin 会一直等
-          env: { ...process.env },
+          env: bridgeChildEnv(),
           cwd,
         });
       } catch {

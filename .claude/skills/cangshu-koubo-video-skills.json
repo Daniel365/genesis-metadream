@@ -1,0 +1,41 @@
+{
+  "name": "cangshu-koubo-video-skills",
+  "description": "苍述口播剪辑技能集：口播无动效剪辑（9:16 基座）与口播动效剪辑（3:4，依赖同目录基座）。用于数字人/口播成片。",
+  "homepage": "https://github.com/QQTangBa/cangshu-koubo-video-skills",
+  "license": "Apache-2.0",
+  "source": {
+    "type": "github",
+    "repo": "QQTangBa/cangshu-koubo-video-skills",
+    "ref": "main"
+  },
+  "installPath": ".claude/skills",
+  "skills": [
+    {
+      "name": "cangshu-koubo-wudongxiao",
+      "path": ".claude/skills/cangshu-koubo-wudongxiao",
+      "surface": "production",
+      "enabled": true
+    },
+    {
+      "name": "cangshu-koubo-motion-edit",
+      "path": ".claude/skills/cangshu-koubo-motion-edit",
+      "surface": "production",
+      "enabled": true,
+      "requires": [
+        "cangshu-koubo-wudongxiao"
+      ]
+    }
+  ],
+  "capabilities": [
+    "digital-human.video-edit",
+    "production.skill"
+  ],
+  "requirements": [
+    "macOS Apple Silicon",
+    "ffmpeg",
+    "uv",
+    "mlx-whisper",
+    "Node.js 18+ (仅动效版)",
+    "Xcode CLT (仅动效版抠像)"
+  ]
+}

@@ -1,7 +1,13 @@
 <template>
-  <Sheet v-model="open" title="技能管理" description="启停、挂载与安装技能，所有修改保存后自动生效。" wide>
+  <SideDrawer
+    v-model="open"
+    size="lg"
+    storage-key="skill-manager"
+    title="技能管理"
+    description="启停、挂载与安装技能，所有修改保存后自动生效。"
+  >
     <SkillManagerPanel embedded :focus-surface="focusSurface" />
-  </Sheet>
+  </SideDrawer>
 </template>
 
 <script setup lang="ts">

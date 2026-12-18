@@ -4,6 +4,7 @@ import { CoverController } from './cover.controller';
 import { CoverService } from './cover.service';
 import { BillingModule } from '../billing/billing.module';
 import { TasksModule } from '../tasks/tasks.module';
+import { PublishModule } from '../publish/publish.module';
 
-@Module({ imports: [BillingModule, TasksModule, WorkspacesModule], controllers: [CoverController], providers: [CoverService] })
+@Module({ imports: [BillingModule, TasksModule, WorkspacesModule, PublishModule], controllers: [CoverController], providers: [CoverService] })
 export class CoverModule {}

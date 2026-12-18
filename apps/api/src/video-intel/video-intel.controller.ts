@@ -65,6 +65,23 @@ export class VideoIntelController {
   @Get('cover/:vid')
   async cover(@Param('id') id: string, @Param('vid') vid: string, @Res() res: Response) {
     const url = await this.svc.coverRedirectUrl(id, vid);
+    // gateway 的 /v1/media/cover 要 X-API-KEY：浏览器跟 302 带不了 header，会 401。
+    // 这类地址由服务端代取图片后回给浏览器；普通 CDN 直链照旧 302。
+    const headers = this.svc.mediaFetchHeaders(url);
+    if (Object.keys(headers).length) {
+      const upstream = await fetch(url, {
+        headers: { ...headers, accept: 'image/avif,image/webp,image/*,*/*;q=0.8' },
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => null);
+      if (!upstream || !upstream.ok) {
+        res.status(404).end();
+        return;
+      }
+      res.setHeader('content-type', upstream.headers.get('content-type') || 'image/jpeg');
+      res.setHeader('cache-control', 'public, max-age=86400');
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+      return;
+    }
     return res.redirect(302, url);
   }
 
@@ -79,6 +96,7 @@ export class VideoIntelController {
   @Get('stream/:vid')
   async stream(@Param('id') id: string, @Param('vid') vid: string, @Req() req: Request, @Res() res: Response) {
     const target = await this.svc.streamTargetUrl(id, vid);
-    await pipeMedia(target, req, res);
+    // target 可能是 gateway /v1/media/stream（要 X-API-KEY）：由服务端补 header
+    await pipeMedia(target, req, res, this.svc.mediaFetchHeaders(target));
   }
 }

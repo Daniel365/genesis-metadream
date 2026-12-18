@@ -121,6 +121,40 @@ async function main() {
   ok('repurpose/image 命中生图模型', rImg?.model_key === imgKey, rImg?.model_key);
   ok('两个 kind 互不覆盖', rText?.model_key !== rImg?.model_key);
 
+  // ── 2b. 类别多选：一个模型可以同时是 text + image（也能挂进同一环节的两个格子） ──
+  const both = await req('POST', '/models', {
+    key: `custom:spec-multi-${Date.now()}`,
+    label: '验收多类别',
+    mode: 'builtin',
+    kinds: ['text', 'image'],
+    provider: 'test',
+    model_id: 'multi',
+  });
+  if (both.json?.id) created.push(both.json.id);
+  ok(
+    '模型类别可多选（text + image）',
+    Array.isArray(both.json?.kinds) && both.json.kinds.length === 2,
+    JSON.stringify(both.json?.kinds),
+  );
+  const multiKey = both.json?.key;
+  await req('PUT', '/models/scene-routes', { surface: 'repurpose', kind: 'text', model_key: multiKey });
+  await req('PUT', '/models/scene-routes', { surface: 'repurpose', kind: 'image', model_key: multiKey });
+  const routesM = (await req('GET', '/models/scene-routes')).json?.routes ?? [];
+  ok(
+    '多类别模型可同时挂同一环节的 text 与 image 格',
+    routesM.find((r) => r.surface === 'repurpose' && r.kind === 'text')?.model_key === multiKey &&
+      routesM.find((r) => r.surface === 'repurpose' && r.kind === 'image')?.model_key === multiKey,
+  );
+  const badVideo = await req('PUT', '/models/scene-routes', {
+    surface: 'production',
+    kind: 'video',
+    model_key: multiKey,
+  });
+  ok('多类别模型不能挂到它不含的类别（video）', badVideo.status === 400, `HTTP ${badVideo.status}`);
+  // 还原 repurpose 两格，后面的断言还要用
+  await req('PUT', '/models/scene-routes', { surface: 'repurpose', kind: 'text', model_key: byok.key });
+  await req('PUT', '/models/scene-routes', { surface: 'repurpose', kind: 'image', model_key: imgKey });
+
   // ── 3. 继承链：删掉环节配置自动回落到 global（§7-12） ──
   const globalKey = `custom:spec-global-${Date.now()}`;
   const g = await mk(globalKey, 'text', '验收全局');
@@ -219,7 +253,7 @@ async function main() {
     const migKeys = migrated.map((m) => `${m.workspace_id}::${m.key}`);
     ok('legacy-migrated 无重复 (工作台,key)（迁移幂等）', new Set(migKeys).size === migKeys.length, `共 ${migKeys.length} 条`);
     ok('legacy-migrated 一律 builtin 通道', migrated.every((m) => m.mode === 'builtin'));
-    ok('legacy-migrated 的 kind 只可能是 image/video', migrated.every((m) => ['image', 'video'].includes(m.kind)));
+    ok('legacy-migrated 的 kind 只可能是 image/video', migrated.every((m) => (m.kinds ?? []).every((k) => ['image', 'video'].includes(k))));
     ok('legacy-migrated 默认 fallback=none', migrated.every((m) => m.fallback === 'none'));
   } else {
     results.push('  ⏭ legacy-migrated 检查跳过：本库无旧 generation_models 数据');

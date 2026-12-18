@@ -36,9 +36,14 @@ export class AuthController {
     return { ok: true, workspace_id: id };
   }
 
+  /**
+   * 邮箱登录。必须把 res 传下去：session 是靠 res.cookie('sid') 落地的，
+   * 漏了 res 就会「登录返回 201 拿到了 sid，但浏览器没收到 Cookie」——
+   * 表现为登录成功却立刻被踢回 /login，刷新一次就丢登录态。
+   */
   @Post('login')
-  login(@Body() body: { email: string; password?: string }) {
-    return this.auth.login(body.email);
+  login(@Body() body: { email: string; password?: string }, @Res({ passthrough: true }) res: any) {
+    return this.auth.login(body.email, body.password, res);
   }
 
   @Post('logout')

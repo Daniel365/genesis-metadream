@@ -6,7 +6,7 @@
  * 页面只是「覆盖层」，不会在 DB 里留一份和 env 不一致的副本。
  */
 
-export type ConfigGroup = 'model' | 'collect' | 'schedule' | 'transcribe' | 'system';
+export type ConfigGroup = 'model' | 'collect' | 'schedule' | 'transcribe' | 'publish' | 'system';
 
 export interface ConfigItem {
   key: string;
@@ -29,6 +29,7 @@ export const CONFIG_GROUPS: Array<{ key: ConfigGroup; label: string; desc: strin
   { key: 'collect', label: '采集服务', desc: '统一采集层的通道与预算。按「场景 × 平台」自动选通道，付费通道受日预算约束。' },
   { key: 'schedule', label: '自动采集', desc: '赛道地图数据的定时抓取周期与开关。' },
   { key: 'transcribe', label: '转写服务', desc: '离线转写（faster-whisper）的 Python 解释器与模型档位。进程启动期读取，改动需重启。' },
+  { key: 'publish', label: '发布', desc: '一键发布配合的指纹浏览器（AdsPower / 比特浏览器 / MoreLogin）本地 API 与凭据，修改后即时生效。' },
   { key: 'system', label: '系统', desc: '数据库、插件目录、外部可执行文件等启动期配置，改动需重启。' },
 ];
 
@@ -53,42 +54,80 @@ export const CONFIG_ITEMS: ConfigItem[] = [
     fallback: '90000', type: 'number',
   },
 
-  // ── 采集服务 ──────────────────────────────────────────────
+  // ── 发布 ──────────────────────────────────────────────────
   {
-    key: 'VIDEO_INTEL_UPSTREAM_URL', group: 'collect', label: '上游地址', desc: '视频情报上游 API 根地址',
-    fallback: 'https://ai.shunchi.vip/api/v1',
+    key: 'ADSPOWER_API_BASE', group: 'publish', label: 'AdsPower 本地 API 地址',
+    desc: 'AdsPower 指纹浏览器 Local API 根地址（默认 http://127.0.0.1:50325）；修改后即时生效，无需重启。',
+    fallback: 'http://127.0.0.1:50325',
   },
-  { key: 'VIDEO_INTEL_UPSTREAM_TOKEN', group: 'collect', label: '上游 Token', desc: '上游登录态 mw_token', secret: true },
+  {
+    key: 'BITBROWSER_API_BASE', group: 'publish', label: '比特浏览器 Local Server 地址',
+    desc: 'BitBrowser Local Server 根地址（默认 http://127.0.0.1:54345）；客户端开启 Local Server 后使用。',
+    fallback: 'http://127.0.0.1:54345',
+  },
+  {
+    key: 'MORELOGIN_API_BASE', group: 'publish', label: 'MoreLogin 本地 API 地址',
+    desc: 'MoreLogin Local API 根地址（默认 http://127.0.0.1:40000，以客户端「开发者」页显示的地址为准）。',
+    fallback: 'http://127.0.0.1:40000',
+  },
+  {
+    key: 'MORELOGIN_API_ID', group: 'publish', label: 'MoreLogin API ID',
+    desc: 'MoreLogin 客户端「开发者与 AI Agent → 开发者」页的 API ID；与 API Key 一起用于请求签名。',
+    fallback: '',
+  },
+  {
+    key: 'MORELOGIN_API_KEY', group: 'publish', label: 'MoreLogin API Key', secret: true,
+    desc: 'MoreLogin 的 API Key（SecretKey）；签名 Authorization = MD5(API ID + NonceId + SecretKey)。',
+    fallback: '',
+  },
+
+  // ── 采集服务 ──────────────────────────────────────────────
+  // 以下 VIDEO_INTEL_* / TIKHUB_* / REDFOX_* / APIFY_* 旧通道配置已迁往 genesis-gateway，
+  // 保留条目只为老配置兼容与展示说明，运行时不再读取（§5.6）。
+  {
+    key: 'VIDEO_INTEL_UPSTREAM_URL', group: 'collect', label: '上游地址（已迁往 genesis-gateway，不再生效）',
+    desc: '视频情报上游 API 根地址；已迁往 genesis-gateway，不再生效', fallback: 'https://ai.shunchi.vip/api/v1',
+  },
+  {
+    key: 'VIDEO_INTEL_UPSTREAM_TOKEN', group: 'collect', label: '上游 Token（已迁往 genesis-gateway，不再生效）',
+    desc: '上游登录态 mw_token；已迁往 genesis-gateway，不再生效', secret: true,
+  },
   {
     key: 'GATEWAY_URL', group: 'collect', label: '自建网关地址', desc: 'genesis-gateway 的 API 根地址（自建采集与计费）',
     fallback: 'http://127.0.0.1:3101/api',
   },
   { key: 'GATEWAY_KEY', group: 'collect', label: '自建网关 Key', desc: 'genesis-gateway 的 API Key，在网关 /keys 页面创建', secret: true },
-  { key: 'TIKHUB_API_KEY', group: 'collect', label: 'TikHub 令牌', desc: '发现层：热榜/搜索/账号作品，一个 key 覆盖多平台，自己带签名', secret: true },
   {
-    key: 'TIKHUB_BASE_URL', group: 'collect', label: 'TikHub 地址', desc: 'TikHub API 根地址',
-    fallback: 'https://api.tikhub.io/api/v1',
+    key: 'TIKHUB_API_KEY', group: 'collect', label: 'TikHub 令牌（已迁往 genesis-gateway，不再生效）',
+    desc: '发现层：热榜/搜索/账号作品；已迁往 genesis-gateway，不再生效', secret: true,
   },
   {
-    key: 'REDFOX_API_KEY', group: 'collect', label: 'RedFox 令牌', desc: '广度层：公众号/视频号/B站/知乎/小红书主页，按次计费 ¥0.02–0.6',
-    secret: true,
+    key: 'TIKHUB_BASE_URL', group: 'collect', label: 'TikHub 地址（已迁往 genesis-gateway，不再生效）',
+    desc: 'TikHub API 根地址；已迁往 genesis-gateway，不再生效', fallback: 'https://api.tikhub.io/api/v1',
   },
   {
-    key: 'REDFOX_BASE_URL', group: 'collect', label: 'RedFox 地址', desc: 'RedFox API 根地址',
-    fallback: 'https://redfox.hk',
+    key: 'REDFOX_API_KEY', group: 'collect', label: 'RedFox 令牌（已迁往 genesis-gateway，不再生效）',
+    desc: '广度层：公众号/视频号/B站/知乎/小红书主页；已迁往 genesis-gateway，不再生效', secret: true,
+  },
+  {
+    key: 'REDFOX_BASE_URL', group: 'collect', label: 'RedFox 地址（已迁往 genesis-gateway，不再生效）',
+    desc: 'RedFox API 根地址；已迁往 genesis-gateway，不再生效', fallback: 'https://redfox.hk',
   },
   {
     key: 'COLLECT_DAILY_BUDGET', group: 'collect', label: '日预算（元）', desc: '付费通道每天最多花多少；0 = 不限。超预算后只走免费通道',
     fallback: '20', type: 'number',
   },
-  { key: 'APIFY_API_TOKEN', group: 'collect', label: 'Apify 令牌', desc: 'Apify 真实采集通道，按条计费', secret: true },
   {
-    key: 'APIFY_ACTOR_ID', group: 'collect', label: '采集 Actor', desc: '抖音作品采集 Actor',
-    fallback: 'selleraim.com~douyin-pro-scraper',
+    key: 'APIFY_API_TOKEN', group: 'collect', label: 'Apify 令牌（已迁往 genesis-gateway，不再生效）',
+    desc: 'Apify 真实采集通道，按条计费；已迁往 genesis-gateway，不再生效', secret: true,
   },
   {
-    key: 'APIFY_COMMENTS_ACTOR_ID', group: 'collect', label: '热评 Actor', desc: '抖音评论采集 Actor；只有付费 plan 能跑，免费 plan 会返回 free_tier_limit',
-    fallback: 'atomus~douyin-scraper',
+    key: 'APIFY_ACTOR_ID', group: 'collect', label: '采集 Actor（已迁往 genesis-gateway，不再生效）',
+    desc: '抖音作品采集 Actor；已迁往 genesis-gateway，不再生效', fallback: 'selleraim.com~douyin-pro-scraper',
+  },
+  {
+    key: 'APIFY_COMMENTS_ACTOR_ID', group: 'collect', label: '热评 Actor（已迁往 genesis-gateway，不再生效）',
+    desc: '抖音评论采集 Actor；已迁往 genesis-gateway，不再生效', fallback: 'atomus~douyin-scraper',
   },
   {
     key: 'VIDEO_INTEL_AUTO_FETCH', group: 'collect', label: '启动时自动采集', desc: 'on = 服务启动后自动抓一轮样本；默认关闭，避免每次重启都烧额度',

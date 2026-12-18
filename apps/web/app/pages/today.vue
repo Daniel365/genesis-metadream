@@ -115,7 +115,8 @@ const allSteps = [
   { index: '03', label: '成片', hint: '口播稿自动配音、打轴、拼画面，输出成片', to: '/production', stage: 'production' },
   { index: '04', label: '视频封面', hint: '用文稿、视频和人物照制作封面', to: '/cover', stage: 'cover' },
   { index: '05', label: '一稿多吃', hint: `把定稿转成${platformLabel('wechat')}长文、${platformLabel('xiaohongshu')}图文和配图`, to: '/repurpose', stage: 'repurpose' },
-  { index: '06', label: '复盘', hint: '按账号查看作品数据与表现', to: '/publish', stage: 'review' },
+  { index: '06', label: '发布', hint: '绑定平台账号，一键发布成片 / 长文 / 图文', to: '/distribute', stage: 'distribute' },
+  { index: '07', label: '复盘', hint: '按账号查看作品数据与表现', to: '/publish', stage: 'review' },
 ];
 const steps = computed(() => allSteps.filter((s) => stageEnabled(s.stage)));
 

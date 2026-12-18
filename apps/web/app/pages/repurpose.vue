@@ -47,11 +47,8 @@
             </Label>
             <Label label="出图模型">
               <Select :model-value="imageModel" @update:model-value="pickImageModel($event as ModelKey)">
-                <optgroup label="内置">
-                  <option v-for="m in imageModelOptions.filter((x) => !x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
-                </optgroup>
-                <optgroup v-if="imageModelOptions.some((x) => x.custom)" label="自定义">
-                  <option v-for="m in imageModelOptions.filter((x) => x.custom)" :key="m.key" :value="m.key">{{ m.label }}</option>
+                <optgroup v-for="g in imageModelGroups" :key="g.label" :label="g.label">
+                  <option v-for="o in g.options" :key="o.key" :value="o.key">{{ o.label }}{{ o.hint ? `（${o.hint}）` : '' }}</option>
                 </optgroup>
               </Select>
             </Label>
@@ -71,6 +68,7 @@
           <template #actions>
             <Button size="sm" @click="copyHtml">复制{{ formatLabel('wechat') }}富文本</Button>
             <Button size="sm" @click="downloadHtml">下载排版 HTML</Button>
+            <Button size="sm" variant="primary" :disabled="!result?.id" data-inline-publish @click="openPublish"><Send class="h-3.5 w-3.5" />一键发布</Button>
           </template>
           <div class="grid gap-3">
             <div class="grid gap-1.5">
@@ -112,26 +110,28 @@
         </div>
       </div>
       <p v-else class="text-[12.5px] text-muted">暂无{{ formatLabel('wechat') }}长文任务。</p>
-      <p class="mt-3 text-[11.5px] leading-relaxed text-muted">💡 选择已保存的定稿，生成其他内容形式；生成的改写稿单独保存；发布后的表现到「06 复盘」查看。</p>
+      <p class="mt-3 text-[11.5px] leading-relaxed text-muted">💡 选择已保存的定稿，生成其他内容形式；生成的改写稿单独保存；发布后的表现到「07 复盘」查看。</p>
     </Panel>
+
+    <PublishDrawer v-model="publishOpen" source-type="repurpose" :source-id="result?.id ?? ''" />
   </div>
 </template>
 
 <script setup lang="ts">
+import { Send } from 'lucide-vue-next';
 import { cn } from '~/lib/utils';
 import {
   PLATFORMS,
   SCENE_CONFIG,
   configForScene,
   effectiveScene,
-  resolveModelDef,
   normalizePlatform,
   normalizePlatformConfig,
   platformLabel,
   repurposeFormatLabel,
   ARTICLE_TYPES,
   normalizeArticleType,
-  modelLabel,
+  modelOptionGroups,
   resolutionLabel,
   type CustomModelDef,
   type ModelKey,
@@ -183,12 +183,8 @@ const imagePlatformConfig = computed(() => {
 });
 const imageEff = computed(() => effectiveScene('image', imagePlatformConfig.value, customModels.value));
 const imageRatioOptions = computed(() => imageEff.value.ratios.map((r) => ({ key: r, label: r, ratio: r })));
-const imageModelOptions = computed(() =>
-  imageEff.value.models.map((m) => {
-    const def = resolveModelDef(m, customModels.value);
-    return { key: m, label: def ? def.label : modelLabel(m), custom: def ? (def as any).builtin === false : false };
-  }),
-);
+/** 出图模型下拉分组：内置 / 各本地引擎分组 / 自定义 */
+const imageModelGroups = computed(() => modelOptionGroups(imageEff.value.models, customModels.value));
 const imageRatio = ref<RatioKey>(imageEff.value.defaults.ratio as RatioKey);
 const imageResolution = ref<ResolutionKey>(imageEff.value.defaults.resolution as ResolutionKey);
 const imageModel = ref<ModelKey>(imageEff.value.defaults.model as ModelKey);
@@ -227,6 +223,10 @@ const records = ref<any[]>([]);
 const recordsLoading = ref(false);
 const showRecordsSkeleton = useDeferredLoading(recordsLoading);
 const result = ref<any>(null);
+const publishOpen = ref(false);
+const openPublish = () => {
+  if (result.value?.id) publishOpen.value = true;
+};
 const resultHtml = ref('');
 const quote = ref<any>(null);
 const busy = ref(false);

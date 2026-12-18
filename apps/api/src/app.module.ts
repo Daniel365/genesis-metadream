@@ -4,6 +4,7 @@ import { WorkspaceGuard } from './common/workspace.guard';
 import { StorageModule } from './storage/storage.module';
 import { ModelsModule } from './models/models.module';
 import { TtsModule } from './tts/tts.module';
+import { DigitalHumanModule } from './digital-human/digital-human.module';
 import { AiModule } from './common/ai.module';
 import { AuthModule } from './auth/auth.module';
 import { WorkspacesModule } from './workspaces/workspaces.module';
@@ -23,6 +24,7 @@ import { BenchmarkModule } from './benchmark/benchmark.module';
 import { SystemModule } from './system/system.module';
 import { PluginModule } from './plugins/plugin.module';
 import { ProductionModule } from './production/production.module';
+import { PublishModule } from './publish/publish.module';
 import { LibraryModule } from './library/library.module';
 import { ResourcesModule } from './resources/resources.module';
 import { SkillModule } from './skills/skill.module';
@@ -36,6 +38,8 @@ import { McpModule } from './mcp/mcp.module';
     StorageModule,
     ModelsModule,
     TtsModule,
+    // 数字人：ProductionModule 要注入它校验 avatar_id，排在 Production 之前
+    DigitalHumanModule,
     AiModule,
     AuthModule,
     WorkspacesModule,
@@ -57,6 +61,7 @@ import { McpModule } from './mcp/mcp.module';
     BenchmarkModule,
     PluginModule,
     ProductionModule,
+    PublishModule,
     LibraryModule,
     ResourcesModule,
     SkillModule,

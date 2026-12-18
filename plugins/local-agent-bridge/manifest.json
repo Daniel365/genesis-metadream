@@ -25,8 +25,8 @@
       "label": "首选本地引擎",
       "type": "select",
       "default": "codex",
-      "options": ["codex", "opencode"],
-      "help": "对应环境变量 AI_LOCAL_AGENT；改这里仅记录偏好，实际切换需同步 .env 并重启 API。"
+      "optionsFrom": "installed-engines",
+      "help": "对应环境变量 AI_LOCAL_AGENT；选项与「桥接与探测」的已安装引擎一致（动态检测，不写死）。改这里仅记录偏好，实际切换需同步 .env 并重启 API。"
     },
     {
       "key": "timeout",

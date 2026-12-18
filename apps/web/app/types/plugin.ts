@@ -39,6 +39,11 @@ export interface PluginSetting {
   type: PluginSettingType | string;
   default?: string | number | boolean;
   options?: Array<string | PluginSettingOption>;
+  /**
+   * 动态选项来源（select）：'installed-engines' = 本机已安装且可调用的本地引擎。
+   * 后端下发 schema 时已把动态选项解析进 options；这里保留字段标记便于识别。
+   */
+  optionsFrom?: string;
   help?: string;
   placeholder?: string;
   required?: boolean;

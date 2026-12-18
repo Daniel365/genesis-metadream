@@ -1,0 +1,175 @@
+/**
+ * 数字人档案。与后端 apps/api/src/digital-human 一一对应：
+ *   GET    /digital-humans?workspace_id=   档案清单（全局 + 该工作台私有）
+ *   GET    /digital-humans/drivers         驱动清单 + 实时可用性
+ *   GET    /digital-humans/default         默认形象解析结果（workspace | global | none）
+ *   PUT    /digital-humans/default         设工作台默认形象
+ *   POST   /digital-humans                 新增（带形象图 base64）
+ *   PUT    /digital-humans/:id             改
+ *   DELETE /digital-humans/:id             删
+ *
+ * 与 useTtsVoices 同构：资源这一栏的三种可复用素材（音色 / 模型 / 数字人）
+ * 是同一套心智——全局 + 工作台私有、有默认链、被任务引用时不能删。
+ */
+
+export interface DigitalHuman {
+  id: string;
+  workspace_id: string;
+  name: string;
+  gender: string;
+  description: string;
+  image_name?: string;
+  image_url?: string;
+  image_w: number;
+  image_h: number;
+  voice_key: string;
+  driver: string;
+  driver_available: boolean;
+  driver_reason: string;
+  consent: boolean;
+  consent_note: string;
+  consent_at: string;
+  enabled: boolean;
+  is_default: boolean;
+  sort_order: number;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DigitalHumanDriverInfo {
+  key: string;
+  label: string;
+  summary: string;
+  available: boolean;
+  reason: string;
+}
+
+export interface DigitalHumanDefault {
+  id: string;
+  name: string;
+  source: 'workspace' | 'global' | 'none';
+}
+
+export const AVATAR_DEFAULT_SOURCE_LABEL: Record<DigitalHumanDefault['source'], string> = {
+  workspace: '本工作台默认',
+  global: '全局默认',
+  none: '未设置',
+};
+
+/** 形象图上限与后端 AVATAR_IMAGE_MAX_BYTES 一致 */
+export const AVATAR_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+
+export const useDigitalHumans = () => {
+  const api = useApi();
+
+  const avatars = ref<DigitalHuman[]>([]);
+  const drivers = ref<DigitalHumanDriverInfo[]>([]);
+  const defaultAvatar = ref<DigitalHumanDefault>({ id: '', name: '', source: 'none' });
+  const loading = ref(false);
+  const error = ref('');
+
+  /** 记住当前工作台，写操作后回刷才不会掉回全局视角 */
+  const currentWs = ref('');
+
+  const load = async (workspaceId = currentWs.value) => {
+    currentWs.value = workspaceId ?? '';
+    loading.value = true;
+    error.value = '';
+    const qs = workspaceId ? `?workspace_id=${encodeURIComponent(workspaceId)}` : '';
+    try {
+      const [list, def, drv] = await Promise.all([
+        api.get<{ items: DigitalHuman[] }>(`/digital-humans${qs}`),
+        api.get<DigitalHumanDefault>(`/digital-humans/default${qs}`),
+        api.get<{ items: DigitalHumanDriverInfo[] }>('/digital-humans/drivers'),
+      ]);
+      avatars.value = list.items ?? [];
+      if (def) defaultAvatar.value = def;
+      drivers.value = drv.items ?? [];
+    } catch (e: any) {
+      error.value = e?.message ?? '加载数字人失败';
+    } finally {
+      loading.value = false;
+    }
+  };
+
+  /** 出片页可选形象：启用的 + 已授权的。没授权的选进去也是 400，不如直接不给选 */
+  const selectable = computed(() => avatars.value.filter((v) => v.enabled && v.consent));
+
+  /** 可用驱动（给表单下拉用） */
+  const availableDrivers = computed(() => drivers.value.filter((d) => d.available));
+
+  const driverLabel = (key: string) =>
+    drivers.value.find((d) => d.key === key)?.label ?? key;
+
+  /** id → 展示名；历史任务里可能存着已删除的形象，查不到退回 id 本身 */
+  const avatarLabel = (id: string) => {
+    const k = String(id ?? '');
+    if (!k) return '';
+    return avatars.value.find((v) => v.id === k)?.name ?? k;
+  };
+
+  const setDefault = async (workspaceId: string, id: string) => {
+    await api.put<DigitalHumanDefault>('/digital-humans/default', { workspace_id: workspaceId, id });
+    await load(workspaceId);
+  };
+
+  const create = async (body: Record<string, any>) => {
+    const row = await api.post<DigitalHuman>('/digital-humans', body);
+    await load(currentWs.value);
+    return row;
+  };
+
+  const update = async (id: string, body: Record<string, any>) => {
+    const row = await api.put<DigitalHuman>(`/digital-humans/${id}`, body);
+    await load(currentWs.value);
+    return row;
+  };
+
+  const remove = async (id: string) => {
+    const res = await api.del(`/digital-humans/${id}`);
+    await load(currentWs.value);
+    return res;
+  };
+
+  return {
+    avatars,
+    drivers,
+    availableDrivers,
+    defaultAvatar,
+    loading,
+    error,
+    load,
+    selectable,
+    driverLabel,
+    avatarLabel,
+    setDefault,
+    create,
+    update,
+    remove,
+  };
+};
+
+/**
+ * 读图并转成 base64 data URL + 宽高。
+ *
+ * 为什么在浏览器里量宽高：后端只校验字节数与 mime，不想为了读尺寸
+ * 在服务端再拉一个图片解码器。浏览器这边 `<img>` 加载是最便宜的路径。
+ */
+export const readImageAsDataUrl = (file: File): Promise<{ dataUrl: string; width: number; height: number }> =>
+  new Promise((resolve, reject) => {
+    if (file.size > AVATAR_IMAGE_MAX_BYTES) {
+      reject(new Error(`图片超过 ${(AVATAR_IMAGE_MAX_BYTES / 1024 / 1024).toFixed(0)}MB 上限`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? '');
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片无法解码，请换一张'));
+      img.onload = () => resolve({ dataUrl, width: img.naturalWidth, height: img.naturalHeight });
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });

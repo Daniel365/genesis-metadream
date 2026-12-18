@@ -1,9 +1,10 @@
 <template>
-  <Sheet
+  <SideDrawer
     :model-value="open"
     title="筛选选题"
     description="选题、内容来源、类型与平台都收在这里；列表实时更新。"
-    wide
+    size="md"
+    storage-key="sources-filter"
     @update:model-value="emit('update:open', $event)"
   >
     <div class="grid gap-4" data-testid="filter-drawer-body">
@@ -91,7 +92,7 @@
       <Button variant="ghost" size="sm" @click="emit('update:open', false)">关闭</Button>
       <Button size="sm" variant="dark" @click="emit('reset')">清除全部筛选</Button>
     </template>
-  </Sheet>
+  </SideDrawer>
 </template>
 
 <script setup lang="ts">

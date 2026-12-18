@@ -45,9 +45,10 @@
     </Panel>
 
     <!-- 新增 / 编辑：一律走右侧抽屉（见 docs/UI_FORM_CONVENTION.md） -->
-    <Sheet
+    <SideDrawer
       v-model="formOpen"
-      wide
+      size="md"
+      :loading="saving"
       :title="editing ? '编辑音色' : '新增音色'"
       :description="editing ? `正在修改：${editing.label}` : '音色名必须和 say -v 输出逐字符一致。'"
     >
@@ -91,7 +92,7 @@
           {{ saving ? '保存中…' : editing ? '保存修改' : '新增' }}
         </Button>
       </template>
-    </Sheet>
+    </SideDrawer>
 
     <!-- 列表 -->
     <Panel title="音色列表" :description="`共 ${voices.length} 个（全局 ${globalCount} · 本工作台 ${localCount}）`">

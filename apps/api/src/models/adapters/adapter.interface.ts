@@ -27,8 +27,8 @@ export interface ModelAdapter {
   /** 展示元数据 */
   providerInfo(m: LlmModelRow): { id: string; name: string };
 
-  /** 拉模型目录：bridge / byok 需要；builtin 返回空数组表示「不需要发现」 */
-  listModels(m: LlmModelRow, signal?: AbortSignal): Promise<DiscoveredModel[]>;
+  /** 拉模型目录：bridge / byok 需要；builtin 返回空数组表示「不需要发现」。force 跳过缓存（界面点刷新时） */
+  listModels(m: LlmModelRow, signal?: AbortSignal, force?: boolean): Promise<DiscoveredModel[]>;
 
   /** 真正发一次调用 */
   chat(m: LlmModelRow, req: ChatRequest): Promise<ChatResult>;

@@ -2,6 +2,13 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { requestJson } from '../common/net';
 import { ConfigService } from '../system/config.service';
 
+/** 平台没回传的指标一律 null，绝不折成 0 —— 0 会被下游当成「真实的 0」 */
+const num = (v: unknown): number | null => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+};
+
 /**
  * 直接代理 ai.shunchi.vip 的视频情报接口。
  * 登录方式：站点把 token 存在 localStorage.mw_token，前端 axios 统一发
@@ -116,12 +123,14 @@ export class UpstreamProxyService {
       author_unique_id: String(v.author?.unique_id ?? ''),
       author_sec_uid: String(v.author?.sec_uid ?? ''),
       author_avatar_url: String(v.author?.avatar_url ?? ''),
-      likes: Number(v.stats?.likes ?? 0),
-      comments: Number(v.stats?.comments ?? 0),
-      plays: Number(v.stats?.plays ?? 0),
-      shares: Number(v.stats?.shares ?? 0),
-      collects: Number(v.stats?.collects ?? 0),
-      fans: Number(v.author?.follower_count ?? 0),
+      // 指标缺失写 null，不写 0：0 会被当成「平台回传了 0」，
+      // 选题卡的「部分指标待补」和低粉爆款判定就都成了假结论
+      likes: num(v.stats?.likes),
+      comments: num(v.stats?.comments),
+      plays: num(v.stats?.plays),
+      shares: num(v.stats?.shares),
+      collects: num(v.stats?.collects),
+      fans: num(v.author?.follower_count),
       duration: v.duration == null ? null : Number(v.duration),
       hashtags: Array.isArray(v.hashtags) ? v.hashtags.map((h: any) => String(h)) : [],
       platform: 'douyin',

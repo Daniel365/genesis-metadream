@@ -2,7 +2,7 @@
   <div class="page-stack">
     <PageHeader
       title="模型管理"
-      description="内置、自带 Key、本机桥接三种来源的模型清单。哪个环节用哪个模型，去「系统配置 → 模型路由」。"
+      description="内置、自带 Key、本地引擎三种来源的模型清单。本地引擎在「插件中心 → 本地桥接」配置与检测，在上方「本地引擎」里选择开放哪些引擎与模型。哪个环节用哪个模型，去「系统配置 → 模型路由」。"
     />
     <ModelHubPanel v-if="workspace?.id" :workspace-id="workspace.id" />
     <!-- 没有工作台时不能白屏：面板依赖 workspace_id 决定可见范围 -->

@@ -2,6 +2,8 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { StorageService, DEMO_USER_ID } from '../storage/storage.service';
 import { getTemplate, rulesFromTemplate, TEMPLATES, WorkspaceTemplate } from './templates';
 import { MODELS, RATIOS, RESOLUTIONS, effectiveScene, normalizePlatform, normalizePlatformConfig, type CustomModelDef, type EffectiveScene, type RatioKey, type ResolutionKey, type SceneKey, type WorkspacePlatformConfig } from '../common/catalog/catalog';
+import { parseKinds } from '../common/catalog/model-kinds';
+import { engineLabel } from '../plugins/local-engines';
 
 const uid = () => Math.random().toString(16).slice(2) + Date.now().toString(16);
 const now = () => new Date().toISOString();
@@ -366,6 +368,7 @@ export class WorkspacesService {
       'repurpose_outputs', 'ip_materials', 'video_intel', 'video_intel_keywords',
       'video_intel_accounts', 'video_intel_jobs', 'workspace_settings', 'profiles',
       'editorial_profiles', 'members', 'ledger',
+      'publish_accounts', 'publish_jobs', 'publish_job_items',
     ];
     this.db.tx(() => {
       for (const t of tables) {
@@ -558,15 +561,73 @@ export class WorkspacesService {
     return Array.isArray(parsed?.custom_models) ? parsed.custom_models : [];
   }
 
-  /** 供其它 service 读取：某工作台的自定义模型 */
+  /**
+   * 模型管理里可用的「自定义生成模型」：工作台自建（workspace_settings.generation_models）
+   * + 模型管理里 enabled 的 BYOK / 本地引擎模型（llm_models）。
+   *
+   * 以前这一步只读工作台自建，导致 /models 里配好的桥接/引擎模型在成片/封面/图卡的下拉
+   * 与后端校验里都看不到（下拉读 listGenerationModels、校验读 effectiveScene/getCustomModels）。
+   * 两边在这里缝成同一个 CustomModelDef 形状（builtin:false → 前端按「引擎分组 / 自定义」渲染）。
+   * 与内置 / 工作台自建 key 撞名的跳过（已有优先）。
+   *
+   * - 本地引擎分组模型（group_key 非空）：文本模型 → usage='text'，成片 / 封面 / 图卡都可选；
+   *   带 group = 引擎分组展示名（Codex CLI / OpenCode / CodeBuddy Code …），前端下拉按它分组
+   * - 其它 BYOK / 桥接模型：按 kind 映射 image → 'image'、video → 'video'（多类别各出一条）
+   */
   getCustomModels(id: string): CustomModelDef[] {
-    return this.customModelsOf(id);
+    const custom = this.customModelsOf(id);
+    if (!id) return custom;
+    const seen = new Set([...MODELS.map((m) => m.key), ...custom.map((m) => m.key)]);
+    const groupLabels = new Map(
+      this.db
+        .all<{ key: string; label: string }>('SELECT key,label FROM llm_model_groups')
+        .map((g) => [g.key, g.label] as const),
+    );
+    const rows = this.db.all<{
+      key: string; label: string; kind: string; provider: string;
+      capabilities: string; created_at: string; group_key: string;
+    }>(
+      `SELECT key,label,kind,provider,capabilities,created_at,group_key FROM llm_models
+       WHERE enabled = 1 AND mode <> 'builtin'
+         AND (workspace_id = ? OR workspace_id = '')
+       ORDER BY sort_order, created_at`,
+      id,
+    );
+    const bridged: CustomModelDef[] = [];
+    for (const r of rows) {
+      if (seen.has(r.key)) continue;
+      seen.add(r.key);
+      let caps: any = {};
+      try { caps = JSON.parse(r.capabilities || '{}'); } catch { caps = {}; }
+      const base = {
+        key: r.key,
+        label: r.label,
+        provider: r.provider || 'bridge',
+        capabilities: {
+          ratios: Array.isArray(caps.ratios) ? caps.ratios : [],
+          resolutions: Array.isArray(caps.resolutions) ? caps.resolutions : [],
+        },
+        builtin: false as const,
+        created_at: r.created_at,
+      };
+      if (r.group_key) {
+        // 本地引擎分组模型是文本模型：不是视频/生图模型，但三个生成场景都能选它
+        const group = groupLabels.get(r.group_key) || engineLabel(r.provider) || r.group_key;
+        bridged.push({ ...base, usage: 'text', group });
+        continue;
+      }
+      const kinds = parseKinds(r.kind);
+      for (const usage of ['image', 'video'] as const) {
+        if (kinds.includes(usage)) bridged.push({ ...base, usage });
+      }
+    }
+    return [...custom, ...bridged];
   }
 
   /** 某工作台某场景的有效配置：platform_config.scene 收窄后的范围 + 默认值（校验与缺省共用） */
   effectiveScene(id: string, scene: SceneKey): EffectiveScene {
     const pc = this.settings(id).platform_config;
-    return effectiveScene(scene, pc, this.customModelsOf(id));
+    return effectiveScene(scene, pc, this.getCustomModels(id));
   }
 
   private saveCustomModels(id: string, list: CustomModelDef[]) {
@@ -577,50 +638,10 @@ export class WorkspacesService {
     );
   }
 
-  /**
-   * 生成模型清单 = 目录内置 + 工作台自建 + 模型管理里可用的桥接/自带 Key 模型。
-   *
-   * 第三类以前是断的：/models 页把桥接模型存进 llm_models，而成片/封面/图卡
-   * 的下拉只读 workspace_settings.custom_models，于是用户配好了桥接模型却在
-   * 选择器里根本看不到。这里把两边缝上，并统一成前端的 CustomModelDef 形状
-   * （builtin:false → 渲染进「自定义」分组）。
-   *
-   * 只收 enabled 的行；kind 为 text 的（对话模型）不进生成模型清单。
-   * llm_models 的 key 若与内置模型撞名，跳过——内置优先，避免选择器里出现重复项。
-   */
+  /** 生成模型清单 = 目录内置 + 工作台自建 + 模型管理里可用的 BYOK / 本地引擎模型 */
   listGenerationModels(id: string) {
     this.assert(id);
-    const custom = this.customModelsOf(id);
-    const taken = new Set([...MODELS.map((m) => m.key), ...custom.map((m) => m.key)]);
-    const rows = this.db.all<{
-      key: string; label: string; kind: string; provider: string;
-      capabilities: string; created_at: string;
-    }>(
-      `SELECT key,label,kind,provider,capabilities,created_at FROM llm_models
-       WHERE enabled = 1 AND mode <> 'builtin' AND kind IN ('image','video')
-         AND (workspace_id = ? OR workspace_id = '')
-       ORDER BY sort_order, created_at`,
-      id,
-    );
-    const bridged = rows
-      .filter((r) => !taken.has(r.key))
-      .map((r) => {
-        let caps: any = {};
-        try { caps = JSON.parse(r.capabilities || '{}'); } catch { caps = {}; }
-        return {
-          key: r.key,
-          label: r.label,
-          usage: r.kind as 'image' | 'video',
-          provider: r.provider || 'bridge',
-          capabilities: {
-            ratios: Array.isArray(caps.ratios) ? caps.ratios : [],
-            resolutions: Array.isArray(caps.resolutions) ? caps.resolutions : [],
-          },
-          builtin: false as const,
-          created_at: r.created_at,
-        };
-      });
-    return { builtin: MODELS, custom: [...custom, ...bridged] };
+    return { builtin: MODELS, custom: this.getCustomModels(id) };
   }
 
   private normalizeCaps(body: any): { ratios: RatioKey[]; resolutions: ResolutionKey[] } {

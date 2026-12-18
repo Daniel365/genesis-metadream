@@ -1,96 +1,106 @@
-import { Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { StorageService, DEMO_WORKSPACE_ID } from '../storage/storage.service';
 import { JobsService } from '../tasks/jobs.service';
 import { AiService } from '../common/ai.service';
-import { UpstreamProxyService } from './upstream-proxy.service';
-import { ApifyDouyinAdapter } from './apify-douyin.adapter';
-import { TikHubAdapter } from './tikhub.adapter';
 import { CollectHub } from '../collect/collect-hub.service';
 import { Scene, Platform, ChannelCapability } from '../collect/channel.contract';
 import { fromLegacy } from '../collect/bridge';
-import { DirectDouyinAdapter } from '../collect/direct-douyin.adapter';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems } from '../collect/gateway-item';
+import { ConfigService } from '../system/config.service';
+import { ApifyDouyinAdapter } from './apify-douyin.adapter';
+import { TikHubAdapter } from './tikhub.adapter';
 import {
   ChannelHealth,
   ChannelSpec,
   SeedFixtureAdapter,
-  UpstreamApiAdapter,
   VideoItem,
-  VideoSource,
 } from './video-intel.adapter';
 
 const uid = () => randomUUID().replace(/-/g, '');
 const now = () => new Date().toISOString();
 
 /**
- * 自建网关的能力面。
+ * genesis-gateway 的能力面（docs/COLLECT_GATEWAY_MIGRATION.md §2.3 / §4）。
  *
  * 每个场景单独列平台，不用 '*' 一把铺开——能力面是给 CollectHub 做通道
- * 筛选用的，声明了却跑不通，代价是「本来该降级到 tikhub 的请求先打一次
+ * 筛选用的，声明了却跑不通，代价是「本来该降级到 seed 的请求先打一次
  * gateway 再失败」，白等一轮超时，错误信息还挂在错的通道上。
  *
- * 数据来源：gateway 侧 apps/api/src/collect/channels.ts 的 REDFOX_ENDPOINTS
- * 与 DirectDouyinChannel.supports。两边任何一边加场景都要回来同步这里。
+ * gateway 实际通道（apps/api/src/collect/channels.ts）：
+ *   DirectDouyinChannel  douyin: hot(给词) / url / profile
+ *   DirectWebChannel     weibo hot、bilibili hot+search、youtube search/url/comments、xiaohongshu url
+ *   RedFoxChannel        douyin hot/search/profile、xiaohongshu hot/hot-works/search/profile/works/url、
+ *                        weibo/zhihu hot、bilibili/kuaishou/公众号/视频号 search、youtube search/url/comments
+ *   §4 新增 media 端点（/v1/media/cover /v1/media/stream）按 platform+id 代理，不扩场景
+ * 已知缺口（不在此表里声明）：douyin 的 comments / works 暂无通道（comments 待 G1 迁移通道补齐）；
+ * works（accounts）目前只有小红书。metadream 的 hot 走 gateway 的 hot-content 组合场景（出词→搜→去重）。
  *
- *   hot      抖音/小红书/微博/知乎 有热榜。
- *   search   抖音/小红书/B站/快手/公众号/视频号/YouTube 有搜索；
- *            微博和知乎在 gateway 侧只接了热榜，没有搜索。
- *   url      抖音（免签名直连）+ 小红书 + YouTube 有详情接口。
- *   profile  抖音 + 小红书。
- *   accounts 只有小红书有 works 接口。
- *   comments 只有 YouTube 有评论接口。
+ * 用 metadream 自己的平台名，不是 gateway 的（映射在 gateway-platform.ts 的 TO_GATEWAY 里做）。
  */
-const GATEWAY_SUPPORTS: ChannelCapability[] = [
-  {
-    platform: 'douyin',
-    scenes: ['hot', 'search', 'url', 'profile'] as Scene[],
-  },
-  {
-    platform: 'xiaohongshu',
-    scenes: ['hot', 'search', 'url', 'profile', 'accounts'] as Scene[],
-  },
+export const GATEWAY_SUPPORTS: ChannelCapability[] = [
+  { platform: 'douyin', scenes: ['hot', 'search', 'url', 'profile'] as Scene[] },
+  { platform: 'xiaohongshu', scenes: ['hot', 'search', 'url', 'profile', 'accounts'] as Scene[] },
   { platform: 'youtube', scenes: ['search', 'url', 'comments'] as Scene[] },
-  { platform: 'bilibili', scenes: ['search'] as Scene[] },
+  { platform: 'bilibili', scenes: ['hot', 'search'] as Scene[] },
   { platform: 'kuaishou', scenes: ['search'] as Scene[] },
-  // 用 metadream 自己的平台名，不是 gateway 的（映射在 toGatewayPlatform 里做）
   { platform: 'wechat_mp', scenes: ['search'] as Scene[] },
   { platform: 'wechat_channels', scenes: ['search'] as Scene[] },
   { platform: 'weibo', scenes: ['hot'] as Scene[] },
   { platform: 'zhihu', scenes: ['hot'] as Scene[] },
-  // X 在 gateway 侧没有实现任何场景，注释里之前把它算进来了，这里不列。
+  // X 在 gateway 侧没有实现任何场景，不列。
 ];
 
 @Injectable()
 export class VideoIntelService implements OnModuleInit {
   private readonly logger = new Logger(VideoIntelService.name);
-  private apifyReady = false;
-  private upstreamReady = false;
   private gatewayReady = false;
+  private legacy: { tikhub: TikHubAdapter; apify: ApifyDouyinAdapter } | null = null;
 
   constructor(
     private readonly db: StorageService,
     private readonly jobs: JobsService,
     private readonly ai: AiService,
     private readonly seed: SeedFixtureAdapter,
-    private readonly upstream: UpstreamApiAdapter,
-    private readonly proxy: UpstreamProxyService,
-    private readonly apify: ApifyDouyinAdapter,
-    private readonly tikhub: TikHubAdapter,
     private readonly hub: CollectHub,
-    private readonly direct: DirectDouyinAdapter,
     private readonly gateway: GatewayProxyService,
+    @Optional() private readonly config?: ConfigService,
   ) {
-    this.apifyReady = this.apify.configured;
-    this.upstreamReady = this.proxy.configured;
+    // ConfigService 由全局 SystemModule 导出，仅回滚路径实例化旧适配器时用得到。
     this.gatewayReady = this.gateway.configured;
     // 通道优先级只在 channels() 里排一次；这里只把启动时的配置情况打进日志
     this.logger.log(
-      `采集通道: TikHub ${this.tikhub.configured ? 'on' : 'off'} · `
-      + `Apify ${this.apifyReady ? 'on' : 'off'} · 上游代理 ${this.upstreamReady ? 'on' : 'off'} · `
-      + `自建网关 ${this.gatewayReady ? 'on' : 'off'} · 种子常备`,
+      `采集通道: 自建网关 ${this.gatewayReady ? 'on' : 'off'} · 种子常备 · `
+      + `COLLECT_ONLY_GATEWAY=${this.onlyGateway() ? 'on' : 'off'}`,
     );
+  }
+
+  /**
+   * 采集收口开关（docs/COLLECT_GATEWAY_MIGRATION.md §5.1）：
+   * 默认 on → channels() 只注册 [genesis_gateway, seed_fixture]；
+   * 显式 off / 0 / false / no → 回滚旧多通道（tikhub / apify_douyin / genesis_gateway / seed_fixture）。
+   */
+  private onlyGateway(): boolean {
+    const raw = String(process.env.COLLECT_ONLY_GATEWAY ?? '').trim().toLowerCase();
+    if (!raw) return true;
+    return !['off', '0', 'false', 'no'].includes(raw);
+  }
+
+  /**
+   * 回滚路径的旧适配器。providers 已按 §2.2 收缩，旧的 TikHub / Apify 适配器
+   * 不再由模块注入，且默认 on 时根本不会走到这里；只有显式关掉开关才按需创建，
+   * 依赖只有全局的 ConfigService。旧文件留在仓库里备回滚，稳定后再删。
+   */
+  private legacyAdapters() {
+    if (!this.config) return null;
+    if (!this.legacy) {
+      this.legacy = {
+        tikhub: new TikHubAdapter(this.config),
+        apify: new ApifyDouyinAdapter(this.config),
+      };
+    }
+    return this.legacy;
   }
 
   async onModuleInit() {
@@ -126,18 +136,7 @@ export class VideoIntelService implements OnModuleInit {
     } else if (paid) {
       this.logger.warn(`${startup.name} 通道不可用，跳过启动采集：${startup.health.reason}`);
     }
-    // 首选通道不可用时，上游反而应该接管——原来这里的 !apifyReady 会把这种情况挡掉
-    if (this.upstreamReady && startup.name !== 'upstream_proxy') {
-      try {
-        const items = await this.proxy.toSourceItems();
-        if (items.length) {
-          this.saveUpstreamItems(items);
-          this.logger.log(`已从 ai.shunchi.vip 同步真实视频情报 ${items.length} 条`);
-        }
-      } catch (e) {
-        this.logger.warn(`同步上游视频情报失败: ${(e as Error).message}`);
-      }
-    }
+    // 旧上游直连同步已移除（§5.2）：真实采集统一经 genesis-gateway。
   }
 
   /** 给某个工作台铺种子：关键词、对标账号、首批热门视频 */
@@ -181,49 +180,6 @@ export class VideoIntelService implements OnModuleInit {
     });
   }
 
-  private saveUpstreamItems(items: any[], ws: string = DEMO_WORKSPACE_ID) {
-    let added = 0;
-    for (const v of items) {
-      const aweme = String(v.aweme_id ?? '');
-      if (!aweme) continue;
-      const cover = String(v.cover_url ?? '');
-      const url = String(v.url ?? (aweme ? `https://www.douyin.com/video/${aweme}` : ''));
-      const videoUrl = String(v.video_url ?? '');
-      const duration = v.duration ?? null;
-      const hashtags = JSON.stringify(Array.isArray(v.hashtags) ? v.hashtags : []);
-      // 上游数据覆盖同 aweme_id 的 seed 快照；真实封面代理走 /video-intel/cover/:id
-      const exists = this.db.get('SELECT id,cover_url,source FROM video_intel WHERE workspace_id=? AND aweme_id=?', ws, aweme);
-      if (exists) {
-        if (exists.cover_url !== cover || exists.source !== v.source) {
-          this.db.run(`UPDATE video_intel SET cover_url=?,source=?,title=?,author_nickname=?,author_unique_id=?,author_sec_uid=?,
-            author_avatar_url=?,video_url=CASE WHEN ?<>'' THEN ? ELSE video_url END,likes=?,comments=?,plays=?,shares=?,collects=?,
-            duration=?,hashtags=?,author_followers=?,url=?,fetched_at=?,status=? WHERE id=?`,
-            cover, v.source ?? exists.source, v.title ?? '', v.author ?? '', v.author_unique_id ?? '', v.author_sec_uid ?? '',
-            v.author_avatar_url ?? '', videoUrl, videoUrl, Number(v.likes ?? 0), Number(v.comments ?? 0), Number(v.plays ?? 0),
-            Number(v.shares ?? 0), Number(v.collects ?? 0), duration, hashtags,
-            Number(v.fans ?? 0), url, v.fetched_at ?? now(), 'new', exists.id);
-          added++;
-        }
-        continue;
-      }
-      this.db.run(
-        `INSERT INTO video_intel (
-          id,workspace_id,aweme_id,source,account_id,account_name,keyword,category,url,
-          cover_url,video_url,title,author_nickname,author_unique_id,author_sec_uid,author_avatar_url,author_followers,
-          plays,likes,comments,shares,collects,duration,hashtags,status,summary,breakdown,fetched_at,created_at
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        uid(), ws, aweme, v.source ?? 'hot_board', null, v.author ?? null, null, null, url,
-        cover, videoUrl, v.title ?? '', v.author ?? '', v.author_unique_id ?? '', v.author_sec_uid ?? '',
-        v.author_avatar_url ?? '', Number(v.fans ?? 0),
-        Number(v.plays ?? 0), Number(v.likes ?? 0), Number(v.comments ?? 0), Number(v.shares ?? 0), Number(v.collects ?? 0),
-        duration, hashtags, 'new', null, null,
-        v.fetched_at ?? now(), now(),
-      );
-      added++;
-    }
-    return { added, total: this.db.get('SELECT COUNT(*) n FROM video_intel WHERE workspace_id=?', ws)?.n ?? 0 };
-  }
-
   private saveItems(ws: string, items: VideoItem[], source: string) {
     let added = 0;
     for (const v of items) {
@@ -262,19 +218,6 @@ export class VideoIntelService implements OnModuleInit {
       added++;
     }
     return { added, total: this.db.get('SELECT COUNT(*) n FROM video_intel WHERE workspace_id=?', ws)?.n ?? 0 };
-  }
-
-  /** 老工作台里由视频情报转来的雷达选题：按封面地址 /video-intel/cover/<id> 找回对应情报行 */
-  private sourceVideoRow(ws: string, source: any) {
-    const m = String(source?.cover_url ?? '').match(/\/video-intel\/cover\/(\d+)/);
-    if (!m) return null;
-    return (this.db.get(
-      `SELECT v.* FROM video_intel v WHERE v.workspace_id=? AND (
-         v.id=? OR v.aweme_id=? OR v.url LIKE ? OR v.cover_url LIKE ?
-       ) LIMIT 1`,
-      ws, m[1], String(source?.aweme_id ?? ''), `%/${m[1]}`,
-      `%/video-intel/cover/${m[1]}`,
-    ) as any) ?? null;
   }
 
   private rowToItem(r: any) {
@@ -355,45 +298,44 @@ export class VideoIntelService implements OnModuleInit {
    * 原来「Apify 能用吗 → 上游能用吗 → 种子」这个三级判断在四个 fetch 方法里各写一遍，
    * 新增一个通道要改四处，漏一处就会悄悄走错通道。现在只在这里排一次序。
    *
-   * 通道优先级（docs/VIDEO_INTEL_INTEGRATION.md §5）：
-   *   tikhub      —— 情报发现层：热榜 / 关键词搜索 / 账号作品 / 链接解析，自己带签名
-   *   apify       —— 自建采集层：actor 按 mode 抓，按条计费
-   *   upstream    —— 过渡期：目标站上游 API（token 归对方，随时可能过期）
-   *   seed        —— 兜底：离线快照，保证页面不为空
+   * 收口后（默认 COLLECT_ONLY_GATEWAY=on）只剩两条：
+   *   genesis_gateway —— 唯一真实采集出口（见 docs/COLLECT_GATEWAY_MIGRATION.md §5）
+   *   seed_fixture    —— 离线兜底快照
    *
-   * 注意 upstream 只实现 fetch* 中的 collect 协议，返回统计对象而不是数组，
-   * 由 pickChannel 把它包成统一的 VideoItem[]，startFetch 里不再有形状分支。
+   * 显式关掉开关（off/0/false/no）才保留旧多通道（tikhub / apify_douyin）作回滚路径；
+   * 旧上游代理直连已按 §5.2 删除。
    */
   private channels(platform: Platform = 'douyin'): ChannelSpec[] {
     const list: ChannelSpec[] = [];
-    if (this.tikhub.configured) {
-      const h = this.tikhub.health();
-      list.push({
-        name: 'tikhub',
-        health: h,
-        run: {
-          hot: (max) => this.tikhub.fetchHotBoard(max),
-          keywords: (kws, max) => this.tikhub.fetchByKeywords(kws, max),
-          accounts: (ids, max) => this.tikhub.fetchByAccounts(ids, max),
-          url: async (url) => [await this.tikhub.fetchByUrl(url)],
-        },
-      });
+    if (!this.onlyGateway()) {
+      const legacy = this.legacyAdapters();
+      if (legacy?.tikhub.configured) {
+        const h = legacy.tikhub.health();
+        list.push({
+          name: 'tikhub',
+          health: h,
+          run: {
+            hot: (max) => legacy.tikhub.fetchHotBoard(max),
+            keywords: (kws, max) => legacy.tikhub.fetchByKeywords(kws, max),
+            accounts: (ids, max) => legacy.tikhub.fetchByAccounts(ids, max),
+            url: async (url) => [await legacy.tikhub.fetchByUrl(url)],
+          },
+        });
+      }
+      if (legacy?.apify.configured) {
+        list.push({
+          name: 'apify_douyin',
+          health: legacy.apify.health(),
+          run: {
+            hot: (max) => legacy.apify.fetchHotBoard(max),
+            keywords: (kws, max) => legacy.apify.fetchByKeywords(kws, max),
+            accounts: (ids, max) => legacy.apify.fetchByAccounts(ids, max),
+            // Apify 的 fetchByUrl 返回单条，统一成数组
+            url: async (url) => [await legacy.apify.fetchByUrl(url)],
+          },
+        });
+      }
     }
-    if (this.apifyReady) {
-      list.push({
-        name: 'apify_douyin',
-        health: this.apify.health(),
-        run: {
-          hot: (max) => this.apify.fetchHotBoard(max),
-          keywords: (kws, max) => this.apify.fetchByKeywords(kws, max),
-          accounts: (ids, max) => this.apify.fetchByAccounts(ids, max),
-          // Apify 的 fetchByUrl 返回单条，统一成数组
-          url: async (url) => [await this.apify.fetchByUrl(url)],
-        },
-      });
-    }
-    // 自建网关排在第三方上游之前：同一个平台有两条路时优先走自己的，
-    // 因为 gateway 的计费、配额、审计都在自己手里，而上游 token 随时可能过期。
     // 用实时判断而不是构造期快照：ConfigService 依赖 db，而 db 的初始化时机
     // 晚于本服务构造，构造期读到的 key 可能是空的，通道就再也注册不上了。
     if (this.gateway.configured) {
@@ -409,7 +351,7 @@ export class VideoIntelService implements OnModuleInit {
         health.last_ok_at = new Date().toISOString();
       };
       const markDown = (e: unknown) => {
-        // 鉴权/连不上属于通道级故障：标记不可用，让 hub 降级到 tikhub/apify，
+        // 鉴权/连不上属于通道级故障：标记不可用，让 hub 降级到下一条通道（回滚路径的旧通道或 seed），
         // 而不是把这次任务判死。其它错误（解析 bug）原样抛出。
         health.available = false;
         health.fatal = true;
@@ -470,31 +412,6 @@ export class VideoIntelService implements OnModuleInit {
         },
       });
     }
-    if (this.upstreamReady) {
-      list.push({
-        name: 'upstream_proxy',
-        health: { available: true },
-        // 上游 collect 返回 {total,added,words} 统计，抓完要再从 feed 同步一次才有条目
-        run: {
-          hot: async (max) => {
-            await this.proxy.collect('hot-board', { max_items: max });
-            return this.fromUpstream();
-          },
-          keywords: async (kws, max) => {
-            await this.proxy.collect('keywords', { keywords: kws, max_items: max });
-            return this.fromUpstream();
-          },
-          accounts: async (ids, max) => {
-            await this.proxy.collect('accounts', { account_ids: ids, max_items: max });
-            return this.fromUpstream();
-          },
-          url: async (url) => {
-            await this.proxy.collect('url', { url });
-            return this.fromUpstream();
-          },
-        },
-      });
-    }
     list.push({
       name: 'seed_fixture',
       health: { available: true },
@@ -516,14 +433,6 @@ export class VideoIntelService implements OnModuleInit {
   private pickChannel(): ChannelSpec {
     const all = this.channels();
     return all.find((c) => c.health.available) ?? all[all.length - 1];
-  }
-
-  /**
-   * 上游 collect 只回 {total,added,words} 统计：抓完从 feed 再同步一次才有条目。
-   * 返回空数组表示「上游说抓完了但 feed 还没有」——如实空着，不伪造条目。
-   */
-  private async fromUpstream(): Promise<VideoItem[]> {
-    return this.proxy.toSourceItems();
   }
 
   /** 对外暴露的通道状态，供 feed 与状态展示消费 */
@@ -567,9 +476,8 @@ export class VideoIntelService implements OnModuleInit {
         // 旧代码行为不变：能力面默认抖音四场景，成本按 0（apify 另标）。
         //
         // 唯一的例外是自建网关：它背后是 genesis-gateway，平台覆盖
-        // 比其它第三方通道宽得多（抖音/小红书/B站/快手/微博/知乎/公众号/
-        // 视频号/YouTube/X）。沿用默认的「只有抖音」会让这些平台
-        // 永远走不进 gateway，只能落到 tikhub/apify 上。
+        // 比旧通道宽得多（抖音/小红书/B站/快手/微博/知乎/公众号/视频号/YouTube）。
+        // 沿用默认的「只有抖音」会让这些平台永远走不进 gateway。
         //
         // 但**不能无条件放开**：能力面声明了不代表上游真支持那个场景。
         // 比如 works 目前只有小红书有、comments 只有 YouTube 有。
@@ -577,30 +485,21 @@ export class VideoIntelService implements OnModuleInit {
         const legacy = this.channels(platform);
         const bridged = legacy.map((ch) =>
           fromLegacy(ch, {
-            costPerCall: ch.name.startsWith('apify') ? 0.04 : 0,
+            costPerCall: ch.name === 'apify_douyin' ? 0.04 : 0,
             ...(ch.name === 'genesis_gateway' ? { supports: GATEWAY_SUPPORTS } : {}),
           }),
         );
-        // 直连是新契约，直接并入：它支持热榜（免签名）和解析/主页/下载，
-        // 不并进来的话热榜永远轮不到它，只能走 apify 烧额度。
-        bridged.push(this.direct as any);
         try {
-          // 直连走自己的 run；旧通道按 name 回查，避免把 max 当平台参数传进去。
+          // 通道按 name 回查，避免把 max 当平台参数传进去。
           //
           // 参数必须按场景给：url 场景的签名是 url(link)，热榜是 hot(_p, max)。
           // 早先统一传 ('douyin', max)，于是粘贴链接时真正被解析的是字符串
           // "douyin"，必然失败并被静默降级到下一条通道——错误信息还挂在别的
           // 通道上，排查时完全看不出是这个原因。
           const r = await this.hub.exec(bridged, platform, scene, async (c) => {
-            if (c.name === this.direct.name) {
-              const fn = (this.direct.run as any)[scene];
-              if (typeof fn !== 'function') throw new Error(`直连不支持 ${scene}`);
-              if (scene === 'url') return fn.call(this.direct.run, rawUrl);
-              return fn.call(this.direct.run, platform, max);
-            }
             const found = legacy.find((l) => l.name === c.name);
             // 找不到就如实报错。原来的 `?? legacy[0]` 会把「通道没注册」伪装成
-            // 「用第一个通道」，错误信息指向 apify，把真正的原因盖住。
+            // 「用第一个通道」，错误信息指向错误的通道，把真正的原因盖住。
             if (!found) throw new Error(`通道 ${c.name} 未注册`);
             return run(found);
           });
@@ -746,40 +645,32 @@ export class VideoIntelService implements OnModuleInit {
     return { content_id: id };
   }
 
+  /**
+   * 服务端去取某个媒体地址时要带的头（仅 gateway 同源前缀带 X-API-KEY）。
+   * 浏览器拿不到 key，所以 /video-intel/cover 与 /video-intel/stream 由 controller
+   * 代取/透传；直接 302 给浏览器会让 gateway 的 apikey 鉴权 401。
+   */
+  mediaFetchHeaders(url: string): Record<string, string> {
+    return this.gateway.authHeaders(url);
+  }
+
   async coverRedirectUrl(ws: string, vid: string) {
     const v = this.video(ws, vid);
     const url = String(v.cover_url ?? '');
-    // 已存储上游代理 URL 的直接用；老快照把 id 转成上游封面代理地址
-    if (url.includes('/video-intel/cover/')) return url;
-    const m = url.match(/\/video-intel\/cover\/(\d+)/);
-    if (m) return this.proxy.coverUrl(m[1]);
-    // 抖音封面地址同样带签名和过期时间，存下来的隔天就 403。
-    // 与播放地址一样按 aweme_id 现场重解析，成功则回写。
-    const fresh = await this.refreshCoverUrl(v);
-    if (fresh) return fresh;
-    if (/^https?:\/\//.test(url)) return url;
-    throw new NotFoundException('该视频暂无可用封面');
-  }
-
-  /**
-   * 现场重解析封面地址并回写。
-   *
-   * 和 refreshDirectUrl 是同一个道理：抖音的封面 URL 带 x-signature / x-expires，
-   * 存下来隔天就是 403。封面比播放更显眼——列表页一眼全是破图。
-   * 失败返回 null，交给调用方退回旧地址。
-   */
-  private async refreshCoverUrl(v: any): Promise<string | null> {
-    const aweme = String(v?.aweme_id ?? '');
-    if (!/^\d{8,}$/.test(aweme)) return null;
-    try {
-      const items = await this.direct.run.url(`https://www.iesdouyin.com/share/video/${aweme}/`);
-      const cover = String(items?.[0]?.cover_url ?? '');
-      if (!/^https?:\/\//.test(cover)) return null;
-      this.db.run('UPDATE video_intel SET cover_url=? WHERE aweme_id=?', cover, aweme);
-      return cover;
-    } catch {
-      return null;
+    const legacyCover = /\/video-intel\/cover\//.test(url);
+    // gateway 采回的封面直链（douyinpic 等）直接 302，不再依赖旧上游封面代理形状
+    if (/^https?:\/\//.test(url) && !legacyCover) return url;
+    // 旧 shunchi 形状（/video-intel/cover/<id>）或空封面：走 gateway 的封面代理
+    // GET /v1/media/cover?platform=douyin&id=<aweme_id>（§4）
+    const aweme = String(v.aweme_id ?? '').trim();
+    if (aweme && this.gateway.configured) {
+      try {
+        return this.gateway.mediaCoverUrl('douyin', aweme);
+      } catch (e) {
+        this.logger.warn(`gateway 封面地址构造失败(${vid}): ${(e as Error).message}`);
+      }
     }
+    throw new NotFoundException('该视频暂无可用封面');
   }
 
   cover(ws: string, vid: string) {
@@ -787,124 +678,57 @@ export class VideoIntelService implements OnModuleInit {
     return { url: v.cover_url, title: v.title };
   }
 
-  /** 从覆盖封面地址里解析上游视频 id（老种子/采集行都带 /video-intel/cover/:id） */
-  private upstreamIdOf(row: any): string {
-    const m = String(row?.cover_url ?? '').match(/\/video-intel\/cover\/(\d+)/);
-    return m?.[1] ?? '';
-  }
-
   /**
-   * 视频流的服务端拉取目标：
-   * - 有上游 id → 上游 stream 代理（每次按 aweme 实时重签，支持 Range）
-   * - 无上游 id（Apify 行）→ 采集的 CDN 直链
+   * 视频流的服务端拉取目标。
+   *
+   * 优先走 gateway media 代理 GET /v1/media/stream?platform=douyin&id=<aweme_id>
+   * （§4：gateway 代持上游 token 按次实时重签、透传 Range）。端点尚未上线或
+   * 不可用时回退到采集时落库的直链（primaryMedia.url），再不行按 aweme 跨台找一条。
+   * 旧的 /video-intel/stream 上游直连已下线（§5.2）。
    *
    * 关键点：浏览器绝不直连这些地址，而是由 controller 服务端 fetch 后流式透传。
    * 因为抖音 CDN 校验 Referer——浏览器带 localhost Referer 会 403，服务端 fetch
-   * 不带该 Referer 就能 206。这是签名视频播放 403 的真正根因。
+   * 不带该 Referer 就能 206。
    */
   async streamTargetUrl(ws: string, vid: string): Promise<string> {
     const v = (this.db.get('SELECT * FROM video_intel WHERE id=? AND workspace_id=?', vid, ws)
       ?? this.db.get('SELECT * FROM video_intel WHERE id=?', vid)) as any;
-    if (!v) {
-      // 雷达/素材库传的是 sources 行 id：没有同台情报行时，按 aweme/封面反查上游视频 id
-      const src = (this.db.get('SELECT * FROM sources WHERE id=? AND workspace_id=?', vid, ws)
-        ?? this.db.get('SELECT * FROM sources WHERE id=?', vid)) as any;
-      const upstreamId = src ? this.upstreamIdForSource(src) : '';
-      if (upstreamId) return this.proxy.streamUrl(upstreamId);
-      // 上游登录态失效时（/video-intel/feed 401），退回已采集的 CDN 直链：
-      // 同一 aweme 的 video_intel 行可能落在别的工作台，按 aweme 全局找一次。
-      // 同上：库里那条可能已经过期，先现场重解析
-      const freshSrc = await this.refreshDirectUrl(src);
-      if (freshSrc) return freshSrc;
-      const byAweme = src?.aweme_id
-        ? (this.db.get('SELECT video_url FROM video_intel WHERE aweme_id=? AND length(video_url) > 0 LIMIT 1', String(src.aweme_id)) as any)
-        : null;
-      const direct = String(byAweme?.video_url ?? '');
-      if (/^https?:\/\//.test(direct)) return direct;
-      throw new NotFoundException('该视频暂无可用播放地址');
+    // 雷达/素材库传的是 sources 行 id：没有同台情报行时按 sources 行取 aweme_id/直链
+    const src = v ? null : ((this.db.get('SELECT * FROM sources WHERE id=? AND workspace_id=?', vid, ws)
+      ?? this.db.get('SELECT * FROM sources WHERE id=?', vid)) as any);
+    const row = v ?? src;
+    const aweme = String(row?.aweme_id ?? '').trim();
+
+    // 1) gateway /v1/media/stream（端点未上线时探活失败 → 回退本地直链，不把播放打死）
+    if (aweme && this.gateway.configured) {
+      try {
+        const target = this.gateway.mediaStreamUrl('douyin', aweme);
+        if (await this.gateway.mediaAvailable(target)) return target;
+        this.logger.warn(`gateway /v1/media/stream 暂不可用，回退本地直链(${aweme})`);
+      } catch (e) {
+        this.logger.warn(`gateway /v1/media/stream 调用失败(${aweme}): ${(e as Error).message}`);
+      }
     }
-    const upstreamId = this.upstreamIdOf(v);
-    if (upstreamId) return this.proxy.streamUrl(upstreamId);
 
-    // 抖音直链只有约 90 分钟有效期，而库里存的是采集那一刻的地址。
-    // 直接返回它，用户隔天点播放必然 403。所以先按 aweme_id 现场重解析一次，
-    // 拿到新地址再回写；解析失败才退回库里那条旧的（可能刚好还没过期）。
-    const fresh = await this.refreshDirectUrl(v);
-    if (fresh) return fresh;
-
-    const direct = String(v.video_url ?? '');
+    // 2) 回退：采集落库的 CDN 直链
+    const direct = String(row?.video_url ?? '');
     if (/^https?:\/\//.test(direct)) return direct;
-    // 行内没有直链时，按 aweme 跨台找一条已采集直链兜底
-    const sibling = v.aweme_id
-      ? (this.db.get('SELECT video_url FROM video_intel WHERE aweme_id=? AND length(video_url) > 0 LIMIT 1', String(v.aweme_id)) as any)
+    // 3) 该行没有直链时，按 aweme 跨工作台找一条已采集直链
+    const sibling = aweme
+      ? (this.db.get('SELECT video_url FROM video_intel WHERE aweme_id=? AND length(video_url) > 0 LIMIT 1', aweme) as any)
       : null;
-    if (/^https?:\/\//.test(String(sibling?.video_url ?? ''))) return String(sibling.video_url);
+    const sib = String(sibling?.video_url ?? '');
+    if (/^https?:\/\//.test(sib)) return sib;
+    // 4) 无可用源：如实报错（旧的 /video-intel/stream 已移除）
+    if (!row) throw new NotFoundException('视频不存在');
     throw new NotFoundException('该视频暂无可用播放地址');
-  }
-
-  /**
-   * 现场重解析一条作品的播放地址，并回写库里。
-   *
-   * 为什么必须有这一步：抖音直链带签名，约 90 分钟就失效。库里存的是
-   * 采集那一刻的地址，隔天点播放必然 403。抖音的作品 id 是稳定的，
-   * 所以「存 id、用时再换地址」才是对的模型，而不是「存地址」。
-   *
-   * 只走免费直连：付费通道留给用户主动采集，播放不该悄悄产生费用。
-   * 解析失败返回 null，交给调用方退回旧地址。
-   */
-  private async refreshDirectUrl(v: any): Promise<string | null> {
-    const aweme = String(v?.aweme_id ?? '');
-    // 只有纯数字 id 才能拼成分享页；热榜那种 hot_123 是假的
-    if (!/^\d{8,}$/.test(aweme)) return null;
-    try {
-      const items = await this.direct.run.url(`https://www.iesdouyin.com/share/video/${aweme}/`);
-      const url = String(items?.[0]?.video_url ?? '');
-      if (!/^https?:\/\//.test(url)) return null;
-      // 回写到该行（以及同 aweme 的其它行），下次直接用新的
-      this.db.run('UPDATE video_intel SET video_url=? WHERE aweme_id=?', url, aweme);
-      return url;
-    } catch (e) {
-      // 解析失败不是致命错误：退回库里旧地址，让它有机会自己过期后报 404
-      this.logger.warn(`重解析播放地址失败(${aweme}): ${(e as Error).message}`);
-      return null;
-    }
-  }
-
-  /** 从素材行反查上游视频 id：先看自身封面，再全局按 aweme_id 找稳定封面 */
-  private upstreamIdForSource(src: any): string {
-    const own = this.upstreamIdOf(src);
-    if (own) return own;
-    const aweme = String(src?.aweme_id ?? '');
-    if (!aweme) return '';
-    const rows = this.db.all(
-      `SELECT cover_url FROM video_intel WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
-       UNION ALL
-       SELECT cover_url FROM sources WHERE aweme_id=? AND cover_url LIKE '%/video-intel/cover/%'
-       LIMIT 1`,
-      aweme, aweme,
-    ) as any[];
-    for (const r of rows) {
-      const id = this.upstreamIdOf(r);
-      if (id) return id;
-    }
-    return '';
   }
 
   /** 找到素材对应的同工作台情报行；找不到时降级为「素材行」本身，不阻断预览 */
   private findVideoRowForSource(ws: string, src: any): any | null {
-    if (src?.aweme_id) {
-      const byAweme = this.db.get('SELECT * FROM video_intel WHERE workspace_id=? AND aweme_id=? LIMIT 1', ws, src.aweme_id);
-      if (byAweme) return byAweme;
-    }
-    const upstreamId = this.upstreamIdOf(src);
-    if (upstreamId) {
-      const byCover = this.db.get(
-        'SELECT * FROM video_intel WHERE workspace_id=? AND (cover_url LIKE ? OR id=?) LIMIT 1',
-        ws, `%/video-intel/cover/${upstreamId}`, upstreamId,
-      );
-      if (byCover) return byCover;
-    }
-    return null;
+    const aweme = String(src?.aweme_id ?? '').trim();
+    if (!aweme) return null;
+    return (this.db.get('SELECT * FROM video_intel WHERE workspace_id=? AND aweme_id=? LIMIT 1', ws, aweme) as any) ?? null;
   }
 
   private sourceToItem(src: any) {
@@ -946,12 +770,12 @@ export class VideoIntelService implements OnModuleInit {
   }
 
   /**
-   * 预览详情：只返回当前工作台的行。视频播放走本地 stream 代理（实时重签），
-   * 不再把会过期的签名直链交给浏览器。
+   * 预览详情：只返回当前工作台的行。播放走本地 stream 代理 → gateway media/stream，
+   * 评论样本改走 gateway.comments('douyin', aweme_id)（§5.2）。
    */
   async preview(ws: string, vid: string, source?: any) {
-    // 雷达卡片传的是 sources 行：按 id 读库，再用 aweme/封面反查同台情报行。
-    // 找不到情报行时用素材行本身降级预览（播放仍可走上游 stream），不再直接 404。
+    // 雷达卡片传的是 sources 行：按 id 读库，再用 aweme_id 反查同台情报行。
+    // 找不到情报行时用素材行本身降级预览，不再直接 404。
     // 素材库会引用其它工作台的公开作品（跨台复用同一批语料），
     // 严格按 workspace_id 查会 404，这里先按归属查，未命中再按 id 放宽。
     const src = source
@@ -961,98 +785,87 @@ export class VideoIntelService implements OnModuleInit {
     if (source && !src) throw new NotFoundException('素材不存在');
     const row = source ? this.findVideoRowForSource(ws, src) : this.video(ws, vid);
     const item = row ? this.rowToItem(row) : this.sourceToItem(src);
-    const remoteId = row ? this.upstreamIdOf(row) : this.upstreamIdForSource(src);
+    const aweme = String(item?.aweme_id ?? '').trim();
     const streamId = source ? src.id : row.id;
 
     let comments: any[] = [];
     let commentsSource = 'unavailable';
     let commentsNote = '评论暂不可用';
-    let upstreamDetail: any = null;
+    let gatewayDetail: any = null;
 
-    if (this.proxy.configured) {
+    if (this.gateway.configured && aweme) {
+      // 评论样本：gateway /v1/collect/comments（douyin 通道由 G1 迁移后提供；
+      // 暂不可用时空列表 + 文案说明，不阻断预览）
       try {
-        let detail: any = remoteId ? await this.proxy.videoDetail(remoteId) : null;
-        if (!detail && item.aweme_id) {
-          // 老种子没有 upstream id：从 feed 里按 aweme_id 找对应上游行
-          const feed: any = await this.proxy.get('/video-intel/feed');
-          const groups = feed?.keyword_groups ?? {};
-          const match = [
-            ...(feed?.hot_board ?? []),
-            ...Object.values(groups).flat(),
-            ...(feed?.accounts_videos ?? []),
-            ...(feed?.url_videos ?? []),
-          ].find((v: any) => String(v.aweme_id) === String(item.aweme_id));
-          if (match?.id) detail = await this.proxy.videoDetail(String(match.id));
-        }
-        upstreamDetail = detail;
-        if (Array.isArray(detail?.comments) && detail.comments.length) {
-          comments = detail.comments.slice(0, 30).map((c: any, i: number) => ({
-            id: String(c.id ?? c.comment_id ?? c.aweme_id ?? '' + i),
-            author: String(c.author?.nickname ?? c.nickname ?? c.user_name ?? c.author ?? '网友'),
-            avatar_url: String(c.author?.avatar_url ?? c.avatar ?? ''),
-            content: String(c.text ?? c.content ?? c.desc ?? ''),
-            likes: Number(c.likes ?? c.digg_count ?? 0),
-            created_at: c.created_at ?? c.create_time ?? null,
-          })).filter((c: any) => c.content);
-          if (comments.length) commentsSource = 'upstream';
-        } else if (detail) {
+        const r = await this.gateway.comments('douyin', aweme);
+        const list = Array.isArray(r?.comments) ? r.comments : [];
+        comments = list.slice(0, 30).map((c: any, i: number) => ({
+          id: String(c.id ?? c.comment_id ?? `${aweme}-${i}`),
+          author: String(c.author?.nickname ?? c.nickname ?? c.user_name ?? c.author ?? '网友'),
+          avatar_url: String(c.author?.avatar_url ?? c.avatar ?? ''),
+          content: String(c.text ?? c.content ?? c.desc ?? ''),
+          likes: Number(c.likes ?? c.like_count ?? 0),
+          created_at: c.created_at ?? c.create_time ?? null,
+        })).filter((c: any) => c.content);
+        if (comments.length) {
+          // 沿用前端既有标签键（upstream = 来自上游；gateway 就是现在的上游）
+          commentsSource = 'upstream';
+          commentsNote = '评论样本由 genesis-gateway 提供';
+        } else {
           commentsSource = 'upstream_empty';
-          commentsNote = '上游视频接口未返回评论，已展示空列表';
-          const videoUrls = [item.video_url, item.url].filter(Boolean).slice(0, 1);
-          if (this.apify.configured && videoUrls.length) {
-            try {
-              const rows = await this.apify.fetchComments(videoUrls);
-              const mapped = (Array.isArray(rows) ? rows : []).map((c: any, i: number) => ({
-                id: String(c.id ?? c.commentId ?? c.aweme_id ?? '' + i),
-                author: String(c.author?.nickname ?? c.nickname ?? c.userName ?? c.author ?? '网友'),
-                avatar_url: String(c.author?.avatar_url ?? c.avatar ?? ''),
-                content: String(c.text ?? c.content ?? c.comment ?? ''),
-                likes: Number(c.likes ?? c.diggCount ?? 0),
-                created_at: c.createdAt ?? c.created_at ?? null,
-              })).filter((c: any) => c.content);
-              if (mapped.length) {
-                comments = mapped.slice(0, 30);
-                commentsSource = 'apify';
-                commentsNote = '热评由 Apify 评论 actor 抓取';
-              }
-            } catch (e) {
-              this.logger.warn(`评论抓取降级: ${(e as Error).message}`);
-            }
-          }
+          commentsNote = 'genesis-gateway 未返回评论样本，已展示空列表';
         }
       } catch (e) {
+        commentsSource = 'unavailable';
+        commentsNote = 'genesis-gateway 评论接口暂不可用';
         this.logger.warn(`预览评论获取失败(${vid}): ${(e as Error).message}`);
       }
+      // 作品详情（duration / 收藏 / 作者粉丝等）：可选端点 /v1/collect/detail（§4），
+      // 尚未上线时静默跳过，不把预览判死
+      try {
+        gatewayDetail = await this.gateway.detail('douyin', aweme);
+      } catch {
+        gatewayDetail = null;
+      }
     }
+
+    const detailMedia = Array.isArray(gatewayDetail?.media) ? gatewayDetail.media[0] : gatewayDetail?.media;
+    const detailStats = gatewayDetail?.stats ?? {};
+    const detailAuthor = gatewayDetail?.author ?? {};
+    const detailTags = Array.isArray(gatewayDetail?.topics)
+      ? gatewayDetail.topics.map((t: any) => String(t?.name ?? '')).filter(Boolean)
+      : (Array.isArray(gatewayDetail?.hashtags) ? gatewayDetail.hashtags.map(String) : []);
+    const rawDuration = detailMedia?.duration_s ?? gatewayDetail?.duration;
+    const detailDuration = typeof rawDuration === 'number' && rawDuration > 0 ? rawDuration : null;
 
     return {
       ...item,
       desc: item.title,
       cover_url: item.cover_url,
-      // 老库行可能缺直链/时长/作者头像：上游详情接口补齐，不落库也能预览
-      video_url: item.video_url || String(upstreamDetail?.video_url ?? ''),
-      duration: item.duration || Number(upstreamDetail?.duration ?? 0) || null,
+      // 老库行可能缺直链/时长/作者头像：gateway 详情补齐，不落库也能预览
+      video_url: item.video_url || String(detailMedia?.url ?? gatewayDetail?.video_url ?? ''),
+      duration: item.duration || detailDuration,
       author: {
         ...item.author,
-        nickname: item.author?.nickname || upstreamDetail?.author?.nickname || item.author?.nickname,
-        unique_id: item.author?.unique_id || upstreamDetail?.author?.unique_id || '',
-        avatar_url: item.author?.avatar_url || upstreamDetail?.author?.avatar_url || '',
-        follower_count: item.author?.follower_count || Number(upstreamDetail?.author?.follower_count ?? 0),
+        nickname: item.author?.nickname || String(detailAuthor.nickname ?? ''),
+        unique_id: item.author?.unique_id || String(detailAuthor.id ?? ''),
+        avatar_url: item.author?.avatar_url || String(detailAuthor.avatar_url ?? ''),
+        follower_count: item.author?.follower_count || Number(detailAuthor.follower_count ?? 0),
       },
       stats: {
         ...item.stats,
-        plays: item.stats.plays || Number(upstreamDetail?.stats?.plays ?? 0),
-        shares: item.stats.shares || Number(upstreamDetail?.stats?.shares ?? 0),
-        collects: item.stats.collects || Number(upstreamDetail?.stats?.collects ?? 0),
+        plays: item.stats.plays || Number(detailStats.play ?? 0),
+        shares: item.stats.shares || Number(detailStats.share ?? 0),
+        collects: item.stats.collects || Number(detailStats.collect ?? 0),
       },
-      hashtags: item.hashtags?.length ? item.hashtags : (Array.isArray(upstreamDetail?.hashtags) ? upstreamDetail.hashtags : []),
+      hashtags: item.hashtags?.length ? item.hashtags : detailTags,
       preview_url: source
         ? `/api/workspaces/${ws}/sources/${encodeURIComponent(src.id)}/cover`
         : `/api/workspaces/${ws}/video-intel/cover/${encodeURIComponent(row.id)}`,
-      // 稳定播放地址：走本地 stream 代理 → 上游实时重签，根治签名过期。
-      // 雷达卡片用 sources 行 id，播放时再反查上游 id，避免拿 sources id 查 video_intel 404。
+      // 稳定播放地址：本地 stream 代理 → gateway media/stream 实时重签
       stream_url: `/api/workspaces/${ws}/video-intel/stream/${encodeURIComponent(streamId)}`,
-      upstream_id: remoteId || String(upstreamDetail?.id ?? ''),
+      // gateway 不暴露上游稳定 id（旧 shunchi 概念）；保留字段给旧前端形状
+      upstream_id: '',
       synthetic: !row,
       comments,
       comments_source: commentsSource,

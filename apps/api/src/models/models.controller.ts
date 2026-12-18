@@ -7,6 +7,9 @@ import type { ModelKind, ModelMode } from './models.entity';
  * 模型中心。全局路由，不绑 workspace id：
  * 模型本身可以是全局的（workspace_id=''），也可以是某工作台私有的。
  * 工作台视角的入口仍在 /workspaces/:id/models（兼容旧前端）。
+ *
+ * 本地引擎的检测/配置在插件中心（插件中心 → 本地桥接）；这里只管「接入引擎 → 分组」，
+ * 见 docs/LOCAL_AGENT_MODEL_GROUP_PLAN.md。
  */
 @Controller('models')
 export class ModelsController {
@@ -15,6 +18,7 @@ export class ModelsController {
     private readonly registry: ModelRegistry,
   ) {}
 
+  /** 模型清单（纯读，无副作用）。本地引擎模型由「接入引擎」显式建组写入。 */
   @Get()
   list(
     @Query('workspace_id') workspaceId?: string,
@@ -52,6 +56,36 @@ export class ModelsController {
     return this.svc.batchSetSceneRoutes(body?.workspace_id ?? '', body?.model_key, {
       surfaces: body?.surfaces,
     });
+  }
+
+  /* ---- 本地引擎模型分组：一个引擎接入 = 一组模型 ---- */
+
+  /** 分组列表（含引擎实时状态：已安装/版本 + 组内模型数） */
+  @Get('groups')
+  async groups(@Query('workspace_id') workspaceId?: string) {
+    return { groups: await this.svc.groups(workspaceId ?? '') };
+  }
+
+  /**
+   * 接入引擎：建分组 + 把引擎模型写进来（幂等：已接入再调 = 同步）。
+   * body.models 可选：只开放勾选的 modelId（其余进组但停用）；不传 = 全部开放。
+   */
+  @Post('groups')
+  attach(@Body() body: { engine?: string; workspace_id?: string; models?: string[] }) {
+    const enabled = Array.isArray(body?.models) ? body.models.map((m) => String(m)) : null;
+    return this.svc.attachEngine(String(body?.engine ?? '').trim(), String(body?.workspace_id ?? ''), enabled);
+  }
+
+  /** 重新拉目录，增量同步（:key 形如 engine:codex） */
+  @Post('groups/:key/sync')
+  syncGroup(@Param('key') key: string) {
+    return this.svc.syncGroup(key);
+  }
+
+  /** 移除分组：分组行 + 组内模型一起删（引用的路由会降级；key 稳定，重新接入即恢复） */
+  @Delete('groups/:key')
+  removeGroup(@Param('key') key: string) {
+    return this.svc.removeGroup(key);
   }
 
   /* ---- 模型 CRUD ---- */
@@ -114,6 +148,7 @@ export class ModelsController {
       workspace_id: '',
       sort_order: 0,
       source: 'discover',
+      group_key: '',
       created_at: '',
       updated_at: '',
     };
