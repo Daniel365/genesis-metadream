@@ -313,11 +313,12 @@
     -->
     <SourceActionDrawer
       v-model:open="actionDrawerOpen"
-      :item="actionItem"
+      :item="drawerItem"
       :kind="actionKind"
       :workspace-id="workspace?.id"
-      :extracting="Boolean(actionItem && transcribingIds.includes(actionItem.id))"
-      :extract-error="actionItem ? (extractErrors[actionItem.id] ?? '') : ''"
+      :extracting="Boolean(actionItem && extractJobs.isRunning(String(actionItem.id)))"
+      :extracting-since="actionItem ? (taskOf(actionItem)?.startedAt ?? 0) : 0"
+      :extract-error="actionItem ? (taskOf(actionItem)?.error ?? '') : ''"
       :track="profileTrack"
       @write="onCardAngle"
       @rewrite="onCardRewrite"
@@ -368,9 +369,23 @@ const listError = ref('');
 const showListSkeleton = useDeferredLoading(listLoading);
 const topicBusy = ref(false);
 const showTopicsSkeleton = useDeferredLoading(topicBusy);
-/** 正在提取全文的素材 id 集合：可以同时排队多条，所以是数组不是单个值 */
-const transcribingIds = ref<string[]>([]);
 const items = ref<any[]>([]);
+
+/**
+ * 提取任务的全局跟踪（见 useExtractJobs）。
+ *
+ * 轮询放在全局而不是页面里，是因为原来用 `void pollExtract(...)`，
+ * 循环绑在组件闭包上：用户点完就切去别的页，组件卸载 → 循环消失，
+ * 但后端 job 还在跑，回来时页面既不知道有这条任务也不会主动去查。
+ * 现在轮询活在全局状态里，页面只读结果；进页面时再 resume() 一次，
+ * 把刷新/换设备期间漏掉的任务接回来。
+ */
+const extractJobs = useExtractJobs();
+/** 素材列表里这一条对应的提取任务（含失败原因、降级说明） */
+const taskOf = (item: any) => extractJobs.taskOf(String(item?.id ?? ''));
+
+/* drawerItem 定义在 actionItem 之后（见文件后段）：它依赖 actionItem，
+   放在前面会踩 TDZ —— setup 里 const 不提升，运行时直接报错 */
 const topics = ref<any[]>([]);
 const topicsLoaded = ref(false);
 const collectQuote = ref<any>(null);
@@ -561,17 +576,16 @@ const batchExtract = async () => {
     const queued = Number(res?.queued ?? 0);
     const skipped = Number(res?.skipped ?? 0);
     const failed = Number(res?.failed ?? 0);
-    transcribingIds.value = Array.from(new Set([...transcribingIds.value, ...ids]));
     const parts = [`已排队 ${queued} 条`];
     if (skipped) parts.push(`${skipped} 条已有全文`);
     if (failed) parts.push(`${failed} 条排队失败`);
     notify(parts.join('，'));
     batchIds.value = [];
-    // 逐条挂后台轮询：完成后回写 fulltext，卡片自动变成「查看全文」
+    // 逐条登记到全局跟踪器：轮询不随页面卸载而消失
     for (const r of res?.results ?? []) {
       if (!r?.job_id) continue;
       const item = items.value.find((i) => i.id === r.source_id);
-      if (item) void pollExtract(id, item, r.job_id);
+      extractJobs.track(id, { sourceId: String(r.source_id), jobId: String(r.job_id), title: String(item?.title ?? r.title ?? '') });
     }
   } catch (e: any) {
     notify(e.message ?? '批量提取失败');
@@ -687,24 +701,6 @@ const toggleSave = async (item: any) => {
   }
 };
 
-/**
- * 每条素材的提取失败原因。
- *
- * 之前失败只弹一条 2.6 秒的 toast 就没了，用户回头再看卡片还是「提取全文」，
- * 完全不知道刚才为什么失败。按素材 id 存住，抽屉里的「全文」tab 常驻展示。
- */
-const extractErrors = reactive<Record<string, string>>({});
-
-/**
- * 提取全文：点完立刻打开抽屉的「全文」tab，进度和结果都在那里。
- *
- * 旧实现有两个断点，用户反馈「点完没提示、也不知道去哪看」就是它们：
- *   1. 提交后只 notify 一句就返回，结果要等 3～9 分钟转写完才写进变量；
- *   2. pollExtract 写好了 transcriptText，却从未把 transcriptOpen 置 true，
- *      于是结果躺在变量里、对话框根本不弹（走缓存的分支才是 true，所以「第二次点」反而能看到）。
- * 现在改成「点 → 立刻开抽屉 → 抽屉里显示已用秒数 → 完成后同一处显示全文」，
- * 结果还回写到列表行，关掉抽屉再打开也能看到。
- */
 const extractTranscript = async (item: any) => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   if (!id) return;
@@ -716,65 +712,18 @@ const extractTranscript = async (item: any) => {
 
   // 已经有真正文：直接看，不重新排队也不重复扣分
   if (isRealFulltext(item.fulltext)) return;
-  if (transcribingIds.value.includes(item.id)) return;
+  // 已经在跑（不管是本次点击还是 resume 恢复的），不重复提交
+  if (extractJobs.isRunning(String(item.id))) return;
 
-  delete extractErrors[item.id];
-  transcribingIds.value = [...transcribingIds.value, item.id];
   try {
     const res = await api.post(`/workspaces/${id}/sources/${item.id}/extract`, { seconds: 1800 });
     const jobId = res?.job_id;
     if (!jobId) throw new Error('转写任务创建失败');
-    // 轮询放到后台：不 await 等待整个转写过程，用户可以先干别的
-    void pollExtract(id, item, jobId);
+    // 登记到全局跟踪器：轮询不依赖本组件是否还活着
+    extractJobs.track(id, { sourceId: String(item.id), jobId: String(jobId), title: String(item.title ?? '') });
     notify('已加入提取队列，全文会显示在「全文」里');
   } catch (e: any) {
-    transcribingIds.value = transcribingIds.value.filter((x) => x !== item.id);
-    extractErrors[item.id] = e?.message ?? '提取失败';
-    notify(e.message ?? '提取失败');
-  }
-};
-
-/** 后台轮询：完成/失败都从队列里摘掉，并把结果写回列表行 */
-const pollExtract = async (id: string, item: any, jobId: string) => {
-  let done: any = null;
-  try {
-    for (let i = 0; i < 180; i++) {
-      await new Promise((r) => setTimeout(r, 3000));
-      done = await api.get(`/workspaces/${id}/jobs/${jobId}`);
-      if (done?.status === 'success' || done?.status === 'failed') break;
-      // 任务被用户在进度中心取消：直接结束，不再空转
-      if (done?.status === 'cancelled') break;
-    }
-    if (done?.status !== 'success') {
-      const msg = done?.error ?? '转写超时，可以重新提取';
-      // 失败原因落到素材上，抽屉里的「全文」tab 会一直显示它
-      extractErrors[item.id] = msg;
-      notify(`${item.title.slice(0, 12)}：${msg}`);
-      return;
-    }
-    const text = String(done?.result?.fulltext ?? '');
-    const partial = Boolean(done?.result?.partial);
-    const reason = String(done?.result?.reason ?? '');
-    const idx = items.value.findIndex((i) => i.id === item.id);
-    if (idx >= 0) {
-      items.value[idx] = {
-        ...items.value[idx],
-        fulltext: text,
-        has_fulltext: !partial && isRealFulltext(text),
-      };
-    }
-    // 降级交付要单独说清楚：拿到的是文案信息，不是完整口播稿。
-    // 降级原因写进 extractErrors，和正文分开——正文里不该混说明文字，
-    // 否则用户复制全文时会连「已改为提取文案信息」一起复制走。
-    if (partial) extractErrors[item.id] = reason || '没有取到视频直链，已提取文案信息（非完整口播）';
-    else delete extractErrors[item.id];
-    notify(partial ? '没有取到视频直链，已提取文案信息' : `${item.title.slice(0, 12)}：转写完成，共 ${text.length} 字`);
-  } catch (e: any) {
-    const msg = e?.message ?? '转写失败';
-    extractErrors[item.id] = msg;
-    notify(`${item.title.slice(0, 12)}：${msg}`);
-  } finally {
-    transcribingIds.value = transcribingIds.value.filter((x) => x !== item.id);
+    notify(e?.message ?? '提取失败');
   }
 };
 
@@ -791,6 +740,21 @@ const isRealFulltext = (text: unknown) => {
 const actionDrawerOpen = ref(false);
 const actionKind = ref<SourceActionKind>('angles');
 const actionItem = ref<any>(null);
+
+/**
+ * 抽屉里展示用的素材：把全局任务里刚拿到的全文合并进来。
+ *
+ * 不直接读列表行是因为列表行可能还没被 watch 回写（比如任务在别的页面跑完、
+ * 刚切回来），那一下抽屉会显示「还没有全文」，和实际的完成状态对不上。
+ */
+const drawerItem = computed(() => {
+  const item = actionItem.value;
+  if (!item) return null;
+  const task = extractJobs.taskOf(String(item.id));
+  if (!task?.fulltext) return item;
+  return { ...item, fulltext: task.fulltext, has_fulltext: !task.partial && isRealFulltext(task.fulltext) };
+});
+
 /** 当前赛道：热点+行业切入的行业默认值 */
 const profileTrack = computed(() => String(workspace.value?.track ?? ''));
 
@@ -928,11 +892,45 @@ watch(() => route.query.q, (q) => {
   searchQuery.value = String(q ?? '');
   void load();
 });
-watch(() => workspace.value?.id, () => { load(); loadVideoIntel(); });
+/**
+ * 提取完成后把结果写回列表行。
+ *
+ * 轮询活在全局，页面只读 tasks。任务在别处（或本次页面存活期间）完成时，
+ * 这里把 fulltext 落到 items 上，卡片和抽屉立刻显示全文，不用等手动刷新。
+ */
+watch(
+  () => extractJobs.tasks.value,
+  (tasks) => {
+    for (const [sourceId, task] of Object.entries(tasks)) {
+      if (task.status === 'running') continue;
+      const idx = items.value.findIndex((i) => String(i.id) === sourceId);
+      if (idx < 0) continue;
+      const row = items.value[idx];
+      // 只写正文和状态，避免整行替换把后端刚返回的字段冲掉
+      if (task.fulltext && row.fulltext !== task.fulltext) {
+        items.value[idx] = {
+          ...row,
+          fulltext: task.fulltext,
+          has_fulltext: !task.partial && isRealFulltext(task.fulltext),
+        };
+      }
+    }
+  },
+  { deep: true },
+);
+
+/** 进页面 / 换工作台：把后端仍在跑、前端没跟踪的提取任务接回来 */
+const resumeExtractJobs = async () => {
+  const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
+  if (id) await extractJobs.resume(id);
+};
+
+watch(() => workspace.value?.id, () => { load(); loadVideoIntel(); void resumeExtractJobs(); });
 onMounted(() => {
   registerSourcesFilterBridge(copilotFilterBridge);
   load();
   loadVideoIntel();
+  void resumeExtractJobs();
 });
 onBeforeUnmount(() => unregisterSourcesFilterBridge(copilotFilterBridge));
 </script>

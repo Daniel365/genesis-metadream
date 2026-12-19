@@ -331,7 +331,7 @@
         <!-- 转写中：秒数在涨，说明还在跑 -->
         <div v-if="extracting" class="grid gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5" data-fulltext-progress>
           <p class="text-[11.5px] font-medium text-foreground" role="status">
-            正在提取口播全文 · 已用 {{ elapsed }} 秒
+            正在提取口播全文 · 已用 {{ extractElapsed }} 秒
           </p>
           <p class="text-[10.5px] leading-relaxed text-muted-foreground">
             转写在本机进行，一分钟音频约需十几秒；长视频更久，30 分钟未完成会停止。
@@ -342,10 +342,10 @@
           </div>
         </div>
 
-        <!-- 有全文 -->
-        <template v-if="hasFulltext">
+        <!-- 有全文（含降级交付的文案信息：照样展示，只是徽标口径不同） -->
+        <template v-if="hasAnyText">
           <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/40 px-2.5 py-2">
-            <Badge tone="success">已提取</Badge>
+            <Badge :tone="hasFulltext ? 'success' : 'muted'">{{ hasFulltext ? '已提取 · 完整口播' : '仅文案信息' }}</Badge>
             <span class="font-mono text-[10.5px] text-muted-foreground">{{ fulltext.length.toLocaleString('zh-CN') }} 字</span>
             <Button size="sm" variant="ghost" class="ml-auto h-6 text-[11px]" :disabled="extracting" @click="emit('extract', item)" data-fulltext-refresh>
               {{ extracting ? '提取中…' : '重新提取' }}
@@ -437,6 +437,12 @@ const props = defineProps<{
   workspaceId?: string;
   /** 这条素材是否正在排队/提取全文（「先提取全文」按钮的状态） */
   extracting?: boolean;
+  /**
+   * 提取开始的时间戳（ms）。提取的轮询现在跑在全局（useExtractJobs），
+   * 抽屉自己不知道从什么时候开始跑的，所以由页面把 startedAt 传进来算已用秒数。
+   * 不传则退回 0，不会显示成假的「已用 N 秒」。
+   */
+  extractingSince?: number;
   /** 提取失败/超时的原因；由页面持有，抽屉只负责展示 */
   extractError?: string;
   /** 当前赛道：hotspot 的行业默认值 */
@@ -499,6 +505,29 @@ const stopClock = () => {
 /** 按钮文案：跑的时候带秒数，让人看得见它在动 */
 const busyLabel = (verb = '生成中') => (busy.value ? `${verb} ${elapsed.value}s…` : '');
 onBeforeUnmount(stopClock);
+
+/**
+ * 提取全文的已用秒数。
+ *
+ * 与上面的 elapsed 分开算：elapsed 是「本次点生成」的秒表，提取可能在抽屉打开之前
+ * 就开始了（切页面回来、或 resume 恢复的任务），那时刻由页面从全局任务里带进来。
+ * 用 now 驱动重渲染，页面卸载后不会继续跑（`extracting` 变 false 就停）。
+ */
+const nowTick = ref(Date.now());
+let extractTimer: ReturnType<typeof setInterval> | null = null;
+const extractElapsed = computed(() => {
+  if (!props.extracting || !props.extractingSince) return 0;
+  return Math.max(0, Math.floor((nowTick.value - props.extractingSince) / 1000));
+});
+watch(
+  () => props.extracting,
+  (on) => {
+    if (on && !extractTimer) extractTimer = setInterval(() => { nowTick.value = Date.now(); }, 1000);
+    else if (!on && extractTimer) { clearInterval(extractTimer); extractTimer = null; }
+  },
+  { immediate: true },
+);
+onBeforeUnmount(() => { if (extractTimer) clearInterval(extractTimer); });
 /**
  * 生成按钮上的积分数字来自后端报价（/billing/quote analysis），不在前端写死：
  * 会员价与模型倍率都会改这个数，写死就会出现「按钮说 5 积分、扣的是 2」。
@@ -563,11 +592,25 @@ const summaryLine = computed(() => {
 });
 const coverSrc = computed(() => String(props.item?.cover ?? props.item?.cover_url ?? '').trim());
 
+/**
+ * 「有没有真正的转写稿」——严格口径，只认完整口播。
+ * 后端 has_fulltext 用的就是这套判据（元数据兜底不算），选题拆解依据强弱要用它。
+ */
 const hasFulltext = computed(() => {
   if (typeof props.item?.has_fulltext === 'boolean') return props.item.has_fulltext;
   const text = String(props.item?.fulltext ?? '').trim();
   return text.length > 40 && !(text.includes('原链接：') && text.length < 2000);
 });
+
+/**
+ * 「有没有任何可读的文字」——宽松口径，给「全文」tab 用。
+ *
+ * 不能复用 hasFulltext：降级交付（只取到文案信息、没取到视频直链）时后端存了正文，
+ * 但 has_full_text 仍是 false（它不是完整口播稿）。用它当显示条件会导致
+ * 「后端明明存了 270 字，抽屉却显示『还没有口播全文』」——实测踩到过。
+ * 降级内容照样该给人看，只是要标注它不是完整口播，那是 extractError 的活。
+ */
+const hasAnyText = computed(() => String(props.item?.fulltext ?? '').trim().length > 0);
 /**
  * 有没有评论样本：后端只在有样本时才调模型归纳「评论需求」，没有就纯本地规则。
  * 进度提示据此说清楚「这次要等模型」还是「几秒就好」，免得用户按错误的预期等。

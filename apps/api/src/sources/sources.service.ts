@@ -741,6 +741,10 @@ export class SourcesService {
           // 有直链但转写失败：同样降级到文案，避免用户白等一场拿到空白
           const text = this.metadataText(src);
           if (text.trim().length > 0) {
+            // 降级交付也要落库：否则前端刷新/切页后，这条素材又变回「没有全文」，
+            // 而 job 已经显示成功——用户会以为提取白跑了。上面「没直链」那条分支
+            // 一开始就写了库，这里漏了，是个真实存在过的 bug。
+            this.db.run('UPDATE sources SET fulltext=? WHERE id=?', text, id);
             return {
               source_id: id,
               chars: text.length,
