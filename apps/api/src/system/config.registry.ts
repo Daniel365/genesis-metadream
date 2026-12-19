@@ -82,16 +82,9 @@ export const CONFIG_ITEMS: ConfigItem[] = [
   },
 
   // ── 采集服务 ──────────────────────────────────────────────
-  // 以下 VIDEO_INTEL_* / TIKHUB_* / REDFOX_* / APIFY_* 旧通道配置已迁往 genesis-gateway，
-  // 保留条目只为老配置兼容与展示说明，运行时不再读取（§5.6）。
-  {
-    key: 'VIDEO_INTEL_UPSTREAM_URL', group: 'collect', label: '上游地址（已迁往 genesis-gateway，不再生效）',
-    desc: '视频情报上游 API 根地址；已迁往 genesis-gateway，不再生效', fallback: 'https://ai.shunchi.vip/api/v1',
-  },
-  {
-    key: 'VIDEO_INTEL_UPSTREAM_TOKEN', group: 'collect', label: '上游 Token（已迁往 genesis-gateway，不再生效）',
-    desc: '上游登录态 mw_token；已迁往 genesis-gateway，不再生效', secret: true,
-  },
+  // 采集与封面唯一出口是 genesis-gateway（GATEWAY_URL / GATEWAY_KEY）。
+  // 旧 shunchi 上游（VIDEO_INTEL_UPSTREAM_*）已彻底移除：它的封面端点只认自家数字编号、
+  // 不认 aweme_id，留着只会让封面代理走一条必然失败的路径。
   {
     key: 'GATEWAY_URL', group: 'collect', label: '自建网关地址', desc: 'genesis-gateway 的 API 根地址（自建采集与计费）',
     fallback: 'http://127.0.0.1:3101/api',

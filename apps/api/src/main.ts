@@ -1,6 +1,7 @@
 import 'reflect-metadata';
-// 本机 homebrew node 内置 CA 不信任 ai.shunchi.vip 的 Let's Encrypt YE1 中间证书，
-// 显式挂系统证书链，否则服务端 fetch 上游封面/流会 UNABLE_TO_GET_ISSUER_CERT_LOCALLY。
+// 本机 homebrew node 内置 CA 链不全，显式挂系统证书链。
+// 采集与封面已统一走 genesis-gateway（本机 HTTP），但这里仍保留：
+// 任何对外的 HTTPS 调用（如模型 API）都可能撞上同样的 UNABLE_TO_GET_ISSUER_CERT_LOCALLY。
 process.env.NODE_EXTRA_CA_CERTS ||= '/etc/ssl/cert.pem';
 import * as fs from 'node:fs';
 import * as path from 'node:path';

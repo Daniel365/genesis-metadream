@@ -7,6 +7,7 @@ import { toVideoItems } from '../collect/gateway-item';
 import { quote } from '../common/pricing';
 import { normalizePlatform, platformLabel, platformsFor } from '../common/catalog/catalog';
 import { request, requestJson } from '../common/net';
+import { transcribePython } from '../common/python-runtime';
 import { SourceAnalysisService, isRealTranscript } from './source-analysis.service';
 import { VideoIntelService } from '../video-intel/video-intel.service';
 import type { VideoItem } from '../video-intel/video-intel.adapter';
@@ -283,9 +284,11 @@ export class SourcesService {
 
   private coverRef(row: any): { url?: string } {
     const raw = String(row?.cover_url ?? '').trim();
-    // gateway 返回的封面直链（douyinpic 等）直接用
+    // 直链（douyinpic 等）直接用
     if (/^https?:\/\//.test(raw) && !/\/video-intel\/cover\//.test(raw)) return { url: raw };
-    // 旧行封面是已失效的 shunchi 代理形状：按 aweme_id 走 gateway 封面代理
+
+    // 其它形状（含旧 shunchi 代理地址）：一律按 aweme_id 走 gateway 封面代理。
+    // 项目约定：封面只从 gateway 取，不在本站直连任何上游。
     const aweme = String(row?.aweme_id ?? '').trim();
     if (aweme && this.gateway.configured) {
       try {
@@ -652,7 +655,7 @@ export class SourcesService {
   private runTranscription(url: string, referer: string, maxSeconds: number): Promise<{ fulltext: string; duration: number; segments: number } | null> {
     return new Promise((resolve) => {
       const outFile = path.join(os.tmpdir(), `md-asr-${uid()}.txt`);
-      const python = process.env.TRANSCRIBE_PYTHON || 'python3';
+      const python = transcribePython();
       const child = spawn(python, [
         TRANSCRIBE_SCRIPT, '--url', url, '--out', outFile,
         '--max-seconds', String(maxSeconds), '--referer', referer,

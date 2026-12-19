@@ -9,8 +9,6 @@ import { fromLegacy } from '../collect/bridge';
 import { GatewayProxyService } from '../collect/gateway-proxy.service';
 import { toVideoItems } from '../collect/gateway-item';
 import { ConfigService } from '../system/config.service';
-import { ApifyDouyinAdapter } from './apify-douyin.adapter';
-import { TikHubAdapter } from './tikhub.adapter';
 import {
   ChannelHealth,
   ChannelSpec,
@@ -56,7 +54,6 @@ export const GATEWAY_SUPPORTS: ChannelCapability[] = [
 export class VideoIntelService implements OnModuleInit {
   private readonly logger = new Logger(VideoIntelService.name);
   private gatewayReady = false;
-  private legacy: { tikhub: TikHubAdapter; apify: ApifyDouyinAdapter } | null = null;
 
   constructor(
     private readonly db: StorageService,
@@ -70,37 +67,7 @@ export class VideoIntelService implements OnModuleInit {
     // ConfigService 由全局 SystemModule 导出，仅回滚路径实例化旧适配器时用得到。
     this.gatewayReady = this.gateway.configured;
     // 通道优先级只在 channels() 里排一次；这里只把启动时的配置情况打进日志
-    this.logger.log(
-      `采集通道: 自建网关 ${this.gatewayReady ? 'on' : 'off'} · 种子常备 · `
-      + `COLLECT_ONLY_GATEWAY=${this.onlyGateway() ? 'on' : 'off'}`,
-    );
-  }
-
-  /**
-   * 采集收口开关（docs/COLLECT_GATEWAY_MIGRATION.md §5.1）：
-   * 默认 on → channels() 只注册 [genesis_gateway, seed_fixture]；
-   * 显式 off / 0 / false / no → 回滚旧多通道（tikhub / apify_douyin / genesis_gateway / seed_fixture）。
-   */
-  private onlyGateway(): boolean {
-    const raw = String(process.env.COLLECT_ONLY_GATEWAY ?? '').trim().toLowerCase();
-    if (!raw) return true;
-    return !['off', '0', 'false', 'no'].includes(raw);
-  }
-
-  /**
-   * 回滚路径的旧适配器。providers 已按 §2.2 收缩，旧的 TikHub / Apify 适配器
-   * 不再由模块注入，且默认 on 时根本不会走到这里；只有显式关掉开关才按需创建，
-   * 依赖只有全局的 ConfigService。旧文件留在仓库里备回滚，稳定后再删。
-   */
-  private legacyAdapters() {
-    if (!this.config) return null;
-    if (!this.legacy) {
-      this.legacy = {
-        tikhub: new TikHubAdapter(this.config),
-        apify: new ApifyDouyinAdapter(this.config),
-      };
-    }
-    return this.legacy;
+    this.logger.log(`采集通道: 自建网关 ${this.gatewayReady ? 'on' : 'off'} · 种子常备`);
   }
 
   async onModuleInit() {
@@ -298,44 +265,15 @@ export class VideoIntelService implements OnModuleInit {
    * 原来「Apify 能用吗 → 上游能用吗 → 种子」这个三级判断在四个 fetch 方法里各写一遍，
    * 新增一个通道要改四处，漏一处就会悄悄走错通道。现在只在这里排一次序。
    *
-   * 收口后（默认 COLLECT_ONLY_GATEWAY=on）只剩两条：
+   * 收口后只剩两条：
    *   genesis_gateway —— 唯一真实采集出口（见 docs/COLLECT_GATEWAY_MIGRATION.md §5）
    *   seed_fixture    —— 离线兜底快照
    *
-   * 显式关掉开关（off/0/false/no）才保留旧多通道（tikhub / apify_douyin）作回滚路径；
-   * 旧上游代理直连已按 §5.2 删除。
+   * 旧多通道（tikhub / apify_douyin）的回滚分支已删除：数据源统一由 gateway 决定，
+   * 本仓不再持有任何私有采集凭据与实现。
    */
   private channels(platform: Platform = 'douyin'): ChannelSpec[] {
     const list: ChannelSpec[] = [];
-    if (!this.onlyGateway()) {
-      const legacy = this.legacyAdapters();
-      if (legacy?.tikhub.configured) {
-        const h = legacy.tikhub.health();
-        list.push({
-          name: 'tikhub',
-          health: h,
-          run: {
-            hot: (max) => legacy.tikhub.fetchHotBoard(max),
-            keywords: (kws, max) => legacy.tikhub.fetchByKeywords(kws, max),
-            accounts: (ids, max) => legacy.tikhub.fetchByAccounts(ids, max),
-            url: async (url) => [await legacy.tikhub.fetchByUrl(url)],
-          },
-        });
-      }
-      if (legacy?.apify.configured) {
-        list.push({
-          name: 'apify_douyin',
-          health: legacy.apify.health(),
-          run: {
-            hot: (max) => legacy.apify.fetchHotBoard(max),
-            keywords: (kws, max) => legacy.apify.fetchByKeywords(kws, max),
-            accounts: (ids, max) => legacy.apify.fetchByAccounts(ids, max),
-            // Apify 的 fetchByUrl 返回单条，统一成数组
-            url: async (url) => [await legacy.apify.fetchByUrl(url)],
-          },
-        });
-      }
-    }
     // 用实时判断而不是构造期快照：ConfigService 依赖 db，而 db 的初始化时机
     // 晚于本服务构造，构造期读到的 key 可能是空的，通道就再也注册不上了。
     if (this.gateway.configured) {
