@@ -2,15 +2,15 @@
   <SideDrawer
     :model-value="modelValue"
     title="导入素材"
-    description="链接 / 粘贴 / 本地文件 / 音视频，四路入库都会在下方留下一条提取记录。"
+    description="去水印 / 链接 / 粘贴 / 本地文件 / 音视频，各路入库都会在下方留下一条提取记录。"
     size="lg"
     storage-key="library-import"
     @update:model-value="emit('update:modelValue', $event)"
   >
     <div class="grid gap-3.5">
       <!--
-        五个 tab（PRD §3.2）：前四个是入口，第五个是同一个记录列表的全量视图。
-        记录不是第五个 tab 的私有物，而是四路共用的落库结果——所以四个 tab 下方
+        六个 tab（PRD §3.2）：前五个是入口，第六个是同一个记录列表的全量视图。
+        记录不是第六个 tab 的私有物，而是各路共用的落库结果——所以五个入口 tab 下方
         都渲染同一个 IntakeRecordList，只是精简视图。
       -->
       <div class="flex flex-wrap items-center gap-1.5">
@@ -27,8 +27,18 @@
         <span class="ml-auto text-[10.5px] text-muted-foreground/80">{{ currentTab?.desc }}</span>
       </div>
 
+      <!-- ⓪ 解析视频去水印：贴链接 → 解析标题/封面/无水印直链 → 下载或直接入库 -->
+      <section v-if="tab === 'resolve'" class="grid gap-2">
+        <VideoResolver
+          :workspace-id="workspaceId"
+          embed
+          can-import
+          @imported="onResolvedImported"
+        />
+      </section>
+
       <!-- ① 公开链接 -->
-      <section v-if="tab === 'url'" class="grid gap-2">
+      <section v-else-if="tab === 'url'" class="grid gap-2">
         <Label label="作品链接">
           <Textarea
             :model-value="urlText"
@@ -146,19 +156,6 @@
         @open="openRecord"
         @changed="emit('imported')"
       />
-
-      <!--
-        解析视频去水印：原有能力保留（PRD §3.1 明确「别直接删掉能力」），
-        降为一个次要入口，收在折叠模块里，不占五个 tab 的位置。
-      -->
-      <CollapsibleModule
-        v-if="tab !== 'records'"
-        title="解析视频去水印（进阶）"
-        description="需要取回无水印原片时用这个：解析标题 / 封面 / 无水印直链后直接入库。"
-        default-collapsed
-      >
-        <VideoResolver :workspace-id="workspaceId" embed can-import @imported="onResolvedImported" />
-      </CollapsibleModule>
     </div>
 
     <template #footer>
@@ -185,8 +182,8 @@ import IntakeRecordDetail from '~/components/intake/IntakeRecordDetail.vue';
 /**
  * 导入素材抽屉（PRD §3，实现拆分 B1 / B2）。
  *
- * 五个 tab 只改「怎么把内容送进库」，落库结果全部收敛到 intake_records 一张表，
- * 因此每个 tab 下方都是同一个 IntakeRecordList —— 用户在哪一路导入，
+ * 六个 tab 只改「怎么把内容送进库」，落库结果全部收敛到 intake_records 一张表，
+ * 因此每个入口 tab 下方都是同一个 IntakeRecordList —— 用户在哪一路导入，
  * 都能在同一个位置确认「这条进来了、状态是什么、点开看全文」。
  */
 
@@ -211,15 +208,16 @@ const apiBase = useRuntimeConfig().public.apiBase as string;
 const workspaceId = computed(() => useWorkspace().value?.id ?? '');
 
 const tabs = [
+  { key: 'resolve', label: '解析视频去水印', desc: '贴作品链接取回无水印原片，可直接入库' },
   { key: 'url', label: '公开链接', desc: '粘贴作品链接，提取标题、封面与口播全文' },
   { key: 'text', label: '粘贴文稿', desc: '已经有文案了？直接存进素材库，不用再转写' },
   { key: 'file', label: '本地文稿', desc: '导入本机 .txt / .md，单文件不超过 2 MB' },
   { key: 'media', label: '上传音视频', desc: '上传原片，走本地 faster-whisper 转写' },
-  { key: 'records', label: '提取记录', desc: '四路导入的全部记录，可筛选、搜索、看全文' },
+  { key: 'records', label: '提取记录', desc: '各路导入的全部记录，可筛选、搜索、看全文' },
 ] as const;
 type TabKey = (typeof tabs)[number]['key'];
 
-const tab = ref<TabKey>('url');
+const tab = ref<TabKey>('resolve');
 const currentTab = computed(() => tabs.find((t) => t.key === tab.value));
 
 const busy = ref(false);
@@ -444,7 +442,7 @@ const openRecord = (id: string) => {
   detailOpen.value = true;
 };
 
-/* ---------- 次要入口：解析视频去水印 ---------- */
+/* ---------- ⓪ 解析视频去水印 ---------- */
 
 const onResolvedImported = () => {
   emit('imported');
