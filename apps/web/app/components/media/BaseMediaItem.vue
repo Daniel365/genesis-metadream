@@ -54,6 +54,17 @@
       />
       <div v-else class="absolute inset-0 grid place-items-center" :style="{ background: placeholderBg }" aria-hidden="true">
         <span class="select-none font-serif text-[32px] font-bold leading-none text-white/85 drop-shadow-sm">{{ initial }}</span>
+        <!--
+          封面彻底失败（代理与直链都没出图）时说明原因。
+          最常见的不是我们的问题，而是原作被设为「仅自己可见」或已删除——
+          抖音连封面都停止下发（gateway 回 status_self_see）。没有这句提示，
+          用户看到的就是一个没字的灰块，会以为系统坏了。
+        -->
+        <span
+          v-if="imageFailed"
+          class="absolute inset-x-2 bottom-2 rounded bg-black/45 px-1.5 py-0.5 text-center text-[10px] leading-tight text-white/85 backdrop-blur-sm"
+          data-cover-unavailable
+        >原作已失效</span>
       </div>
 
       <!-- 左上：平台等角标 -->

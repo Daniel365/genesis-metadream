@@ -79,28 +79,6 @@
           </li>
         </ul>
       </template>
-
-      <!-- 不占组的一级入口（帮助）：单独一行，分隔线隔开 -->
-      <div v-if="navFooter.length" class="mt-2 border-t border-border/70 pt-2">
-        <button
-          v-for="item in navFooter"
-          :key="item.key"
-          type="button"
-          :title="collapsed ? item.label : undefined"
-          :aria-current="isActive(item) ? 'page' : undefined"
-          :class="
-            cn(
-              'flex w-full items-center gap-2.5 rounded-lg text-[12.5px] text-muted-foreground transition-colors hover:bg-secondary/70 hover:text-foreground',
-              collapsed ? 'justify-center px-0 py-2' : 'px-2 py-1.5',
-              isActive(item) && 'bg-secondary/70 text-foreground',
-            )
-          "
-          @click="go(item)"
-        >
-          <component :is="navIcon(item.icon)" v-if="navIcon(item.icon)" class="h-4 w-4 shrink-0 opacity-70" />
-          <span v-if="!collapsed" class="truncate">{{ item.label }}</span>
-        </button>
-      </div>
     </nav>
 
     <!-- 账户：触发器一行 + 一层浮层卡片（参考 gxai 侧栏账户区） -->

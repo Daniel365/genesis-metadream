@@ -85,21 +85,61 @@
             data-angle-mode
             @click="pickMode(m.key)"
           >{{ m.label }}</button>
-          <template v-if="angleMode === 'hotspot'">
-            <Input
-              :model-value="industry"
-              placeholder="切入哪个行业"
-              class="h-7 w-40 text-[11.5px]"
-              @update:model-value="industry = String($event)"
-            />
+        </div>
+
+        <!--
+          行业参数单独成块，落到模式按钮的下一行。
+          原来输入框和 chip 跟两个模式按钮挤在同一个 flex-wrap 里：输入框被压成 w-40，
+          chip 一换行就顶到按钮屁股后面，「这是行业参数」和「这是第三第四个模式」分不清。
+          拆开之后模式切换是一条主线，行业是它的下级参数——
+          用 bg-secondary/40 的浅底压成从属区域，圆角、描边、内边距都跟抽屉里其它区块一致。
+        -->
+        <div
+          v-if="angleMode === 'hotspot'"
+          class="grid gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5"
+          data-angle-industry
+        >
+          <!-- 标签在左、输入占满剩余宽度：不再和按钮抢空间，手填行业时也不会只看到半句话 -->
+          <div class="flex items-center gap-2">
+            <span class="shrink-0 text-[11px] font-medium text-foreground">行业</span>
+            <div class="min-w-0 flex-1">
+              <Input
+                :model-value="industry"
+                placeholder="填你所在的行业，例如：餐饮、企业服务"
+                aria-label="行业"
+                class="h-7 text-[11.5px]"
+                @update:model-value="industry = String($event)"
+              />
+            </div>
+          </div>
+          <!--
+            提示行常驻，不随输入消失：空着时教怎么填，填了以后说明这个值会怎么被用掉。
+            两句话都只占一行高度，切换时行高不跳，抽屉不会抖一下。
+          -->
+          <p class="text-[10.5px] leading-relaxed text-muted-foreground">
+            <template v-if="industry.trim()">
+              切口会往「{{ industry.trim() }}」靠，生成时按这个行业取材。
+            </template>
+            <template v-else>
+              填你所在的行业，切口会往这个方向靠；也可以直接点下面的常用行业。
+            </template>
+          </p>
+          <!-- 常用行业：换行时用 gap-y-2 拉开行距，否则两排 chip 会粘成一坨看不出是两组 -->
+          <div class="flex flex-wrap gap-x-1.5 gap-y-2">
             <button
               v-for="chip in INDUSTRY_CHIPS"
               :key="chip"
               type="button"
-              class="rounded-full border border-border px-2 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:border-accent hover:text-foreground"
+              :aria-pressed="industry === chip"
+              :class="cn(
+                'rounded-full border px-2 py-0.5 text-[10.5px] transition-colors',
+                industry === chip
+                  ? 'border-foreground/40 bg-background font-medium text-foreground'
+                  : 'border-border text-muted-foreground hover:border-accent hover:text-foreground',
+              )"
               @click="industry = chip"
             >{{ chip }}</button>
-          </template>
+          </div>
         </div>
 
         <!-- 该 mode 没有记录：说清楚，给按钮，不自动跑 -->

@@ -16,7 +16,7 @@
         >插件入口、已安装插件、插件市场与本地桥接，集中管理。新增插件只在这里分组收纳，不再撑爆侧栏。</span>
       </span>
     </template>
-    <div class="grid gap-3">
+    <div class="grid min-w-0 gap-3">
       <Tabs v-model="tabProxy" :tabs="tabs" />
 
       <div v-if="center.loading.value && !center.plugins.value.length" class="grid gap-2">
@@ -58,7 +58,7 @@
         </section>
 
         <!-- 已安装插件 -->
-        <section v-else-if="center.activeTab.value === 'installed'" class="grid gap-2.5">
+        <section v-else-if="center.activeTab.value === 'installed'" class="grid min-w-0 gap-2.5">
           <div v-if="!center.installed.value.length" class="rounded-lg border border-dashed border-border px-3 py-8 text-center text-[12.5px] text-muted-foreground">
             暂无已安装插件，前往「插件市场」启用一个吧。
           </div>
@@ -75,9 +75,9 @@
         </section>
 
         <!-- 插件市场（来源：manifest 扫描，安装 = 启用） -->
-        <section v-else-if="center.activeTab.value === 'market'" class="grid gap-2.5">
-          <div class="flex items-start justify-between gap-3">
-            <div class="rounded-lg border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
+        <section v-else-if="center.activeTab.value === 'market'" class="grid min-w-0 gap-2.5">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0 flex-1 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground">
               目录来自插件目录 manifest 扫描。安装即启用本地插件；卸载 / 移除目录后重新扫描可更新列表。
             </div>
             <Button size="sm" variant="ghost" :disabled="center.loading.value" @click="center.rescan()">

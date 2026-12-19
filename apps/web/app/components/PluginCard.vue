@@ -1,15 +1,16 @@
 <template>
-  <article class="grid gap-2.5 rounded-[12px] border border-border bg-card p-3.5">
-    <!-- 上：左 name + 一行 description，右 开关 -->
-    <div class="flex items-start justify-between gap-3">
-      <div class="flex min-w-0 items-start gap-2.5">
+  <article class="@container grid min-w-0 gap-2.5 rounded-[12px] border border-border bg-card p-3.5">
+    <!-- 上：左 name + 一行 description，右 开关。min-w-0 必须有：grid item 的 auto 最小宽度会被 nowrap 文本撑开 -->
+    <div class="flex min-w-0 items-start justify-between gap-3">
+      <div class="flex min-w-0 flex-1 items-start gap-2.5">
         <div class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-secondary text-[15px]">
           <component :is="iconComponent" v-if="iconComponent" class="h-4 w-4" />
           <span v-else>{{ (plugin.name || plugin.id).slice(0, 1).toUpperCase() }}</span>
         </div>
-        <div class="min-w-0">
+        <div class="min-w-0 flex-1">
           <h3 class="truncate text-[13.5px] font-semibold">{{ plugin.name || plugin.id }}</h3>
-          <p class="mt-0.5 truncate text-[12px] leading-relaxed text-muted-foreground" :title="plugin.description">
+          <!-- 窄卡片给两行（nowrap 会撑出最小宽度），宽卡片收成一行，省垂直空间 -->
+          <p class="mt-0.5 line-clamp-2 text-[12px] leading-relaxed text-muted-foreground @[520px]:truncate" :title="plugin.description">
             {{ plugin.description || '无描述' }}
           </p>
         </div>
@@ -35,13 +36,13 @@
       </div>
     </div>
 
-    <!-- 下：左 version + capabilities 胶囊，右 配置 / 详情 -->
-    <div class="flex flex-wrap items-end justify-between gap-2">
+    <!-- 下：胶囊 + 操作。窄卡片上下堆叠（按钮右对齐换行），宽卡片同行两端对齐 -->
+    <div class="flex min-w-0 flex-col items-stretch gap-2 @[520px]:flex-row @[520px]:items-end @[520px]:justify-between">
       <div class="flex min-w-0 flex-wrap items-center gap-1">
-        <Badge tone="outline" class="font-mono">v{{ plugin.version || '0.0.0' }}</Badge>
-        <Badge v-for="cap in plugin.capabilities ?? []" :key="cap" tone="outline" class="font-mono">{{ cap }}</Badge>
+        <Badge tone="outline" class="shrink-0 font-mono">v{{ plugin.version || '0.0.0' }}</Badge>
+        <Badge v-for="cap in plugin.capabilities ?? []" :key="cap" tone="outline" class="max-w-full truncate font-mono">{{ cap }}</Badge>
       </div>
-      <div class="flex shrink-0 items-center gap-1.5">
+      <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
         <Button
           v-if="hasSettings"
           size="sm"
