@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { resolve } from 'node:path';
+import { transcribePython } from './python-runtime';
 
 export interface StreamOpResult {
   ok: boolean;
@@ -27,7 +28,7 @@ interface PendingRequest {
 @Injectable()
 export class StreamTranscribeService implements OnModuleInit, OnModuleDestroy {
   private readonly workerScript = resolve(__dirname, '../../scripts/stream_asr_worker.py');
-  private readonly python = process.env.TRANSCRIBE_PYTHON || 'python3';
+  private readonly python = transcribePython();
   private readonly cwd = resolve(__dirname, '../..');
 
   private worker: ChildProcessWithoutNullStreams | null = null;

@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, extname } from 'node:path';
+import { transcribePython } from './python-runtime';
 
 export interface TranscribeResult {
   ok: boolean;
@@ -32,7 +33,7 @@ interface PendingRequest {
 export class TranscribeService implements OnModuleInit, OnModuleDestroy {
   private readonly workerScript = resolve(__dirname, '../../scripts/transcribe_worker.py');
   private readonly legacyScript = resolve(__dirname, '../../scripts/transcribe_upload.py');
-  private readonly python = process.env.TRANSCRIBE_PYTHON || 'python3';
+  private readonly python = transcribePython();
   private readonly cwd = resolve(__dirname, '../..');
   private readonly maxBytes = 12 * 1024 * 1024; // 原始音频上限 12MB（约 10 分钟 opus）
   private readonly reqTimeoutMs = Number(process.env.TRANSCRIBE_TIMEOUT || 60000);

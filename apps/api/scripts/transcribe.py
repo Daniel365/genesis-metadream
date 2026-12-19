@@ -16,7 +16,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 
 
 def ffmpeg_bin():
@@ -27,23 +26,37 @@ def ffmpeg_bin():
         return "ffmpeg"
 
 
-def extract_audio(source, wav_path, max_seconds, is_url, referer):
+def extract_audio(source, max_seconds, is_url, referer):
+    """ffmpeg 解码成 16k 单声道 float32 数组，直接喂给 WhisperModel。
+
+    为什么不再写成 wav 文件、让 faster-whisper 自己读：
+    faster-whisper 1.2.1 的 decode_audio 调 `av.open(..., metadata_errors="ignore")`，
+    而 PyAV 15+ 移除了这个参数，装到 19.x 就会抛
+    `TypeError: open() got an unexpected keyword argument 'metadata_errors'`。
+    PyAV 14 又没有 py3.12 的 wheel（只能源码编译，还要求本机 ffmpeg 7）。
+    直接把 PCM 数组传进去可以完全绕开 PyAV，顺带省掉一次磁盘往返。
+    """
+    import numpy as np
+
     ff = ffmpeg_bin()
-    cmd = [ff, "-hide_banner", "-loglevel", "error", "-y"]
+    cmd = [ff, "-hide_banner", "-loglevel", "error"]
     if is_url:
         # 平台 CDN 对 localhost Referer 返回 403，必须伪装来源站
-        cmd += [
-            "-user_agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
-        ]
+        cmd += ["-user_agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"]
         if referer:
             cmd += ["-headers", "Referer: " + referer + "\r\n"]
     cmd += ["-i", source]
     if max_seconds and max_seconds > 0:
         cmd += ["-t", str(max_seconds)]
-    cmd += ["-vn", "-ac", "1", "-ar", "16000", "-f", "wav", wav_path]
+    # f32le 写 stdout：不落盘，也不会撞上 av 的兼容问题
+    cmd += ["-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"]
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
     if r.returncode != 0:
         raise RuntimeError("ffmpeg 抽取音频失败: " + r.stderr.decode("utf-8", "ignore")[-300:])
+    audio = np.frombuffer(r.stdout, dtype=np.float32)
+    if audio.size == 0:
+        raise RuntimeError("ffmpeg 没有解出音轨（该素材可能没有声音）")
+    return audio
 
 
 def main():
@@ -64,14 +77,16 @@ def main():
         print(json.dumps(summary, ensure_ascii=False))
         return 1
 
-    tmpdir = tempfile.mkdtemp(prefix="md-asr-")
-    wav = os.path.join(tmpdir, "audio.wav")
     try:
-        extract_audio(source, wav, args.max_seconds, is_url, args.referer)
+        audio = extract_audio(source, args.max_seconds, is_url, args.referer)
+        # 首次运行要下模型。国内直连 huggingface.co 多半超时，
+        # 而失败只会留下一个 0 字节的 .incomplete 缓存、之后每次静默失败——
+        # 表现就是「转写永远降级到文案兜底」。没显式指定镜像时默认走 hf-mirror。
+        os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
         from faster_whisper import WhisperModel
         model = WhisperModel(args.model, device="cpu", compute_type="int8")
         segments, info = model.transcribe(
-            wav,
+            audio,
             language="zh",
             beam_size=5,
             vad_filter=True,
@@ -97,13 +112,6 @@ def main():
         summary["error"] = f"{type(exc).__name__}: {exc}"[:600]
         print(json.dumps(summary, ensure_ascii=False))
         return 2
-    finally:
-        try:
-            for name in os.listdir(tmpdir):
-                os.remove(os.path.join(tmpdir, name))
-            os.rmdir(tmpdir)
-        except OSError:
-            pass
 
 
 if __name__ == "__main__":

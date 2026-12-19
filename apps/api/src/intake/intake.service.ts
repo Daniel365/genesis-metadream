@@ -4,6 +4,7 @@ import { BillingService } from '../billing/billing.service';
 import { JobsService } from '../tasks/jobs.service';
 import { SourcesService } from '../sources/sources.service';
 import { quote } from '../common/pricing';
+import { transcribePython } from '../common/python-runtime';
 import { platformLabel, platformsFor } from '../common/catalog/catalog';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -566,7 +567,7 @@ export class IntakeService {
   private transcribeLocalFile(file: string): Promise<string> {
     return new Promise((resolvePromise, rejectPromise) => {
       const outFile = path.join(os.tmpdir(), `md-intake-${uid()}.txt`);
-      const python = process.env.TRANSCRIBE_PYTHON || 'python3';
+      const python = transcribePython();
       const child = spawn(python, [this.transcribeScript, '--file', file, '--out', outFile, '--max-seconds', '3600'], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
