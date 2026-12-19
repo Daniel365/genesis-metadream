@@ -2,12 +2,11 @@
   <!--
     选题雷达卡 = 基础作品卡 + 雷达专属插槽。
 
-    版面按「一屏能扫完」来定，不做动作平铺：
+    版面按「一屏能扫完」来定，动作只留必要入口：
       封面上     平台 · 低粉爆款；右下角时长
-      封面右上   批选（悬停显形）
-      动作行     提取全文 · ☆收藏 · ⋯
-      ⋯ 菜单     选题拆解 / 文案分析 / 查看原作 / 数据 / 加入批选
-      数字行     赞 · 藏 · 评 · 转 · 播，赞粉比跟在赞后
+      封面右上   批选勾选 + 收藏星星（悬停显形）
+      动作行     只有 ⋯，点它直接展开右侧抽屉
+      数字行     赞 · 藏 · 评 · 转 · 播 · 粉，赞粉比跟在最后
 
     这里**只 emit，不请求**（PRD §4.1）：上一版卡片里自带接口调用、模式切换、
     重新拆解，分析结果就地展开。两个后果——展开把网格撑高、把下面的卡挤走；
@@ -21,10 +20,12 @@
     :kind-label="media.kindLabel"
     :selectable="true"
     :selected="checked"
+    :favorite="Boolean(item.saved)"
     clickable
     :data-source-id="item.id"
     data-source-card
     @update:selected="emit('batch', item)"
+    @favorite="emit('save', item)"
     @open="emit('open')"
   >
     <template #badges>
@@ -43,45 +44,25 @@
 
     <template #actions>
       <!--
-        动作行只放每张卡都会用的一两个动作，其余进 ⋯ 菜单。
-        六个动作平铺会折成两行，一张卡的高度就翻倍，扫十条要滚屏。
-      -->
-      <button
-        type="button"
-        class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] text-foreground transition-colors hover:bg-secondary disabled:opacity-50"
-        :disabled="extractBusy"
-        :data-card-extract="hasFulltext ? 'view' : 'extract'"
-        @click="onExtract"
-      >
-        <FileText class="h-3 w-3" />{{ extractLabel }}
-      </button>
+        动作行只剩「⋯」，点它直接展开右侧抽屉（提取全文 / 选题拆解 / 文案分析 / 数据）。
 
-      <button
-        type="button"
-        class="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11.5px] transition-colors hover:bg-secondary"
-        :class="item.saved ? 'text-orange-600' : 'text-muted-foreground hover:text-foreground'"
-        :aria-pressed="!!item.saved"
-        :aria-label="item.saved ? '取消收藏' : '收藏'"
-        data-card-save
-        @click="emit('save', item)"
-      >
-        <Star class="h-3 w-3" :class="item.saved && 'fill-current'" />{{ item.saved ? '已收藏' : '收藏' }}
-      </button>
-
-      <!--
-        缺指标的状态点长在 ⋯ 按钮角上，不单独占动作行的一席。
-        动作行每多一项就可能折行，卡片一折行就白丢 20px 高度。
+        原来这里是「提取全文 · 收藏 · ⋯」三项，⋯ 再弹一个五项菜单：
+          · 收藏 —— 封面右上角本来就有星星（BaseMediaItem 的 favorite），重复了；
+          · 加入批选 —— 封面右上角本来就有勾选框，重复了；
+          · 查看原作 —— 挪到抽屉头部，跟着素材信息一起出现更合适；
+          · 提取全文 —— 它本来就是抽屉里的一个 tab，卡片上再放一个等于两处入口。
+        去掉之后卡片高度不变，扫十条不用滚屏，而且不会出现「点提取全文却要等 9 分钟
+        才有结果」那种没有反馈的状态——进抽屉就能看到进度。
       -->
       <button
         type="button"
         class="relative ml-auto grid h-6 w-6 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        :class="menu ? 'text-foreground' : ''"
         :aria-label="missingNote ? `更多操作，${missingNote}` : '更多操作'"
-        :aria-expanded="menu"
         data-card-more
-        @click="menu = !menu"
+        @click="emit('action', { kind: 'angles', item })"
       >
         <MoreHorizontal class="h-4 w-4" />
+        <!-- 缺指标的状态点长在 ⋯ 角上，不单独占一席：动作行每多一项就可能折行 -->
         <span
           v-if="missingNote"
           class="absolute right-0 top-0 h-1.5 w-1.5 rounded-full bg-amber-500 ring-2 ring-card"
@@ -118,6 +99,14 @@
           <dt class="text-[10px]">播</dt>
           <dd class="font-mono text-[10.5px] tabular-nums text-foreground/85">{{ fmtNum(playsValue) }}</dd>
         </div>
+        <!--
+          粉丝数。后端一直有 metrics.fans，但之前只在「数据」tab 和赞粉比的计算里用到，
+          卡面上看不到——判断「低粉爆款」时用户得点进去才知道粉丝多少，很不方便。
+        -->
+        <div class="flex items-baseline gap-0.5 whitespace-nowrap" title="作者粉丝数" data-card-fans>
+          <dt class="text-[10px]">粉</dt>
+          <dd class="font-mono text-[10.5px] tabular-nums text-foreground/85">{{ fmtNum(metrics.fans) }}</dd>
+        </div>
         <div v-if="ratio !== null" class="flex items-baseline gap-0.5 whitespace-nowrap text-orange-600" title="赞粉比：点赞 ÷ 粉丝">
           <dt class="text-[10px]">赞粉比</dt>
           <dd class="font-mono text-[10.5px] tabular-nums">{{ ratio.toFixed(2) }}</dd>
@@ -125,75 +114,28 @@
       </dl>
 
       <!-- 提取失败的降级说明：说清楚缺的是哪一段，而不是静默失败 -->
-      <p v-if="extractError" class="rounded-md border border-destructive/30 bg-destructive/8 px-2 py-1 text-[10.5px] text-destructive">
-        {{ extractError }}
-      </p>
-
       <!--
-        ⋯ 菜单：低频动作收在这里。用回旧版的下拉（覆盖在卡片底部、有遮罩），
-        因为它不占卡片高度。菜单项里的 data-card-* 是既有 e2e 的点击锚点，别改。
+        ⋯ 直接展开右侧抽屉，不再弹下拉菜单。
+        原来菜单里的五项各有去处：选题拆解 / 文案分析 / 数据 是抽屉的 tab，
+        查看原作 挪到抽屉头部，加入批选 用封面右上角的勾选框，提取全文 是抽屉的「全文」tab。
       -->
-      <template v-if="menu">
-        <div class="fixed inset-0 z-10" aria-hidden="true" @click="menu = false" />
-        <div
-          class="absolute bottom-11 right-3 z-20 grid w-40 overflow-hidden rounded-lg border border-border bg-popover py-1 text-[12px] shadow-lg"
-          role="menu"
-        >
-          <button
-            type="button"
-            class="px-2.5 py-1.5 text-left hover:bg-secondary disabled:opacity-50"
-            role="menuitem"
-            data-card-angles
-            @click="onMenu('angles')"
-          >选题拆解</button>
-          <button
-            type="button"
-            class="px-2.5 py-1.5 text-left hover:bg-secondary disabled:opacity-50"
-            role="menuitem"
-            data-card-analysis
-            @click="onMenu('copy')"
-          >文案分析</button>
-          <a
-            v-if="item.url"
-            :href="item.url"
-            target="_blank"
-            rel="noopener"
-            class="px-2.5 py-1.5 text-left hover:bg-secondary"
-            role="menuitem"
-            @click="menu = false"
-          >查看原作 ↗</a>
-          <!-- 「数据」不再是就地展开，改为打开抽屉的数据 tab（同一个抽屉，可互切） -->
-          <button
-            type="button"
-            class="px-2.5 py-1.5 text-left hover:bg-secondary"
-            role="menuitem"
-            data-card-data
-            @click="onMenu('data')"
-          >数据</button>
-          <button
-            type="button"
-            class="px-2.5 py-1.5 text-left hover:bg-secondary"
-            role="menuitem"
-            @click="onMenu('batch')"
-          >{{ checked ? '取消批选' : '加入批选' }}</button>
-        </div>
-      </template>
     </template>
   </BaseMediaItem>
 </template>
 
 <script setup lang="ts">
-import { FileText, MoreHorizontal, Star } from 'lucide-vue-next';
+import { MoreHorizontal } from 'lucide-vue-next';
 import BaseMediaItem from '~/components/media/BaseMediaItem.vue';
 import { fmtNum, fromSource } from '~/components/media/shared';
 
-export type SourceActionKind = 'angles' | 'copy' | 'data' | 'batch';
+/** 抽屉里的 tab；'batch' 已移除——批选改用封面右上角的勾选框，不再走菜单 */
+export type SourceActionKind = 'angles' | 'copy' | 'fulltext' | 'data';
 
 const props = defineProps<{
   item: any;
   checked?: boolean;
-  extracting?: boolean;
   platformLabel: string;
+  /* extracting 已移除：提取全文不再有卡片上的入口，卡片无需知道提取状态 */
 }>();
 
 const emit = defineEmits<{
@@ -208,8 +150,7 @@ const emit = defineEmits<{
 
 const media = computed(() => fromSource(props.item));
 
-const menu = ref(false);
-const extractError = ref('');
+/* menu / extractError 已随内联菜单一起移除：菜单改由抽屉承载，失败原因也存在抽屉里 */
 
 /**
  * 指标直接读后端 metrics（缺的就是 null）。没有 metrics 字段的旧数据
@@ -223,6 +164,8 @@ const metrics = computed(() => {
     collects: props.item?.collects ?? null,
     comments: props.item?.comments ?? null,
     shares: props.item?.shares ?? null,
+    plays: props.item?.plays ?? null,
+    fans: props.item?.fans ?? null,
   };
 });
 const analysis = computed(() => props.item?.data_analysis ?? null);
@@ -255,37 +198,6 @@ const missingNote = computed(() => {
 });
 
 const lowFans = computed(() => Boolean(props.item?.low_fans || props.item?.selection_eligibility?.low_fans));
-const hasFulltext = computed(() => {
-  if (typeof props.item?.has_fulltext === 'boolean') return props.item.has_fulltext;
-  const text = String(props.item?.fulltext ?? '').trim();
-  return text.length > 40 && !(text.includes('原链接：') && text.length < 2000);
-});
-const extractBusy = computed(() => Boolean(props.extracting));
-
-/** 状态文案按真实状态给：有全文→查看全文，排队/提取中→对应文案 */
-const extractLabel = computed(() => {
-  if (props.extracting) return '排队/提取中…';
-  return hasFulltext.value ? '查看全文' : '提取全文';
-});
-
-const onExtract = () => {
-  extractError.value = '';
-  emit('extract', props.item);
-};
-
-/** 菜单项一律先收菜单再 emit：菜单是卡片内的浮层，抽屉打开后它要一起消失 */
-const onMenu = (kind: SourceActionKind) => {
-  menu.value = false;
-  if (kind === 'batch') {
-    emit('batch', props.item);
-    return;
-  }
-  emit('action', { kind, item: props.item });
-};
-
-// 列表刷新/换筛选后同一位置可能换成另一条素材：菜单必须跟着关，否则会对着新卡片开着旧菜单
-watch(() => props.item?.id, () => {
-  menu.value = false;
-  extractError.value = '';
-});
+/* hasFulltext / extractBusy / extractLabel 已随「提取全文」按钮一起移除：
+   提取是抽屉里的一个 tab，卡片上不再有它的入口，也就不需要这些状态 */
 </script>

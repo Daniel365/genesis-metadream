@@ -21,6 +21,15 @@
             <h2 class="truncate text-[14px] font-semibold leading-snug" :title="item?.title">{{ item?.title || '未命名素材' }}</h2>
             <p class="truncate text-[11.5px] leading-relaxed text-muted-foreground">{{ summaryLine }}</p>
           </div>
+          <!-- 查看原作：原来在卡片的 ⋯ 菜单里，菜单取消后挪到这里，跟着素材信息一起出现 -->
+          <a
+            v-if="item?.url"
+            :href="item.url"
+            target="_blank"
+            rel="noopener"
+            class="shrink-0 self-start rounded-md px-1.5 py-0.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            data-drawer-original
+          >查看原作 ↗</a>
         </div>
         <Tabs :model-value="tab" :tabs="tabs" data-drawer-tabs @update:model-value="setTab($event)" />
       </div>
@@ -311,6 +320,61 @@
         </template>
       </template>
 
+      <!-- ===================== 全文 ===================== -->
+      <!--
+        提取全文原来弹一个 Dialog，而且只在「转写完成后」才打开（完成前点了没反应），
+        用户既不知道要等多久，切走页面后结果也拿不回来。
+        现在收进这个常驻抽屉：状态、进度、结果、失败原因都在同一处，
+        关掉抽屉再打开还能看到（结果已回写到列表行的 fulltext）。
+      -->
+      <template v-else-if="tab === 'fulltext'">
+        <!-- 转写中：秒数在涨，说明还在跑 -->
+        <div v-if="extracting" class="grid gap-2 rounded-lg border border-border bg-secondary/40 px-3 py-2.5" data-fulltext-progress>
+          <p class="text-[11.5px] font-medium text-foreground" role="status">
+            正在提取口播全文 · 已用 {{ elapsed }} 秒
+          </p>
+          <p class="text-[10.5px] leading-relaxed text-muted-foreground">
+            转写在本机进行，一分钟音频约需十几秒；长视频更久，30 分钟未完成会停止。
+            可以关掉抽屉去做别的，完成后回到这里就能看到全文。
+          </p>
+          <div class="h-1 overflow-hidden rounded-full bg-secondary">
+            <div class="h-full w-1/3 animate-pulse rounded-full bg-primary/60" />
+          </div>
+        </div>
+
+        <!-- 有全文 -->
+        <template v-if="hasFulltext">
+          <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background/40 px-2.5 py-2">
+            <Badge tone="success">已提取</Badge>
+            <span class="font-mono text-[10.5px] text-muted-foreground">{{ fulltext.length.toLocaleString('zh-CN') }} 字</span>
+            <Button size="sm" variant="ghost" class="ml-auto h-6 text-[11px]" :disabled="extracting" @click="emit('extract', item)" data-fulltext-refresh>
+              {{ extracting ? '提取中…' : '重新提取' }}
+            </Button>
+          </div>
+          <pre class="max-h-[60vh] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-card px-3 py-2.5 font-sans text-[12.5px] leading-[1.9] text-foreground/90" data-fulltext-body>{{ fulltext }}</pre>
+          <div class="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="primary" class="h-6 text-[11px]" @click="emit('rewrite', item)">带入成稿改写 →</Button>
+            <Button size="sm" class="h-6 text-[11px]" :disabled="extracting" @click="emit('extract', item)">重新提取</Button>
+          </div>
+        </template>
+
+        <!-- 没有全文：说清楚为什么、点哪里 -->
+        <div v-else-if="!extracting" class="grid gap-2 rounded-lg border border-dashed border-border px-3 py-3 text-[11.5px] leading-relaxed text-muted-foreground" data-fulltext-empty>
+          <p>这条素材还没有口播全文。</p>
+          <p>提取会把视频音轨下载下来在本机转写，通常 1～3 分钟；已有全文的不会重复扣积分。</p>
+          <div class="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="dark" class="h-6 text-[11px]" @click="emit('extract', item)" data-fulltext-extract>
+              提取全文
+            </Button>
+          </div>
+        </div>
+
+        <!-- 失败/超时原因：如实给出，不吞掉 -->
+        <p v-if="extractError" class="rounded-lg border border-destructive/40 bg-destructive/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-destructive" data-fulltext-error>
+          {{ extractError }}
+        </p>
+      </template>
+
       <!-- ===================== 数据 ===================== -->
       <template v-else>
         <!-- 原来卡片里就地展开的那一段整段搬进来（指标、缺哪些、采集时间、口径说明） -->
@@ -362,7 +426,7 @@ import { fmtNum, platformText as catalogPlatformText } from '~/components/media/
  * 上一版是卡片里点一下就跑一次模型：回到同一条素材又跑一次，积分被重复扣，
  * 用户还看不到上次的结论。记录优先就是为了解决这两件事。
  */
-type ActionKind = 'angles' | 'copy' | 'data';
+type ActionKind = 'angles' | 'copy' | 'fulltext' | 'data';
 
 const props = defineProps<{
   open: boolean;
@@ -373,6 +437,8 @@ const props = defineProps<{
   workspaceId?: string;
   /** 这条素材是否正在排队/提取全文（「先提取全文」按钮的状态） */
   extracting?: boolean;
+  /** 提取失败/超时的原因；由页面持有，抽屉只负责展示 */
+  extractError?: string;
   /** 当前赛道：hotspot 的行业默认值 */
   track?: string;
 }>();
@@ -392,6 +458,7 @@ const api = useApi();
 const tabs = [
   { key: 'angles', label: '选题拆解' },
   { key: 'copy', label: '文案分析' },
+  { key: 'fulltext', label: '全文' },
   { key: 'data', label: '数据' },
 ];
 

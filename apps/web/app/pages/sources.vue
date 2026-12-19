@@ -141,9 +141,7 @@
                 :item="item"
                 :platform-label="platformLabel(item.platform || 'other')"
                 :checked="batchIds.includes(item.id)"
-                :extracting="transcribingIds.includes(item.id)"
                 @open="openPreview('radar', i)"
-                @extract="extractTranscript"
                 @action="onCardAction"
                 @save="toggleSave"
                 @batch="toggleBatch"
@@ -306,26 +304,6 @@
       :workspace-id="workspace?.id"
     />
 
-    <!-- 口播文案抽屉 -->
-    <Dialog v-model="transcriptOpen" title="口播文案" :description="transcriptTitle">
-      <div class="grid gap-3">
-        <div v-if="transcriptLoading" class="grid gap-2">
-          <Skeleton variant="line" class="w-1/2" />
-          <Skeleton variant="text" class="w-full" />
-          <Skeleton variant="text" class="w-11/12" />
-          <Skeleton variant="text" class="w-4/5" />
-          <p class="text-xs text-muted">本地转写中，1 分钟音频约需十几秒，请稍候…</p>
-        </div>
-        <template v-else>
-          <p v-if="transcriptText" class="whitespace-pre-wrap text-[13px] leading-7">{{ transcriptText }}</p>
-          <Empty v-else mark="文" title="还没有文案" description="本地转写失败或该视频没有音轨。" />
-        </template>
-      </div>
-      <template #footer>
-        <Button size="sm" @click="transcriptOpen = false">关闭</Button>
-      </template>
-    </Dialog>
-
     <LibraryImportDrawer v-model="importOpen" @imported="onImported" />
 
     <!--
@@ -339,6 +317,7 @@
       :kind="actionKind"
       :workspace-id="workspace?.id"
       :extracting="Boolean(actionItem && transcribingIds.includes(actionItem.id))"
+      :extract-error="actionItem ? (extractErrors[actionItem.id] ?? '') : ''"
       :track="profileTrack"
       @write="onCardAngle"
       @rewrite="onCardRewrite"
@@ -391,10 +370,6 @@ const topicBusy = ref(false);
 const showTopicsSkeleton = useDeferredLoading(topicBusy);
 /** 正在提取全文的素材 id 集合：可以同时排队多条，所以是数组不是单个值 */
 const transcribingIds = ref<string[]>([]);
-const transcriptOpen = ref(false);
-const transcriptLoading = ref(false);
-const transcriptText = ref('');
-const transcriptTitle = ref('');
 const items = ref<any[]>([]);
 const topics = ref<any[]>([]);
 const topicsLoaded = ref(false);
@@ -713,25 +688,37 @@ const toggleSave = async (item: any) => {
 };
 
 /**
- * 提取全文：后台队列，不阻塞页面。
+ * 每条素材的提取失败原因。
  *
- * 以前是「点一下 → 弹对话框 → 最多轮询 6 分钟」，用户被钉在这条卡片上，
- * 期间点不了别的、也切不了页面。现在点完立刻返回，卡片就地显示「排队/提取中…」，
- * 用户可以接着批选别的卡片。转写完成的全文仍收进同一个对话框，但不再是必经之路。
+ * 之前失败只弹一条 2.6 秒的 toast 就没了，用户回头再看卡片还是「提取全文」，
+ * 完全不知道刚才为什么失败。按素材 id 存住，抽屉里的「全文」tab 常驻展示。
+ */
+const extractErrors = reactive<Record<string, string>>({});
+
+/**
+ * 提取全文：点完立刻打开抽屉的「全文」tab，进度和结果都在那里。
+ *
+ * 旧实现有两个断点，用户反馈「点完没提示、也不知道去哪看」就是它们：
+ *   1. 提交后只 notify 一句就返回，结果要等 3～9 分钟转写完才写进变量；
+ *   2. pollExtract 写好了 transcriptText，却从未把 transcriptOpen 置 true，
+ *      于是结果躺在变量里、对话框根本不弹（走缓存的分支才是 true，所以「第二次点」反而能看到）。
+ * 现在改成「点 → 立刻开抽屉 → 抽屉里显示已用秒数 → 完成后同一处显示全文」，
+ * 结果还回写到列表行，关掉抽屉再打开也能看到。
  */
 const extractTranscript = async (item: any) => {
   const id = workspace.value?.id ?? (await ensureWorkspace())?.id;
   if (!id) return;
 
+  // 先把抽屉打开并落在全文 tab：用户点完必须立刻有东西可看
+  actionItem.value = item;
+  actionKind.value = 'fulltext';
+  actionDrawerOpen.value = true;
+
   // 已经有真正文：直接看，不重新排队也不重复扣分
-  if (isRealFulltext(item.fulltext)) {
-    transcriptTitle.value = item.title;
-    transcriptText.value = String(item.fulltext);
-    transcriptOpen.value = true;
-    return;
-  }
+  if (isRealFulltext(item.fulltext)) return;
   if (transcribingIds.value.includes(item.id)) return;
 
+  delete extractErrors[item.id];
   transcribingIds.value = [...transcribingIds.value, item.id];
   try {
     const res = await api.post(`/workspaces/${id}/sources/${item.id}/extract`, { seconds: 1800 });
@@ -739,9 +726,10 @@ const extractTranscript = async (item: any) => {
     if (!jobId) throw new Error('转写任务创建失败');
     // 轮询放到后台：不 await 等待整个转写过程，用户可以先干别的
     void pollExtract(id, item, jobId);
-    notify('已加入提取队列，可以继续浏览，完成后会提示');
+    notify('已加入提取队列，全文会显示在「全文」里');
   } catch (e: any) {
     transcribingIds.value = transcribingIds.value.filter((x) => x !== item.id);
+    extractErrors[item.id] = e?.message ?? '提取失败';
     notify(e.message ?? '提取失败');
   }
 };
@@ -758,7 +746,10 @@ const pollExtract = async (id: string, item: any, jobId: string) => {
       if (done?.status === 'cancelled') break;
     }
     if (done?.status !== 'success') {
-      notify(`${item.title.slice(0, 12)}：${done?.error ?? '转写超时，可在进度中心重试'}`);
+      const msg = done?.error ?? '转写超时，可以重新提取';
+      // 失败原因落到素材上，抽屉里的「全文」tab 会一直显示它
+      extractErrors[item.id] = msg;
+      notify(`${item.title.slice(0, 12)}：${msg}`);
       return;
     }
     const text = String(done?.result?.fulltext ?? '');
@@ -772,12 +763,16 @@ const pollExtract = async (id: string, item: any, jobId: string) => {
         has_fulltext: !partial && isRealFulltext(text),
       };
     }
-    // 降级交付要单独说清楚：拿到的是文案信息，不是完整口播稿
-    transcriptTitle.value = partial ? `${item.title} · 文案信息（未取到视频）` : item.title;
-    transcriptText.value = reason ? `${reason}\n\n${'—'.repeat(12)}\n\n${text}` : text;
+    // 降级交付要单独说清楚：拿到的是文案信息，不是完整口播稿。
+    // 降级原因写进 extractErrors，和正文分开——正文里不该混说明文字，
+    // 否则用户复制全文时会连「已改为提取文案信息」一起复制走。
+    if (partial) extractErrors[item.id] = reason || '没有取到视频直链，已提取文案信息（非完整口播）';
+    else delete extractErrors[item.id];
     notify(partial ? '没有取到视频直链，已提取文案信息' : `${item.title.slice(0, 12)}：转写完成，共 ${text.length} 字`);
   } catch (e: any) {
-    notify(`${item.title.slice(0, 12)}：${e?.message ?? '转写失败'}`);
+    const msg = e?.message ?? '转写失败';
+    extractErrors[item.id] = msg;
+    notify(`${item.title.slice(0, 12)}：${msg}`);
   } finally {
     transcribingIds.value = transcribingIds.value.filter((x) => x !== item.id);
   }
@@ -799,9 +794,11 @@ const actionItem = ref<any>(null);
 /** 当前赛道：热点+行业切入的行业默认值 */
 const profileTrack = computed(() => String(workspace.value?.track ?? ''));
 
+/**
+ * 卡片「⋯」→ 打开抽屉。批选不再走这条路：封面右上角的勾选框直接 emit('batch')。
+ * 落到哪个 tab 由调用方给（⋯ 默认 angles），抽屉内部可自由互切。
+ */
 const onCardAction = ({ kind, item }: { kind: SourceActionKind; item: any }) => {
-  // 批选由卡片直接 emit('batch')，不会走到这里；兜底一下，避免将来新增动作漏接
-  if (kind === 'batch') { toggleBatch(item); return; }
   actionItem.value = item;
   actionKind.value = kind;
   actionDrawerOpen.value = true;
